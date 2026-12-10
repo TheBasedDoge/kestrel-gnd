@@ -29,19 +29,21 @@ inline std::optional<Peer> parse_peer(const char* text) {
 }
 // The search for a paired unit with no link, one at a time (the radio looks
 // for one AP at a time). The one last linked, first in the list, goes first
-// and for long enough to boot: an Ascent Lite+ takes about 13 s from power to
-// its radio, and 8 s for it alone made it miss its turn and wait while the
-// others had theirs (33 s with four paired). Then it comes back every other
-// turn, the others in order between: a unit that returns waits at most one
-// other's turn.
-inline constexpr uint64_t kSearchFirstMs = 20000, kSearchTryMs = 8000;
+// and comes back every other turn, the others in order between. A unit that
+// is on links 0-2 s after it is named, and radio::kApRenameMs names it again
+// within its turn, so turns need not outlast a boot (an Ascent Lite+ takes
+// about 13 s from power to its radio): the last linked one, back from a
+// battery swap, waits at most one other's 4 s turn once its radio is up,
+// and another unit switched on in its place is reached within 8 s, not 20
+// (33 s to a picture measured with the last one first for 20 s).
+inline constexpr uint64_t kSearchFirstMs = 8000, kSearchTryMs = 8000, kSearchOtherMs = 4000;
 // Which of n to look for on the search's step (0 from the link's loss).
 inline size_t search_peer(size_t step, size_t n) {
     if (n < 2 || step % 2 == 0) return 0;
     return 1 + (step / 2) % (n - 1);
 }
 // How long the step's unit is looked for.
-inline uint64_t search_window_ms(size_t step) { return step == 0 ? kSearchFirstMs : kSearchTryMs; }
+inline uint64_t search_window_ms(size_t step) { return step == 0 ? kSearchFirstMs : step % 2 ? kSearchOtherMs : kSearchTryMs; }
 // p first, then the others in their order, at most kMaxPeers.
 inline Peers with_first(const Peers& list, const Peer& p) {
     Peers out{p};

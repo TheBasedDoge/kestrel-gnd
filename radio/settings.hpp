@@ -225,6 +225,9 @@ inline MadeSetting<int> air_features(const std::string& air) { return {air + "_a
 // What it is (its project number, system/air/power.hpp): its power levels, before it has said so
 // on a link that was lost and reopened.
 inline MadeSetting<int> air_prj(const std::string& air) { return {air + "_prj", 0}; }
+// The strips it can encode a picture in (its info's strips=N/M, M), for the
+// ask at the start of the next handshake.
+inline MadeSetting<int> air_strips(const std::string& air) { return {air + "_strips", 0}; }
 // The distance's zero for an air unit (by its radio MAC, no colons), as
 // "<power-up id>:<raw>".
 

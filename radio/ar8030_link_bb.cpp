@@ -228,8 +228,8 @@ void Ar8030Link::configure_link() {
     }
 
     // Which side are we? The VRX runs as BB_ROLE_DEV (stock logs "rold=DEV"),
-    // and a DEV associates by being told the AP's MAC - BB_SET_CANDIDATES is
-    // the AP-side command and does nothing for us on its own.
+    // and a DEV associates by being told the AP's MAC. Open8030's DEV also
+    // admits any unit of the candidate list (push_candidates, below).
     bb_get_status_in_t sin;
     memset(&sin, 0, sizeof(sin));
     sin.user_bmp = 0x03FF;
@@ -263,8 +263,12 @@ void Ar8030Link::configure_link() {
             printf("ar8030: BB_SET_AP_MAC(%02X:%02X:%02X:%02X) -> %d\n",
                    ap.mac.addr[0], ap.mac.addr[1], ap.mac.addr[2], ap.mac.addr[3],
                    ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+            ap_named_ms_ = now_ms();
         }
     }
+    // Open8030 (native): every paired unit as a candidate too, as stock.
+    cand_rc_ = 1;
+    push_candidates("connect");
 
     // Pin the transmit power before anything keys the PA: left alone it sits
     // at the config default of up to 28 dBm, which browns the board out as
@@ -708,11 +712,15 @@ bool Ar8030Link::connect_bb() {
         // Only with the radio's link-state events (ar_libre): a state from
         // the poll alone may be the previous connection's.
         connect_hs_events_ = link_events_.load();
-        connect_hs_on_link_ = connect_hs_events_ > 0 &&
-                              hs_linked_from_ >= 0 && hs_linked_from_ <= 2;
+        // From a later frame the run loop sends just the ones before it.
+        connect_hs_from_ = hs_linked_from_;
+        connect_hs_on_link_ = connect_hs_events_ > 0 && hs_linked_from_ >= 0;
         if (connect_hs_on_link_)
             printf("ar8030: handshake went over a live link (linked from frame %d)\n",
                    hs_linked_from_);
+        else
+            printf("ar8030: handshake went out before the link was up (link events %u, linked from %d)\n",
+                   connect_hs_events_, hs_linked_from_);
     }
 
     // Bandwidth, again. The call in configure_link() answers -7 because the

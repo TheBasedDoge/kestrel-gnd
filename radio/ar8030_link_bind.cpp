@@ -2,6 +2,7 @@
 // (its key for its own settings).
 #include "radio/ar8030_link_detail.hpp"
 #include "radio/native_pairing.hpp"
+#include "radio/link_recovery.hpp"
 #include <algorithm>
 
 #include <fcntl.h>
@@ -477,11 +478,29 @@ void Ar8030Link::remember_peer(const uint8_t mac[4]) {
 // (identify_peer()).
 void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
-    if (!native_sdio_ || session_peer_ || peers_.size() < 2 || !dev || link_state == 2 || bind_busy()) return;
+    if (!native_sdio_ || session_peer_ || peers_.empty() || !dev || link_state == 2 || bind_busy()) return;
     if (!peer_try_ms_) { peer_try_ms_ = now; peer_step_ = 0; return; }
-    const uint64_t window = radio::search_window_ms(peer_step_);
-    if (now - peer_try_ms_ < window) return;
+    if (ap_named_ms_ < peer_try_ms_) ap_named_ms_ = peer_try_ms_;
+    const uint64_t window = peers_.size() < 2 ? UINT64_MAX : radio::search_window_ms(peer_step_);
+    if (now - peer_try_ms_ < window) {
+        // The same unit, named again (radio::kApRenameMs). Not while the
+        // link is forming (state 1). Also with no reading yet (-1): after a
+        // reopen the state stays unknown until the link comes, and the unit
+        // waited up to 3 s unnamed.
+        if (link_state != 1 && now - ap_named_ms_ >= radio::kApRenameMs) {
+            ap_named_ms_ = now;
+            const radio::Peer& p = *peer();
+            bb_set_ap_mac_t ap;
+            memset(&ap, 0, sizeof(ap));
+            memcpy(ap.mac.addr, p.data(), BB_MAC_LEN);
+            printf("ar8030: no link with %02X:%02X:%02X:%02X for %llu ms - naming it again: BB_SET_AP_MAC -> %d\n",
+                   p[0], p[1], p[2], p[3], (unsigned long long)(now - peer_try_ms_),
+                   ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+        }
+        return;
+    }
     peer_try_ms_ = now;
+    ap_named_ms_ = now;
     const radio::Peer from = *peer();
     peer_idx_ = radio::search_peer(++peer_step_, peers_.size());
     const radio::Peer& to = *peer();
@@ -502,6 +521,7 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
     printf("ar8030: no link with %02X:%02X:%02X:%02X in %llu s - looking for %02X:%02X:%02X:%02X: BB_SET_AP_MAC -> %d\n",
            from[0], from[1], from[2], from[3], (unsigned long long)(window / 1000), to[0], to[1], to[2], to[3],
            ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+    if (cand_rc_ != 0) push_candidates("turn");   // not taken at connect (radio not ready): again
 }
 
 // The per-air settings key and the AP MAC follow the unit that answered, read

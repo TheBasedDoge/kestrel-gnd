@@ -26,7 +26,7 @@ int main() {
         check((four==std::vector<size_t>{0,1,0,2,0,3,0,1,0}));
         check((two==std::vector<size_t>{0,1,0,1,0,1,0,1,0}));
         check((one==std::vector<size_t>(9,0)));
-        check(radio::search_window_ms(0)==20000 && radio::search_window_ms(1)==8000 && radio::search_window_ms(2)==8000);
+        check(radio::search_window_ms(0)==8000 && radio::search_window_ms(1)==4000 && radio::search_window_ms(2)==8000 && radio::search_window_ms(3)==4000);
     }
     check(radio::load_native_peer(path)==(radio::Peer{0x10,0,0,10}));
     { FILE* f=fopen(path.c_str(),"w"); check(f); fputs("E5:D1:C7:8E\nnot a mac\nE6:A4:73:9A\nE5:D1:C7:8E\n",f); fclose(f); }

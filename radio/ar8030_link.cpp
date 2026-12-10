@@ -663,8 +663,17 @@ void Ar8030Link::run() {
                         // on. A second handshake here cost ~3 s of picture at
                         // every start (ten frames 250 ms apart, the gate armed
                         // again behind them) and told the air unit nothing new.
-                        printf("ar8030: link up - the connect's handshake already "
-                               "went over it, not sent again\n");
+                        // From the fourth frame on, frames 0-2 (the first power,
+                        // the work channel list and its resend) went before the
+                        // link: just those go again, ~0.5 s.
+                        if (connect_hs_from_ > 2) {
+                            printf("ar8030: link up - the connect's handshake went over it "
+                                   "from frame %d, sending frames 0-%d again\n",
+                                   connect_hs_from_, connect_hs_from_ - 1);
+                            send_air_handshake(true, connect_hs_from_);
+                        } else
+                            printf("ar8030: link up - the connect's handshake already "
+                                   "went over it, not sent again\n");
                         last_rehandshake_ms = tl;
                         rehandshakes = 0;
                     } else if (ls == 2) {
@@ -695,7 +704,9 @@ void Ar8030Link::run() {
                                "at the rate it was captured\n");
                         printf("ar8030: link up - sending the air handshake now that "
                                "there is a link to carry it\n");
+                        hs_pump_ = true;
                         send_air_handshake(true);
+                        hs_pump_ = false;
                         last_rehandshake_ms = tl;
                         rehandshakes = 0;
                     }
@@ -916,9 +927,12 @@ void Ar8030Link::run() {
             // When the search works it relinks within ~10 s (9.2 and 2.7 s at
             // the edge of range the same evening), so 12 s without the link
             // back reopens - once per loss, the 200-read rule after that.
-            const bool lost_long = link_lost_ms_ && now_ms() - link_lost_ms_ >= 12000;
+            const uint64_t lost_after = native_sdio_ && !session_peer_ && !peers_.empty()
+                                            ? radio::kLostReopenNamedMs : radio::kLostReopenMs;
+            const bool lost_long = link_lost_ms_ && now_ms() - link_lost_ms_ >= lost_after;
             if ((read_timeouts >= 200 || lost_long) && !bind_busy()) {
-                if (lost_long) printf("ar8030: link lost 12 s ago and not back - reopening socket\n");
+                if (lost_long) printf("ar8030: link lost %llu s ago and not back - reopening socket\n",
+                                      (unsigned long long)(lost_after / 1000));
                 else printf("ar8030: link idle too long, reopening socket\n");
                 if (lost_long) lost_reopened_ = true;
                 link_lost_ms_ = 0;
