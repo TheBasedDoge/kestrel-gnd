@@ -601,6 +601,17 @@ void Ar8030Link::run() {
                 }
                 try_next_peer(tl, ls);
                 // (The HUD is told by the stats thread and the event handler.)
+                // Asked at the first change of state after a connect: did its
+                // handshake go out over this very link (see connect_bb)? Not
+                // necessarily the first pass - start_stats() puts the state
+                // back to -1 and the stats thread's first poll brings the 2.
+                // A link event since the handshake means the link it rode is
+                // not this one.
+                bool hs_on_link = false;
+                if (connect_hs_on_link_ && ls >= 0 && ls != last_link_state) {
+                    hs_on_link = link_events_.load() == connect_hs_events_;
+                    connect_hs_on_link_ = false;
+                }
                 if (ls >= 0 && ls != last_link_state) {
                     chan_settle_ms_ = tl + 6000;
                     printf("ar8030: link state %d -> %d (%s) +%llums since radio start%s%llu%s\n",
@@ -643,6 +654,19 @@ void Ar8030Link::run() {
                     if (retune) {
                         drop_pictures();
                         printf("ar8030: link back after the bandwidth change - same link, video goes on\n");
+                    } else if (ls == 2 && hs_on_link) {
+                        // The link came up while connect_bb()'s handshake was
+                        // going out - at a start with the air unit already on,
+                        // the usual case now that the radio loads in the
+                        // background. The air unit heard it and is streaming;
+                        // the resync connect_bb() armed at the socket is still
+                        // on. A second handshake here cost ~3 s of picture at
+                        // every start (ten frames 250 ms apart, the gate armed
+                        // again behind them) and told the air unit nothing new.
+                        printf("ar8030: link up - the connect's handshake already "
+                               "went over it, not sent again\n");
+                        last_rehandshake_ms = tl;
+                        rehandshakes = 0;
                     } else if (ls == 2) {
                         // Whatever is still queued belongs to the link that just
                         // ended. Feeding it to the decoder replays history as

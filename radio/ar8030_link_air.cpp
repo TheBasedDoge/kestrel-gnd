@@ -316,9 +316,13 @@ void Ar8030Link::send_air_handshake(bool link_up) {
             else move_to = region_auto_target(cur, freqs, power, n, want, true);
         }
     }
+    hs_linked_from_ = -1;
     for (size_t i = 0; i < ar_handshake_n; i++) {
         const uint8_t *data = ar_handshake[i].data;
         size_t         len  = ar_handshake[i].len;
+        // The first frame that went out with the link up (link-state event or
+        // poll): connect_bb() asks whether the run loop still has to send it.
+        if (hs_linked_from_ < 0 && link_state_.load() == 2) hs_linked_from_ = (int)i;
         // The two SET_CONFIG frames carry the camera settings the VTX will run
         // with, so build them from our stored config instead of replaying the
         // capture - otherwise a menu change is undone at the next handshake.

@@ -696,8 +696,24 @@ bool Ar8030Link::connect_bb() {
     // kestrel-air's caps (Max Bitrate, Max Bandwidth) go when it announces
     // itself (note_air_announce): the stock air app does not know them.
 
+    connect_hs_on_link_ = false;
     if (skip_handshake) printf("ar8030: handshake SKIPPED (--debug-no-handshake)\n");
-    else send_air_handshake(true);
+    else {
+        send_air_handshake(true);
+        // Usually the link is not up yet and the run loop sends the handshake
+        // again when it comes up. When it came up before the third frame,
+        // every frame from the work channel list's resend on - both video
+        // configs, the second power - went over it: the run loop takes this
+        // link-up as served (unless another link event came in between).
+        // Only with the radio's link-state events (ar_libre): a state from
+        // the poll alone may be the previous connection's.
+        connect_hs_events_ = link_events_.load();
+        connect_hs_on_link_ = connect_hs_events_ > 0 &&
+                              hs_linked_from_ >= 0 && hs_linked_from_ <= 2;
+        if (connect_hs_on_link_)
+            printf("ar8030: handshake went over a live link (linked from frame %d)\n",
+                   hs_linked_from_);
+    }
 
     // Bandwidth, again. The call in configure_link() answers -7 because the
     // link is not up yet; post-handshake every gear 0-5 is accepted (verified
