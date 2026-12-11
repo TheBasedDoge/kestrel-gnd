@@ -634,6 +634,31 @@ bool Ar8030Link::connect_bb() {
     // event from here on can say 2 before start_stats().
     link_state_.store(-1);
     frame_clock_.set_linked(false);
+    // And the run loop's own reading of it: left at 2 by a reopen while linked
+    // (the 200-read rule), the link-up that follows was no change of state -
+    // no resend of the frames that went before it, no reading of which unit
+    // answered, connect_hs_on_link_ left armed for a later one.
+    last_link_state = -1;
+    // The search's clock starts with this connection: kept from before a
+    // reopen it was already past its window, and the first pass turned
+    // away from the unit configure_link() names (a radio refusing the list).
+    peer_try_ms_ = 0;
+    peer_step_ = 0;
+    // Which air unit this is, and what it runs, is this connection's to
+    // learn: a link-up taken as served by the connect's handshake (the usual
+    // one after a reopen) keeps what was learnt during it, and before this
+    // it kept the unit before's too - a stock air unit after kestrel-air's
+    // got the short frame mode, kestrel-air's power levels and settings, and
+    // the same unit coming back skipped note_air_announce()'s refit. A
+    // pending clear from the last link's loss is this one.
+    air_info_clear_.store(false);
+    clear_air_info();
+    air_ver_seen_   = false;
+    air_hdr_tag_    = false;
+    air_kestrel_    = false;
+    air_feat_       = 0;
+    air_stock_hdrs_ = 0;
+    model_.update_unit([](air::UnitState &a) { a.stock = false; });
     subscribe_events();
 
     sockfd = bb_socket_open(hdev, (bb_slot_e)slot, (uint32_t)video_port,
