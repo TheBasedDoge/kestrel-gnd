@@ -502,6 +502,21 @@ void Ar8030Link::remember_peer(const uint8_t mac[4]) {
     peer_idx_ = 0;
 }
 
+// A power still parked for the last unit is not the next one's: held while
+// there is no link (and queued, or sent and awaiting its ack, which would go
+// out again), it went to whichever unit linked next and overrode the power
+// fitted for that one.
+void Ar8030Link::drop_unit_power() {
+    auto not_power = [](const std::pair<int,int>& s) { return s.first != CAM_PWR; };
+    {
+        std::lock_guard<std::mutex> lk(pending_mtx);
+        pending_settings.erase(std::stable_partition(pending_settings.begin(), pending_settings.end(), not_power),
+                               pending_settings.end());
+    }
+    settings_q_.erase(std::stable_partition(settings_q_.begin(), settings_q_.end(), not_power), settings_q_.end());
+    if (sky_ack_.field == CAM_PWR) sky_ack_ = SkyAckWait();
+}
+
 // Turns, on a radio that refused the candidate list (push_candidates): it then
 // looks for one AP at a time, so with more than one unit paired and none
 // linked they are named in radio::search_peer()'s order. A unit that is on
@@ -539,14 +554,7 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
     const radio::Peer from = *peer();
     peer_idx_ = radio::search_peer(++peer_step_, peers_.size());
     const radio::Peer& to = *peer();
-    // A power still parked for the last unit is not this one's.
-    auto not_power = [](const std::pair<int,int>& s) { return s.first != CAM_PWR; };
-    {
-        std::lock_guard<std::mutex> lk(pending_mtx);
-        pending_settings.erase(std::stable_partition(pending_settings.begin(), pending_settings.end(), not_power),
-                               pending_settings.end());
-    }
-    settings_q_.erase(std::stable_partition(settings_q_.begin(), settings_q_.end(), not_power), settings_q_.end());
+    drop_unit_power();
     set_sky_key_from_mac(to.data());
     load_sky_link();
     apply_tx_power(tx_power_mw);
@@ -602,6 +610,9 @@ void Ar8030Link::identify_peer() {
     // link-up has started a session already).
     if (!sky_cfg_key.empty()) fc_out_.new_session();
     printf("ar8030: settings key %s -> %s\n", sky_cfg_key.c_str(), key);
+    // The unit before's power, as at a turn: with the candidate list taken
+    // there are no turns, and another unit is first seen here.
+    drop_unit_power();
     sky_cfg_key = key;
     load_sky_link();
     apply_tx_power(tx_power_mw);
