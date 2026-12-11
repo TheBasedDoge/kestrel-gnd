@@ -612,6 +612,22 @@ void Ar8030Link::run() {
                     hs_on_link = link_events_.load() == connect_hs_events_;
                     connect_hs_on_link_ = false;
                 }
+                // Which unit answered is read only at a handshake's start
+                // (identify_peer), and the connect's started before the link:
+                // its frames were built for the unit last linked, on that
+                // one's key. Another unit (a drone switched with the goggles
+                // off, or one admitted as a candidate) gets the whole
+                // handshake, and the state of the one before goes with it.
+                if (hs_on_link && ls == 2) {
+                    const std::string key = sky_cfg_key;
+                    identify_peer();
+                    if (sky_cfg_key != key) {
+                        printf("ar8030: link up with another unit than the connect's handshake "
+                               "was built for (%s -> %s) - sending it again\n",
+                               key.empty() ? "none" : key.c_str(), sky_cfg_key.c_str());
+                        hs_on_link = false;
+                    }
+                }
                 if (ls >= 0 && ls != last_link_state) {
                     chan_settle_ms_ = tl + 6000;
                     printf("ar8030: link state %d -> %d (%s) +%llums since radio start%s%llu%s\n",
@@ -655,6 +671,14 @@ void Ar8030Link::run() {
                         drop_pictures();
                         printf("ar8030: link back after the bandwidth change - same link, video goes on\n");
                     } else if (ls == 2 && hs_on_link) {
+                        // The same unit, but after a reconnect maybe not the
+                        // same boot (a battery swap past the lost-link
+                        // reopen): its capture clock may have started over,
+                        // and pictures stamped before the last one seen would
+                        // all be taken as from the past.
+                        live_cap_valid_ = false;
+                        hdr_stale_      = false;
+                        frame_clock_.forget_air();
                         // The link came up while connect_bb()'s handshake was
                         // going out - at a start with the air unit already on,
                         // the usual case now that the radio loads in the
