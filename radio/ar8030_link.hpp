@@ -97,9 +97,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
     private:
         bool native_sdio_;
         std::string pairing_file_;
-        // Every air unit this receiver was paired with (radio/native_pairing.hpp),
-        // the last linked first; the radio is pointed at one at a time. A
-        // --peer for the session is the only one and is not saved.
+        // Every air unit this receiver was paired with (radio/native_pairing.hpp):
+        // a native receiver's own list, the last linked first; the VRX Pro's,
+        // stock's, read at each connect. The first is named, all are
+        // candidates; turns only on a radio that refuses them. A --peer for
+        // the session is the only one and is not saved.
         radio::Peers peers_;
         size_t peer_idx_ = 0;
         bool session_peer_ = false;

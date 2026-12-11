@@ -2751,19 +2751,22 @@ void Ar8030Link::hs_pause(int ms) {
     }
 }
 
-// Open8030 admits an AP whose identity is the configured peer (BB_SET_AP_MAC)
-// or any of the candidates (src/dev.c ar_dev_idle_evaluate, from stock's
-// 0x228a30), and stock pushes its whole pairing list this way. Named one at a
-// time only, a unit that was on waited for its turn: with three paired, 4 s
-// in every 24. The naming goes on as before (a radio that refuses the list
-// still finds the unit); identify_peer() reads which unit answered.
+// Every paired unit as a candidate, on every target: the radio admits the
+// AP it was told (BB_SET_AP_MAC) or any candidate - Open8030's DEV
+// (src/dev.c ar_dev_idle_evaluate, from stock's 0x228a30) as stock's - so
+// whichever unit is on links, and identify_peer() reads which. Stock pushes
+// its whole pairing list this way, and so did the VRX Pro here all along; a
+// native receiver named one unit at a time until #35, and a unit that was on
+// waited for its turn (with three paired, 4 s in every 24). The answer
+// (cand_rc_) decides whether try_next_peer() takes turns: only while the
+// radio refuses the list (Open8030: -11 until it is ready).
 void Ar8030Link::push_candidates(const char *why) {
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
-    if (!dev || !native_sdio_ || session_peer_ || peers_.size() < 2) return;
+    if (!dev || peers_.empty()) return;
     static_assert(sizeof(bb_conf_candidates_t) == 402, "BB_SET_CANDIDATES takes 402 bytes");
     bb_conf_candidates_t cand;
     memset(&cand, 0, sizeof(cand));
-    cand.slot = BB_SLOT_0;
+    cand.slot = (uint8_t)slot;   // the link's own, as its sockets
     int n = 0;
     const radio::Peer *cur = peer();
     if (cur) memcpy(cand.mac_tab[n++].addr, cur->data(), BB_MAC_LEN);

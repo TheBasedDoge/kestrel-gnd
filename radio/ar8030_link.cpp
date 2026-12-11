@@ -956,8 +956,7 @@ void Ar8030Link::run() {
             // When the search works it relinks within ~10 s (9.2 and 2.7 s at
             // the edge of range the same evening), so 12 s without the link
             // back reopens - once per loss, the 200-read rule after that.
-            const uint64_t lost_after = native_sdio_ && !session_peer_ && !peers_.empty()
-                                            ? radio::kLostReopenNamedMs : radio::kLostReopenMs;
+            const uint64_t lost_after = radio::lost_reopen_ms(!session_peer_ && !peers_.empty());
             const bool lost_long = link_lost_ms_ && now_ms() - link_lost_ms_ >= lost_after;
             if ((read_timeouts >= 200 || lost_long) && !bind_busy()) {
                 if (lost_long) printf("ar8030: link lost %llu s ago and not back - reopening socket\n",
