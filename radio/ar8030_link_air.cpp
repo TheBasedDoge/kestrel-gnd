@@ -291,8 +291,20 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     // Until it returns, a keyframe ask (request_air_idr) takes a sequence
     // number of its own: one equal to the next frame's would make the air
     // unit drop that frame as a resend.
-    struct HsBusy { bool &b; ~HsBusy() { b = false; } } hs_busy_guard{hs_busy_};
+    // A keyframe ask held back meanwhile (a unit not known to run kestrel-air,
+    // see request_air_idr) goes as the handshake ends, on its own count.
+    struct HsBusy {
+        Ar8030Link &l;
+        ~HsBusy() {
+            l.hs_busy_ = false;
+            if (l.hs_idr_due_) { l.hs_idr_due_ = false; l.request_air_idr(); }
+        }
+    } hs_busy_guard{*this};
     hs_busy_ = true;
+    hs_idr_due_ = false;
+    // Known to run kestrel-air: what this unit said it runs, on its key.
+    hs_ka_known_ = !sky_cfg_key.empty() &&
+                   (settings_.get(radio::setting::air_features(sky_cfg_key)) & 0x100) != 0;
     // A unit known to run kestrel-air streams as soon as the link is up, so
     // its keyframe is asked for now, not after the ten frames (2.5 s): it
     // arrives while they go out, and the video read in their pauses
@@ -1934,6 +1946,17 @@ void Ar8030Link::send_caps() {
 // The stock "enable I-frames" message, which the handshake also carries.
 void Ar8030Link::request_air_idr() {
     if (ctrl_sockfd < 0) return;
+    // During a handshake, only to a unit known to run kestrel-air, which drops
+    // just a frame whose sequence number equals the one before. The stock air
+    // app drops what does not carry on its count, so a 0x40 between frames
+    // 0x04 and 0x05 would cost it the video config and the second power: its
+    // ask waits for the handshake's end (the asks come from the video read in
+    // its pauses, hs_pause).
+    if (hs_busy_ && !hs_ka_known_ && !air_kestrel_) {
+        if (!hs_idr_due_) printf("ar8030: keyframe ask held until the handshake ends (not known kestrel-air)\n");
+        hs_idr_due_ = true;
+        return;
+    }
     // During a handshake: a sequence number none of its frames has (they run
     // 0x01-0x0A), the handshake's own count left where it was.
     const uint8_t keep = sky_proto.seq();

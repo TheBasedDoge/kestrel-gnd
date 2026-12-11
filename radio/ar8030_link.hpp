@@ -911,6 +911,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         int hs_strips_n_ = 0;
         bool hs_pump_ = false;           // the run loop's handshake: read video in its pauses
         bool hs_busy_ = false;           // a handshake is going out: a keyframe ask takes its own seq
+        bool hs_idr_due_ = false;        // a keyframe ask held until the handshake ends (not kestrel-air)
+        bool hs_ka_known_ = false;       // this handshake's unit is known to run kestrel-air
         uint8_t hs_idr_n_ = 0;
         std::vector<uint8_t> hs_buf_;
         // Open8030: every paired unit as a candidate, admitted whichever answers.
