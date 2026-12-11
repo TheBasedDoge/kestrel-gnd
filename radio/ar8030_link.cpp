@@ -670,7 +670,12 @@ void Ar8030Link::run() {
                             printf("ar8030: link up - the connect's handshake went over it "
                                    "from frame %d, sending frames 0-%d again\n",
                                    connect_hs_from_, connect_hs_from_ - 1);
+                            // Video read in its pauses, as the full one below:
+                            // the air unit is already streaming, and up to nine
+                            // frames of sleep let the radio's buffer overflow.
+                            hs_pump_ = true;
                             send_air_handshake(true, connect_hs_from_);
+                            hs_pump_ = false;
                         } else
                             printf("ar8030: link up - the connect's handshake already "
                                    "went over it, not sent again\n");
