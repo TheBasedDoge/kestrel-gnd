@@ -331,6 +331,12 @@ void Ar8030Link::apply(const radio::Command& c) {
         } else {
             const int bw = a->mhz == 20 ? 20 : 40;
             const int was = max_bw_mhz;
+            // A native receiver's radio is not restarted from here
+            // (restart_with): its width stays what the radio runs.
+            if (bw != was && native_sdio_) {
+                printf("ar8030: max bandwidth %d MHz needs the radio restarted - kept %d MHz\n", bw, was);
+                return;
+            }
             max_bw_mhz = bw;
             request_setting(CAM_MAX_BW, bw);
             if (bw != was) restart_with(radio::setting::ar8030_max_bw_mhz, bw, "max bandwidth");
@@ -338,7 +344,16 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::Firmware>(&c)) {
         // Which baseband firmware bb_only.sh uploads with the radio (0 stock,
         // 1 Open8030): loaded with it, so a change restarts it.
+        // Not on a native receiver, whose radio is not restarted from here
+        // (restart_with): radio_fw would describe firmware that is not
+        // running - the caps sent, the channel list, the event
+        // subscriptions at the next reopen and what the menu shows.
         const int was = radio_fw;
+        if (a->firmware != was && native_sdio_) {
+            printf("ar8030: radio firmware %s needs the radio restarted - kept %s\n",
+                   a->firmware ? "Open8030" : "stock", was ? "Open8030" : "stock");
+            return;
+        }
         radio_fw = a->firmware;
         if (a->firmware != was) restart_with(radio::setting::ar8030_firmware, a->firmware, a->firmware ? "radio firmware Open8030" : "radio firmware stock");
     } else if (const auto* a = std::get_if<cmd::LinkProfile>(&c)) {
