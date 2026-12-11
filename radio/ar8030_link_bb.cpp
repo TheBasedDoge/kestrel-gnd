@@ -77,9 +77,16 @@ static void ar_event_log_cb(void *arg, void *user) {
 // safety net, and drops an answer that an event overtook.
 void Ar8030Link::on_link_event(const uint8_t* p) {
     if (p[0] != (uint8_t)slot || p[1] > 2) return;
-    link_events_.fetch_add(1);
-    link_state_.store(p[1]);
-    frame_clock_.set_linked(p[1] == 2);
+    {
+        // With the stats poll's check that no event came (stats_run): both
+        // under one lock, or an event landing between that check and the
+        // poll's store was overwritten by the older reading - up to the
+        // poll's 5 s on ar_libre.
+        std::lock_guard<std::mutex> g(link_state_mtx_);
+        link_events_.fetch_add(1);
+        link_state_.store(p[1]);
+        frame_clock_.set_linked(p[1] == 2);
+    }
     if (p[1] == 2) frame_mode_due_ms_.store(now_ms() + 1000);   // see set_frame_mode()
     // A link starts on the config's 5 MHz (gear 2) and widens from there, each
     // step an event 12. A drop that a bandwidth change caused re-forms the same

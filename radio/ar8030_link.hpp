@@ -672,6 +672,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         void stats_run();
         std::atomic<int> link_state_{-1};          // newest: poll or event
         std::atomic<unsigned> link_events_{0};     // link-state events so far
+        std::mutex link_state_mtx_;   // an event's state against the stats poll's (on_link_event)
         std::atomic<uint64_t> bw_change_ms_{0};    // the last bandwidth-change event (12)
         std::atomic<uint64_t> frame_mode_due_ms_{0}; // a link came up: frame mode 2 owed from then (0: none)
         // The video link's bandwidth gear (bb_bandwidth_e), -1 = no link. From
