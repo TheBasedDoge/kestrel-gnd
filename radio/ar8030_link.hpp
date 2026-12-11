@@ -110,6 +110,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         size_t peer_step_ = 0;       // the search's step since the link went (radio::search_peer)
         const radio::Peer* peer() const { return peers_.empty() ? nullptr : &peers_[peer_idx_ % peers_.size()]; }
         void remember_peer(const uint8_t mac[4]);   // to the front, saved
+        void load_stock_peers(unsigned first, int index);   // the VRX Pro's: stock's list
         void try_next_peer(uint64_t now, int link_state);
         radio::Model& model_;            // what it learns goes to its model, which takes its commands
         Settings& settings_;             // the settings file: each air unit's own, the last peer

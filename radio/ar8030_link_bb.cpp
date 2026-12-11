@@ -211,15 +211,8 @@ void Ar8030Link::configure_link() {
     // the first named, all of them candidates. The VRX Pro's list is stock's,
     // read at every connect - its bind writes it there; a native receiver's is
     // its own (the constructor's, kept up by identify_peer() and the bind).
-    if (!native_sdio_ && !session_peer_) {
-        bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
-        const int n = ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
-        radio::Peers stock;
-        for (int i = 0; i < n; i++)
-            stock.push_back({macs[i].addr[0], macs[i].addr[1], macs[i].addr[2], macs[i].addr[3]});
-        peers_ = radio::stock_peer_order(stock, (unsigned)settings_.get(radio::setting::ar8030_last_peer), ap_index);
-        peer_idx_ = 0;
-    }
+    if (!native_sdio_ && !session_peer_)
+        load_stock_peers((unsigned)settings_.get(radio::setting::ar8030_last_peer), ap_index);
     if (peers_.empty()) {
         // Empty on a goggle never paired under stock (fpvOS merges stock's
         // list off the NAND at boot) and never bound here: not a fault, just

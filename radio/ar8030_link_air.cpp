@@ -2777,7 +2777,7 @@ void Ar8030Link::push_candidates(const char *why) {
     }
     cand.mac_num = (uint8_t)n;
     const int r = ar_ioctl(dev, BB_SET_CANDIDATES, &cand, NULL);
-    if (r != cand_rc_ || !strcmp(why, "connect"))
+    if (r != cand_rc_ || strcmp(why, "turn"))
         printf("ar8030: BB_SET_CANDIDATES(%d paired units, %s) -> %d\n", n, why, r);
     cand_rc_ = r;
 }

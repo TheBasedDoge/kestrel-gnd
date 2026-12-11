@@ -59,6 +59,18 @@ int ar_load_candidate_macs(bb_mac_t *out, int max) {
 }
 
 
+// The VRX Pro's paired units: stock's list, first the one asked for
+// (radio::stock_peer_order: the --ap-index entry, else `first`), the named one.
+void Ar8030Link::load_stock_peers(unsigned first, int index) {
+    bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
+    const int n = ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
+    radio::Peers stock;
+    for (int i = 0; i < n; i++)
+        stock.push_back({macs[i].addr[0], macs[i].addr[1], macs[i].addr[2], macs[i].addr[3]});
+    peers_ = radio::stock_peer_order(stock, first, index);
+    peer_idx_ = 0;
+}
+
 // ---- binding ---------------------------------------------------------------
 //
 // Ask the radio to listen for an air unit announcing itself. bind_begin()
@@ -210,10 +222,29 @@ void Ar8030Link::bind_finish(bool ok, const uint8_t peer[4], bool cancelled) {
             }
         }
 
-        if (save_paired_mac(peer))
+        const bool saved = save_paired_mac(peer);
+        if (saved)
             printf("ar8030: bound peer saved\n");
         else
             printf("ar8030: WARNING could not save the bind - it will be lost on reboot\n");
+        // The unit just bound joins the list the radio admits, first: named
+        // alone above, it was no candidate, and once another unit had linked
+        // (identify_peer names that one) it could not link until the next
+        // connect - up to the 40 s lost-link reopen. A native receiver's list
+        // has it first already (save_paired_mac); the VRX Pro's is stock's
+        // file, just written, read again with it first (a ring without it -
+        // not saved - keeps the old list, and the bound unit is named first
+        // for the session all the same).
+        if (bind_role_ != BB_ROLE_AP && !session_peer_) {
+            if (!native_sdio_) {
+                const unsigned b = ((unsigned)peer[0] << 24) | ((unsigned)peer[1] << 16) |
+                                   ((unsigned)peer[2] << 8) | (unsigned)peer[3];
+                load_stock_peers(b, 0);
+                const radio::Peer bp{peer[0], peer[1], peer[2], peer[3]};
+                if (std::find(peers_.begin(), peers_.end(), bp) == peers_.end()) peers_.insert(peers_.begin(), bp);
+            }
+            push_candidates("bind");
+        }
     } else {
         bind_peer.store(0);
         bind_state.store(gnd::BIND_FAILED);
