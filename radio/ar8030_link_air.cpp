@@ -272,6 +272,9 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     // from "asked, nothing came back", which is the difference between
     // waiting and being ignored.
     model_.update_unit([](air::UnitState &a) { a.handshake_sent_us = now_us(); });
+    // Before anything can return: a handshake that never went out went over
+    // no link (connect_bb() reads it after).
+    if (only_first <= 0) hs_linked_from_ = -1;
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
 
@@ -367,7 +370,6 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     const bool resend = only_first > 0;
     const size_t n_frames = resend ? std::min((size_t)only_first, ar_handshake_n) : ar_handshake_n;
     uint8_t resend_seq = sky_proto.seq();
-    if (!resend) hs_linked_from_ = -1;
     for (size_t i = 0; i < n_frames; i++) {
         const uint8_t *data = ar_handshake[i].data;
         size_t         len  = ar_handshake[i].len;
@@ -376,7 +378,13 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
         if (resend && i > 0 && data[3] == ar_handshake[i - 1].data[3]) continue;
         // The first frame that went out with the link up (link-state event or
         // poll): connect_bb() asks whether the run loop still has to send it.
-        if (!resend && hs_linked_from_ < 0 && link_state_.load() == 2) hs_linked_from_ = (int)i;
+        // With the link-event count then: any event after it (the link down
+        // and back within the handshake) means the frames after it did not
+        // all ride this link.
+        if (!resend && hs_linked_from_ < 0 && link_state_.load() == 2) {
+            hs_linked_from_ = (int)i;
+            hs_linked_events_ = link_events_.load();
+        }
         // The two SET_CONFIG frames carry the camera settings the VTX will run
         // with, so build them from our stored config instead of replaying the
         // capture - otherwise a menu change is undone at the next handshake.

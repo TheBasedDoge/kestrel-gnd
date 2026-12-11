@@ -734,10 +734,19 @@ bool Ar8030Link::connect_bb() {
         connect_hs_events_ = link_events_.load();
         // From a later frame the run loop sends just the ones before it.
         connect_hs_from_ = hs_linked_from_;
-        connect_hs_on_link_ = connect_hs_events_ > 0 && hs_linked_from_ >= 0;
+        // And stayed up to its last frame: a drop and re-form during it (stock
+        // firmware drops the link as the video config goes; a bandwidth step
+        // re-forms it) left frames on no link, and only the first linked one
+        // was counted - the link-up after it was taken as served.
+        const bool stayed = hs_linked_from_ >= 0 && connect_hs_events_ == hs_linked_events_;
+        connect_hs_on_link_ = connect_hs_events_ > 0 && stayed;
         if (connect_hs_on_link_)
             printf("ar8030: handshake went over a live link (linked from frame %d)\n",
                    hs_linked_from_);
+        else if (hs_linked_from_ >= 0)
+            printf("ar8030: handshake went over a link that went down during it "
+                   "(linked from frame %d, %u link events after) - sent again at link-up\n",
+                   hs_linked_from_, connect_hs_events_ - hs_linked_events_);
         else
             printf("ar8030: handshake went out before the link was up (link events %u, linked from %d)\n",
                    connect_hs_events_, hs_linked_from_);

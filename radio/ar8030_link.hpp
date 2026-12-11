@@ -606,6 +606,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // and whether connect_bb()'s went over the link the run loop is about
         // to see come up - with the link-event count at its end.
         int      hs_linked_from_ = -1;
+        unsigned hs_linked_events_ = 0;     // link_events_ as hs_linked_from_'s frame went
         bool     connect_hs_on_link_ = false;
         int      connect_hs_from_ = -1;     // hs_linked_from_ of connect_bb()'s handshake
         unsigned connect_hs_events_ = 0;
