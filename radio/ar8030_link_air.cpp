@@ -368,6 +368,7 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     // would restart the air unit's count - and none of what follows the
     // replayed frames, which went over the link already.
     const bool resend = only_first > 0;
+    if (!resend) hs_moved_ = move_to != 0;
     const size_t n_frames = resend ? std::min((size_t)only_first, ar_handshake_n) : ar_handshake_n;
     uint8_t resend_seq = sky_proto.seq();
     for (size_t i = 0; i < n_frames; i++) {
@@ -376,6 +377,10 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
         // Stock's resend of the frame before it (same sequence number): the
         // air unit takes it as nothing new.
         if (resend && i > 0 && data[3] == ar_handshake[i - 1].data[3]) continue;
+        // Nor stock's work channel list (empty) after the handshake it belongs
+        // to ended with AUTO's move (a one-channel list and the link's move):
+        // sent again now, it came after the move and undid its list.
+        if (resend && hs_moved_ && hop_list.empty() && data[6] == sky::CMD_SET_WORK_CHAN_LIST) continue;
         // The first frame that went out with the link up (link-state event or
         // poll): connect_bb() asks whether the run loop still has to send it.
         // With the link-event count then: any event after it (the link down
