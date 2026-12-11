@@ -275,6 +275,10 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     // Before anything can return: a handshake that never went out went over
     // no link (connect_bb() reads it after).
     if (only_first <= 0) hs_linked_from_ = -1;
+    // Strips asked for in this handshake only (below): a count left from an
+    // earlier one went to whichever unit announced itself during this one,
+    // without its own record (air_strips).
+    hs_strips_n_ = 0;
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
 
@@ -323,7 +327,6 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
             // so later and asks for nothing more then.
             const int smax = settings_.get(radio::setting::air_strips(sky_cfg_key));
             const int s = strips.load();
-            hs_strips_n_ = 0;
             if (strips_supported() && smax > 1 && s > 1 && !rec_stream_ && ctrl_sockfd >= 0) {
                 hs_strips_n_ = std::min(s, smax);
                 hs_ask_strips(hs_strips_n_, "as last time");
