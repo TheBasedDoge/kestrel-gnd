@@ -640,6 +640,14 @@ bool Ar8030Link::connect_bb() {
     memset(&sopt, 0, sizeof(sopt));
     sopt.tx_buf_size = 0x0800;
     sopt.rx_buf_size = (video_port == 3) ? 0xDC00 : 0x0800;
+    // Nothing known of this connection's link until its first event or poll.
+    // Kept, the previous connection's 2 stayed through this one's handshake
+    // (the stats thread is stopped, and the link-down that disconnect_bb()
+    // causes comes after the link let go of its events), and the handshake
+    // took its frames as gone over a link that had not formed yet. Only an
+    // event from here on can say 2 before start_stats().
+    link_state_.store(-1);
+    frame_clock_.set_linked(false);
     subscribe_events();
 
     sockfd = bb_socket_open(hdev, (bb_slot_e)slot, (uint32_t)video_port,
@@ -709,8 +717,9 @@ bool Ar8030Link::connect_bb() {
         // every frame from the work channel list's resend on - both video
         // configs, the second power - went over it: the run loop takes this
         // link-up as served (unless another link event came in between).
-        // Only with the radio's link-state events (ar_libre): a state from
-        // the poll alone may be the previous connection's.
+        // Only with the radio's link-state events (ar_libre): the state is
+        // reset before the subscription, and the stats thread, whose poll
+        // would also set it, starts only after the handshake.
         connect_hs_events_ = link_events_.load();
         // From a later frame the run loop sends just the ones before it.
         connect_hs_from_ = hs_linked_from_;
