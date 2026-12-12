@@ -1,7 +1,7 @@
 #pragma once
 // The AR9311 screen's commit timing (display/ar9311_screen.cpp), as pure
 // functions so the deadline/slack arithmetic is tested without a display
-// (tools/test/commit_lead_test.cpp), like display/genlock_guard.hpp.
+// (tools/test/commit_lead_test.cpp).
 //
 // One commit a frame, commit_lead_us before the vblank it is for, with
 // the newest picture and UI: a commit is applied at the next vblank (one

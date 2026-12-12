@@ -70,13 +70,6 @@
 // every level is the safety property - there is no slow retreat from a
 // level the link just proved it cannot hold.
 //
-// Genlock chases the beam target (ClockLock::beam_target_us), and its
-// semantics are today's: it holds 4 ms, or the loosened 6 ms after a
-// late flip. So while genlock is on the level is held at 4 ms or
-// above - steps below 4 pause, and turning genlock on with the level
-// below 4 raises it to 4 at once. The floor never silently moves
-// genlock's target.
-//
 // Slack here is measured to the commit deadline (the vblank less the
 // Commit Lead), so the floor logic is in deadline space and works at
 // either lead with no special case: a shorter lead shifts both the
@@ -154,21 +147,15 @@ class SlackFloor {
         double median_us = -1;
         double p01_us = -1;
         double floor_us = kSlackFloorDefaultUs;
-        bool genlock_on = false;
         // Camera Lock acquiring: step-downs below 4 ms pause (the grid
         // anchor shifts on a step, and acquisition must finish first)
-        // but the level is NOT raised to 4 ms as genlock's is - camera
-        // lock holds whatever level it engaged at.
+        // but the level is NOT raised - camera lock holds whatever
+        // level it engaged at.
         bool pause_steps = false;
     };
 
     double level_us() const { return level_us_; }
     int clean_s() const { return clean_s_; }
-    // The lowest level the floor and genlock currently permit.
-    static double min_level_us(double floor_us, bool genlock_on) {
-        return std::max(floor_us, genlock_on ? kBeamSlackBaseUs : 0.0);
-    }
-
     Event tick(const Tick& t) {
         // Any late flip loosens straight to 6 ms, from any level, at
         // any floor - today's rule. Already loosened, a dirty second
@@ -185,21 +172,21 @@ class SlackFloor {
             if (clean_s_ > 0) --clean_s_;
             return {};
         }
-        // A raised floor (or genlock turning on) lifts the level at
-        // once - never leave the target below the user's floor, or
-        // below genlock's 4 ms. The setter already raised the live
-        // target the moment it was flipped; this syncs the level the
-        // walk continues from, and the clean count restarts: the new
-        // level has earned nothing yet. Silent: the setter logged it.
-        if (sync_raise(t.floor_us, t.genlock_on)) return {};
+        // A raised floor lifts the level at once - never leave the
+        // target below the user's floor. The setter already raised
+        // the live target the moment it was flipped; this syncs the
+        // level the walk continues from, and the clean count
+        // restarts: the new level has earned nothing yet. Silent:
+        // the setter logged it.
+        if (sync_raise(t.floor_us)) return {};
         const double next = next_down_us(level_us_);
         // No step to earn: at the floor, at the bottom level, or the
-        // next step is below 4 ms while genlock holds 4. The clean
-        // count stays at 0, as it does today at the 4 ms base - a
-        // lowered floor or genlock turning off starts earning from
-        // zero, never from credit banked under other rules.
+        // next step is below 4 ms while steps pause. The clean count
+        // stays at 0, as it does today at the 4 ms base - a lowered
+        // floor starts earning from zero, never from credit banked
+        // under other rules.
         if (next == 0 || next < t.floor_us ||
-            (next < kBeamSlackBaseUs && (t.genlock_on || t.pause_steps))) {
+            (next < kBeamSlackBaseUs && t.pause_steps)) {
             clean_s_ = 0;
             return {};
         }
@@ -240,12 +227,12 @@ class SlackFloor {
     }
 
     // The menu thread already raised the LIVE target to us (a floor
-    // raise, or genlock turning on); sync the level to it at the next
-    // tick. This must be remembered, not re-derived from the current
-    // floor/genlock state: raising then lowering the floor (or
-    // toggling genlock) inside one tick interval would otherwise
-    // leave the live target raised while the level stayed low, and
-    // the walk - already at its floor - would never re-descend.
+    // raise); sync the level to it at the next tick. This must be
+    // remembered, not re-derived from the current floor: raising
+    // then lowering the floor inside one tick interval would
+    // otherwise leave the live target raised while the level stayed
+    // low, and the walk - already at its floor - would never
+    // re-descend.
     // Only ever raises: a late flip may have loosened past us since.
     void raise_to(double us) {
         if (us <= level_us_) return;
@@ -258,10 +245,10 @@ class SlackFloor {
 
     // A degraded or racing-off second: the level and floor survive,
     // the clean count restarts (it must be clean racing seconds), and
-    // a raised floor or genlock still lifts the level so the target
-    // that resumes is never below either.
-    void suspended(double floor_us, bool genlock_on) {
-        sync_raise(floor_us, genlock_on);
+    // a raised floor still lifts the level so the target that
+    // resumes is never below it.
+    void suspended(double floor_us) {
+        sync_raise(floor_us);
         clean_s_ = 0;
     }
 
@@ -292,10 +279,9 @@ class SlackFloor {
         if (level_us == kBeamSlackBaseUs) return kSlackCleanBaseS;
         return kSlackCleanBelowS;
     }
-    bool sync_raise(double floor_us, bool genlock_on) {
-        const double min = min_level_us(floor_us, genlock_on);
-        if (level_us_ >= min) return false;
-        level_us_ = min;
+    bool sync_raise(double floor_us) {
+        if (level_us_ >= floor_us) return false;
+        level_us_ = floor_us;
         clean_s_ = 0;
         block_ = Block::None;
         return true;

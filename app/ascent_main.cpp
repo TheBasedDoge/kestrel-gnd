@@ -282,12 +282,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Slack target (saved setting; /tmp/kestrel-screenlock-target-us
         // overrides it while present, display/ar9311_screen.cpp).
         receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
-        // Genlock and TDD Phase/N3 retired (run 25, menu pruned):
-        // genlock never actuated (VBLANK write path), TDD Phase
-        // measured null, Camera Lock supersedes both. Forced off;
-        // stored values are ignored, not migrated. The screen code
-        // and air announce bits stay for mixed-version rollback -
-        // this ground simply never enables or commands them.
+        // Genlock and TDD Phase/N3 retired (run 25, menu pruned;
+        // screen branches deleted run 40): genlock never actuated
+        // (VBLANK write path), TDD Phase measured null, Camera Lock
+        // supersedes both. Stored values are ignored, not migrated.
+        // The setting keys and radio commands stay for mixed-version
+        // rollback - the link still commands TDD Phase off (o.link
+        // .tdd_phase = 0 above) when an air unit says it takes it.
         // Camera Lock (saved setting, default off): the camera held on
         // this screen's grid. Its sender is wired once the link exists,
         // below; the screen sends the grid from its per-second tick.
@@ -367,17 +368,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             {codec,recorder,3,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
         };
         Ar8030Link link(radio_model, o.link, settings, codec, receiver.decoder, &stop);
-        // Genlock's phase error goes from the display's ClockLock update to
-        // the air unit (display/ar9311_screen.cpp): the screen calls this,
-        // at most once a second, on its own thread; request_setting only
-        // queues it for the radio thread.
-        receiver.screen->set_genlock_sender([&link](int32_t err_us) { link.request_setting(radio::CAM_GENLOCK, err_us); });
-        // TDD Phase's on/off goes the same way, but from the menu thread when
-        // the setting changes (the screen sends it at once); the link also
-        // sends the saved value when the air unit's info first says it
-        // takes it, and when its kestrel-air restarts.
-        receiver.screen->set_tdd_phase_sender([&link](int on) { link.request_setting(radio::CAM_TDD_PHASE, on); });
-        // Camera Lock's grid goes the same way, from the screen thread:
+        // Camera Lock's grid goes from the screen thread to the air
+        // unit; request_setting only queues it for the radio thread:
         // engage, target shifts, the 2.5 s re-send, and disable.
         receiver.screen->set_cam_lock_sender([&link](bool en, uint32_t pq, uint32_t al) {
             link.request_cam_lock(en, pq, al);
@@ -577,8 +569,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 const bool on = value != 0;
                 if(on && !link.air_takes_cam_lock())
                     throw std::runtime_error("This air unit does not take camera lock (it never said camlock=1)");
-                // The one loop that owns the camera VTS (genlock and
-                // TDD Phase retired, run 25).
+                // The one loop that owns the camera VTS besides the
+                // panel (genlock/TDD Phase retired run 25, deleted 40).
                 settings.set(display::setting::cam_lock, on ? 1 : 0);
                 settings.flush();
                 receiver.screen->set_cam_lock(on);

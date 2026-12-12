@@ -62,12 +62,14 @@ inline constexpr Setting<int> beam_race{"beam_race", 0};
 // 4000 already); the value is
 // remembered while racing and applied when it stops.
 inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
-// Genlock RETIRED (run 25): never actuated (VBLANK write path),
+// Genlock RETIRED (run 25, screen branch deleted run 40): never
+// actuated (VBLANK write path),
 // superseded by Camera Lock; menu row and handler removed, startup
 // forces it off and ignores any stored value. The key stays defined
 // so old settings files load unchanged.
 inline constexpr Setting<int> genlock{"genlock", 0};
-// TDD Phase (N3) RETIRED (run 25): measured null; menu row and
+// TDD Phase (N3) RETIRED (run 25, screen branch deleted run 40):
+// measured null; menu row and
 // handler removed, startup forces it off and ignores any stored
 // value. The key stays defined so old settings files load unchanged.
 inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};

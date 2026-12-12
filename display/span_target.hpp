@@ -83,9 +83,7 @@
 //    distribution (a live loop on margin would chase burst
 //    noise - severe tears cluster 12-25 in burst windows, 0-5
 //    typical). Front mode only: gated/OFF targets are
-//    untouched, and genlock keeps its 4/6 ms semantics (the
-//    dial does not apply under it, as the span raise does
-//    not). Camera Lock reads the shifted beam target, so its
+//    untouched. Camera Lock reads the shifted beam target, so its
 //    anchor shifts by the dial through the existing
 //    target-moved path. The effective target clamps to
 //    0.5..14 ms (the screenlock test hook's range): a negative
@@ -310,21 +308,20 @@ inline int resolve_phase_target_ms(bool stored_present, int stored_ms,
 }
 
 // The live beam target: the walk's level, raised to the span-
-// derived value only while Span Target is on, genlock is off and
-// the mode is not TEAR front-buffer; plus the Phase Target dial
-// only in TEAR front mode with genlock off, clamped to
-// 0.5..14 ms. Dial 0 with Span Target off (the defaults) is
-// the level exactly - today's behaviour, in every mode.
+// derived value only while Span Target is on and the mode is not
+// TEAR front-buffer; plus the Phase Target dial only in TEAR front
+// mode, clamped to 0.5..14 ms. Dial 0 with Span Target off (the
+// defaults) is the level exactly - today's behaviour, in every mode.
 inline double effective_beam_target_us(double level_us, bool span_target_on,
-                                       bool genlock_on, double span_p95_us,
+                                       double span_p95_us,
                                        bool front_tear = false,
                                        int phase_target_ms = 0) {
     double target = level_us;
-    if (span_target_on && !genlock_on && !front_tear) {
+    if (span_target_on && !front_tear) {
         const double derived = span_derived_target_us(span_p95_us);
         if (derived >= 0) target = std::max(target, derived);
     }
-    if (front_tear && !genlock_on && phase_target_ms != 0)
+    if (front_tear && phase_target_ms != 0)
         target = std::clamp(target + clamp_phase_target_ms(phase_target_ms) * 1000.0,
                             kPhaseTargetEffMinUs, kPhaseTargetEffMaxUs);
     return target;

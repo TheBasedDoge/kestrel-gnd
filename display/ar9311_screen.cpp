@@ -6,7 +6,6 @@
 #include "display/cam_lock.hpp"
 #include "display/clock_lock.hpp"
 #include "display/commit_lead.hpp"
-#include "display/genlock_guard.hpp"
 #include "display/pacing_stats.hpp"
 #include "display/slack_floor.hpp"
 #include "display/span_target.hpp"
@@ -468,9 +467,7 @@ class Ar9311Screen final : public PlaneScreen {
     // to 4 ms. Slack Floor (below) may permit earned steps under 4 ms;
     // at its 4.0 ms default this is exactly the old two-level walk.
     // Only the beam target moves - the whole-picture target (HUD slack
-    // toggle) is never touched. Genlock follows beam_slack_us, so a
-    // loosened target is held by genlock too, and steps below 4 ms
-    // pause while genlock is on so its target stays 4/6 ms as before.
+    // toggle) is never touched.
     // The /tmp/kestrel-screenlock-target-us hook runs after this and
     // wins while it exists (an explicit manual override; the level
     // here is unaffected, as the loose flag was).
@@ -498,8 +495,8 @@ class Ar9311Screen final : public PlaneScreen {
     // trip, never retroactively; restore grace stays 10 s, and the
     // trip needs 2 consecutive bad seconds (degrade_, span_target.hpp).
     std::atomic<int> degraded_hold_s_{5};
-    // A live-target raise the menu thread already applied (floor raise
-    // or genlock on), for the walk's level to sync to at its next
+    // A live-target raise the menu thread already applied (floor
+    // raise), for the walk's level to sync to at its next
     // tick (display/slack_floor.hpp raise_to). Remembered, not
     // re-derived from the current setting: raise-then-lower inside
     // one tick interval must still move the level, or the raised
@@ -528,35 +525,18 @@ class Ar9311Screen final : public PlaneScreen {
     // Written from the menu thread, read on the screen thread: atomic,
     // like beam_race_.
     std::atomic<double> slack_target_us_{7000};
-    // Genlock (radio DESIGN.md section 3): the air unit's camera phase
-    // chases this panel's vblank. While it is on, the panel trim is frozen
-    // (the ClockLock does not run) and the phase error goes to the air
-    // unit, at most once a second, from the lock's per-second update. The
-    // sender is set once at startup, before the screen's thread starts;
-    // set_genlock runs on the menu thread (atomics only). Exactly one loop
-    // owns the phase at a time: on toggle-off, or when the air side is not
-    // holding the phase (the fallback below), the panel lock resumes from
-    // the frozen trim, never a step.
-    std::atomic<bool> genlock_{false};
-    std::function<void(int32_t)> genlock_send_;  // screen thread only, after startup
-    std::atomic<bool> genlock_fallback_{false};  // the air side is not holding the phase
-    std::atomic<bool> genlock_resume_{false};    // the panel lock restarts from the frozen trim
-    // TDD Phase / N3 (round4/n3-radio-slot-phase): the air unit's camera
-    // phase chases the radio's TDD frame instead of this panel's vblank.
-    // While it is on, genlock stands down - the gl condition below adds
-    // !tdd_phase_, so no error is sent and the panel lock runs, and the
-    // air side stands its genlock loop down on the enable command. The
-    // sender is set once at startup, before the screen's thread starts;
-    // set_tdd_phase runs on the menu thread (atomics only) and sends the
-    // change at once, so the air side never waits for a tick to hear it.
-    std::atomic<bool> tdd_phase_{false};
-    std::function<void(int)> tdd_phase_send_;  // menu thread only, after startup
+    // Genlock and TDD Phase/N3 were retired in run 25 (menu pruned,
+    // forced off, stored values ignored) and their screen branches
+    // deleted in run 40: set_genlock/set_tdd_phase had no caller, so
+    // genlock_/tdd_phase_ could never be true. The setting keys and
+    // the radio commands stay (settings.hpp, radio/) so old settings
+    // files load and the link still commands TDD Phase off on
+    // connect; Camera Lock is the one VTS owner besides the panel.
     // Camera Lock (display/cam_lock.hpp): the air unit's camera held on
     // a capture-time grid this screen sends; the panel trim freezes
-    // while it holds, exactly as under genlock, and genlock/N3 stand
-    // down (exactly one VTS owner; the air side stands them down too).
-    // set_cam_lock runs on the menu thread (atomics only); the sender
-    // is called on the screen thread, at most once a second.
+    // while it holds. set_cam_lock runs on the menu thread (atomics
+    // only); the sender is called on the screen thread, at most once
+    // a second.
     std::atomic<bool> cam_lock_{false};
     std::function<void(bool, uint32_t, uint32_t)> cam_lock_send_;  // screen thread only, after startup
     std::atomic<bool> cam_lock_fallback_{false};  // guard tripped: panel lock resumed
@@ -570,27 +550,6 @@ class Ar9311Screen final : public PlaneScreen {
     // pts<->ready pairs for the anchor (under mutex_, as ready_us_):
     // the median-slack picture's capture pts, air clock.
     std::vector<std::pair<uint64_t, uint64_t>> ready_pairs_;
-    // The fallback detector (screen thread only): the air side may be dead
-    // (a VBLANK write refused latches its loop off for the process, or an
-    // air unit that never took the command), in which case no loop owns the
-    // phase and the slack drifts. A working loop closes any error within
-    // ~90 s and then holds it inside its deadband, so a full 120 s window
-    // without dipping under 2 ms means it is not holding.
-    uint64_t genlock_since_us_ = 0;
-    uint64_t genlock_window_end_us_ = 0;
-    double genlock_window_best_us_ = 1e9;
-    double genlock_prev_window_best_us_ = 1e9;
-    bool genlock_seen_ = false;
-    int32_t genlock_last_err_us_ = 0;
-    // Fast underrun guard (display/genlock_guard.hpp, run thread only):
-    // trips in seconds when the median slack collapses toward the
-    // commit lead or late flips spike, through the fallback below.
-    // Late flips in the second just counted, stashed by the adaptive
-    // slack block before it resets the per-second counter; the guard
-    // only reads it in the genlock branch, which runs after that block
-    // in the same tick, so it is always this second's count.
-    display::GenlockGuard genlock_guard_;
-    unsigned late_flips_last_s_ = 0;
     double row_time_us_ = 0;  // the beam's row time, from the mode (ctor)
     uint64_t early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
     bool early_boundary_valid_ = false;  // boundary from a fresh vblank (run 35: a >1 s stale vblank must not judge margin/tearing)
@@ -1007,7 +966,6 @@ class Ar9311Screen final : public PlaneScreen {
             tick.median_us = median;
             tick.p01_us = p01_us;
             tick.floor_us = eff_slack_floor_us();
-            tick.genlock_on = genlock_.load();
             // Camera Lock acquiring: floor step-downs pause until it
             // settles (a step shifts the grid anchor); settled, steps
             // proceed and shift the anchor by the step.
@@ -1041,13 +999,11 @@ class Ar9311Screen final : public PlaneScreen {
                            event.to_us / 1000.0, event.p01_us, event.predicted_p01_us,
                            display::kSlackP01ClearUs, event.clean_s);
             }
-            // Never leave the live target below the floor (or genlock's
-            // 4 ms): the setter raises it the moment the setting flips,
+            // Never leave the live target below the floor: the
+            // setter raises it the moment the setting flips,
             // this covers a flip that raced this tick's own write. The
             // test hook below still wins while it exists.
-            const double min_level =
-                display::SlackFloor::min_level_us(tick.floor_us, tick.genlock_on);
-            if (clock_lock_.beam_target_us() < min_level)
+            if (clock_lock_.beam_target_us() < tick.floor_us)
                 clock_lock_.set_beam_target_us(slack_floor_.level_us());
         } else {
             // Degraded or racing off: the level survives (a degrade
@@ -1056,16 +1012,14 @@ class Ar9311Screen final : public PlaneScreen {
             // would desync it from the live target and stick the beam
             // target after a restore or an off/on cycle. The clean
             // count restarts: it must be clean racing seconds. A raised
-            // floor or genlock still lifts the level, so what resumes
-            // is never below either. The p01 window clears: whole-
+            // floor still lifts the level, so what resumes is never
+            // below it. The p01 window clears: whole-
             // picture ready times are a different distribution.
             if (const double pending = slack_raise_pending_us_.exchange(0))
                 slack_floor_.raise_to(pending);
-            slack_floor_.suspended(eff_slack_floor_us(), genlock_.load());
+            slack_floor_.suspended(eff_slack_floor_us());
             slack_p01_samples_.clear();
-            const double min_level = display::SlackFloor::min_level_us(
-                eff_slack_floor_us(), genlock_.load());
-            if (clock_lock_.beam_target_us() < min_level)
+            if (clock_lock_.beam_target_us() < eff_slack_floor_us())
                 clock_lock_.set_beam_target_us(slack_floor_.level_us());
         }
         // Span Target / Phase Target: the live beam target from
@@ -1091,7 +1045,7 @@ class Ar9311Screen final : public PlaneScreen {
             const bool front = beam_tear_.load();
             const int phase_ms = phase_target_ms_.load();
             const double eff = display::effective_beam_target_us(
-                slack_floor_.level_us(), span_target_.load(), genlock_.load(), p95,
+                slack_floor_.level_us(), span_target_.load(), p95,
                 front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
@@ -1101,14 +1055,12 @@ class Ar9311Screen final : public PlaneScreen {
                            eff / 1000.0,
                            span_target_.load() ? (front ? "ignored-front" : "on") : "off",
                            phase_ms,
-                           phase_ms == 0 ? " (today)" : front ? (genlock_.load() ? " ignored-genlock" : "") : " ignored-gated",
+                           phase_ms == 0 ? " (today)" : front ? "" : " ignored-gated",
                            p95 >= 0 ? p95 / 1000.0 : -1.0,
                            slack_floor_.level_us() / 1000.0);
                 span_target_applied_ = eff;
             }
         }
-        // Stashed for the genlock underrun guard below (same tick).
-        late_flips_last_s_ = beam_slack_late_;
         beam_slack_late_ = 0;
         // The lock is held off by the test hook: no judgement this second
         // either (see above - the degrade counters reset with the return).
@@ -1122,7 +1074,7 @@ class Ar9311Screen final : public PlaneScreen {
         // Camera Lock: the camera held on a grid this screen sends
         // (display/cam_lock.hpp). While it holds, the panel trim is
         // frozen at its current (saved-rate) value - the ClockLock
-        // does not run, as under genlock - and genlock stands down.
+        // does not run.
         // Interactions, audited: Fast Settle is the panel lock's
         // preset and simply does not run while frozen (it is the
         // fallback's settle); Slack Floor step-downs pause during
@@ -1135,7 +1087,7 @@ class Ar9311Screen final : public PlaneScreen {
         // measured from); DVR records pts as they come and is
         // untouched. 720p90 never reaches here (the 1:1 gate above).
         const bool cam_want = cam_lock_.load() && !cam_lock_fallback_.load() &&
-                              (bool)cam_lock_send_ && !tdd_phase_.load();
+                              (bool)cam_lock_send_;
         if (!cam_want && cam_sender_.engaged()) {
             cam_sender_.disengage();
             const auto off = display::CamLockSender::disable_grid();
@@ -1232,71 +1184,13 @@ class Ar9311Screen final : public PlaneScreen {
             }
         }
         const bool cam = cam_sender_.engaged();
-        // Genlock: the camera chases the panel instead of the panel chasing
-        // the camera. While it is on, the panel trim is frozen (the
-        // ClockLock does not run, and nothing is saved as its rate) and the
-        // phase error goes to the air unit: err = target slack - slack, us,
-        // + = the camera's frame starts late. Sent at most once a second -
-        // this is the lock's per-second update. A trim the lock was still
-        // ramping to when genlock engaged finishes on its own (write_trim
-        // above); the freeze holds it there. If the air side is not holding
-        // the phase, the panel lock resumes from the frozen trim instead.
-        // No sender (a screen without one) leaves the panel lock running:
-        // freezing with nobody to chase would leave no loop owning the
-        // phase at all.
-        // Engagement gate: the panel lock must have a rate estimate
-        // before the trim freezes and the air unit takes the phase. Until
-        // then the panel lock runs (else branch below) and learns the
-        // rate, so genlock takes over with the phase already near its
-        // target instead of acquiring from a big offset at 4 ppm/s. A
-        // known air unit has its rate saved, so expect_rate() estimates
-        // at once and this costs nothing there.
-        const bool gl = genlock_.load() && !genlock_fallback_.load() && (bool)genlock_send_ &&
-                        clock_lock_.estimated() && !tdd_phase_.load() && !cam;
-        if (!gl) {
-            genlock_seen_ = false;
-            genlock_guard_.reset();
-        }
         double ppm;
         if (cam) {
             // Panel trim frozen at the saved rate; the camera holds
             // the phase. Nothing is saved as the camera's rate.
             ppm = clock_lock_.trim_ppm();
-        } else if (gl) {
-            // Genlock's target is the 4 ms beam target, not the 7 ms
-            // whole-picture one: the loop holds phase to ~+-0.2 ms, so
-            // the 4 ms knee's repeat cost (0.3/s at +-2 ms spread)
-            // collapses, and the in-order hold's 2.5 ms trigger stays
-            // far away. This is the ~3 ms the Genlock menu row already
-            // promises ("~3 ms less display wait once locked"); as
-            // landed the caller holds 7 ms with beam racing off and
-            // saves 0 ms median. With beam racing on target_us() is
-            // already the beam target, so this changes nothing there.
-            const int32_t err_us = (int32_t)std::llround(clock_lock_.beam_target_us() - median);
-            genlock_last_err_us_ = err_us;
-            genlock_send_(err_us);
-            ppm = clock_lock_.trim_ppm();
-            if (genlock_not_holding(err_us, now)) {
-                genlock_fallback_.store(true);
-                genlock_resume_.store(true);
-                printf("screen lock: genlock not holding (err %+d us, no convergence in %llu s) - "
-                       "the panel lock resumes and the send stops; toggle Genlock off and on to try again\n",
-                       err_us, (unsigned long long)((now - genlock_since_us_) / 1000000));
-            }
-            // Fast underrun guard: the median slack collapsing toward
-            // the commit lead, or late flips spiking, means no loop is
-            // holding the phase (the air side may have latched off on a
-            // refused VBLANK write) - fall back at once through the same
-            // path as not-holding, instead of waiting out its 3 minutes.
-            if (genlock_guard_.trip(median, P, late_flips_last_s_)) {
-                genlock_fallback_.store(true);
-                genlock_resume_.store(true);
-                printf("screen lock: genlock underrun (median slack %.0f us, %u late flips in 1 s) - "
-                       "the panel lock resumes and the send stops; toggle Genlock off and on to try again\n",
-                       median, late_flips_last_s_);
-            }
         } else {
-            if (genlock_resume_.exchange(false) || cam_lock_resume_.exchange(false))
+            if (cam_lock_resume_.exchange(false))
                 clock_lock_.reset();
             // Sample qualification (phase-reliability design 2.3):
             // no transition seconds (degraded/racing changed), no
@@ -1343,38 +1237,18 @@ class Ar9311Screen final : public PlaneScreen {
         if (now >= lock_log_us_) {
             lock_log_us_ = now + 5000000;
             std::sort(lock_slacks_.begin(), lock_slacks_.end());
-            // The target the loop is actually holding: the beam target
-            // while genlock is engaged, the live target otherwise (the
-            // engagement gate above means genlock can be on without the
-            // genlock branch running yet - then the panel lock holds
-            // target_us(), and the log must say so).
+            // The target the loop is actually holding.
             const double shown_target_us = cam ? cam_target_us_
-                                               : gl ? clock_lock_.beam_target_us()
-                                                    : clock_lock_.target_us();
+                                               : clock_lock_.target_us();
             const auto at = [&](double q) { return lock_slacks_[size_t(q * double(lock_slacks_.size() - 1))]; };
-            char gl_state[48];
-            if (!genlock_.load()) std::snprintf(gl_state, sizeof(gl_state), "off");
-            else if (tdd_phase_.load()) std::snprintf(gl_state, sizeof(gl_state), "stood down (TDD Phase owns the camera VTS)");
-            else if (genlock_fallback_.load()) std::snprintf(gl_state, sizeof(gl_state), "FALLBACK err %+d us", genlock_last_err_us_);
-            else if (!clock_lock_.estimated()) std::snprintf(gl_state, sizeof(gl_state), "on, waiting for rate estimate");
-            else if (!genlock_send_) std::snprintf(gl_state, sizeof(gl_state), "on, no sender");
-            else std::snprintf(gl_state, sizeof(gl_state), "on err %+d us", genlock_last_err_us_);
-            // N3's loop state, as this side knows it: on/off and whether the
-            // air unit was ever told (the air logs the slot phase and the
-            // loop's trim every second; this side only knows the toggle).
             char cam_state[64];
             if (!cam_lock_.load()) std::snprintf(cam_state, sizeof(cam_state), "off");
-            else if (tdd_phase_.load()) std::snprintf(cam_state, sizeof(cam_state), "stood down (TDD Phase owns the camera VTS)");
             else if (cam_lock_fallback_.load()) std::snprintf(cam_state, sizeof(cam_state), "FALLBACK");
             else if (!cam_lock_send_) std::snprintf(cam_state, sizeof(cam_state), "on, no sender");
             else if (cam_sender_.engaged())
                 std::snprintf(cam_state, sizeof(cam_state), "%s target %.0f us",
                               cam_sender_.settled() ? "settled" : "acquiring", cam_target_us_);
             else std::snprintf(cam_state, sizeof(cam_state), "on, waiting for pictures");
-            char n3_state[32];
-            if (!tdd_phase_.load()) std::snprintf(n3_state, sizeof(n3_state), "off");
-            else if (!tdd_phase_send_) std::snprintf(n3_state, sizeof(n3_state), "on, no sender");
-            else std::snprintf(n3_state, sizeof(n3_state), "on");
             // The HUD latency number, for the log: the overlay that draws it
             // is the UI, and the UI dies with the slot orphan while beam
             // racing, so without this there is no latency readout at all in
@@ -1431,7 +1305,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us cfgreset %u stepreset %u wdreset %u, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us cfgreset %u stepreset %u wdreset %u, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1441,7 +1315,7 @@ class Ar9311Screen final : public PlaneScreen {
                    beam_state, (unsigned long long)early_shown_.exchange(0),
                    (unsigned long long)early_adopted_.exchange(0),
                    (unsigned long long)early_late_.exchange(0),
-                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), gl_state, n3_state, cam_state,
+                   (unsigned long long)early_refused_.exchange(0), double(latency_ms), cam_state,
                    pacing.n, pacing.p50_us, pacing.p95_us, pacing.sd_us,
                    pacing.late, pacing.burst, pacing.gaps,
                    span_us >= 0 ? span_us / 1000.0 : -1.0,
@@ -1458,8 +1332,7 @@ class Ar9311Screen final : public PlaneScreen {
                    span_target_.load() ? (beam_tear_.load() ? "ignored-front" : "on") : "off",
                    phase_target_ms_.load(),
                    phase_target_ms_.load() == 0 ? ""
-                       : beam_tear_.load() ? (genlock_.load() ? " ignored-genlock" : "")
-                                           : " ignored-gated",
+                       : beam_tear_.load() ? "" : " ignored-gated",
                    clock_lock_.drift_ppm(), clock_lock_.fit_clamp_hits(),
                    clock_lock_.base_clamp_hits(), clock_lock_.drift_cap_hits(),
                    r0_queue_mean, r0_queue_max,
@@ -1571,7 +1444,7 @@ class Ar9311Screen final : public PlaneScreen {
             }
         }
         degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0;
-        if (!gl && !cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
+        if (!cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
             lock_saved_us_ = now + 60000000;
             const long long ppb = std::llround(clock_lock_.base_ppm() * 1000);
             saved_rates_["default"] = ppb;
@@ -2145,7 +2018,7 @@ class Ar9311Screen final : public PlaneScreen {
     // Phase Target: the tick shifts the beam target by the dial
     // in TEAR front mode and applies it within a second either
     // way (0 returns the target to the walk level at the next
-    // tick). Gated/OFF modes ignore it; genlock keeps 4/6 ms.
+    // tick). Gated/OFF modes ignore it.
     // Out-of-range values clamp, so a hand-edited settings value
     // cannot run the target past the dial.
     void set_phase_target_ms(int ms) override {
@@ -2206,52 +2079,10 @@ class Ar9311Screen final : public PlaneScreen {
         printf("display: degraded hold %d s%s\n", hold,
                hold == 30 ? " (today's behaviour)" : " (Race Mode R2)");
     }
-    void set_genlock(bool on) override {
-        if (on == genlock_) return;
-        genlock_ = on;
-        genlock_fallback_ = false;
-        if (!on) genlock_resume_ = true;  // the panel lock restarts on the screen thread
-        printf("display: genlock %s (the camera chases the panel; the panel trim %s)\n", on ? "on" : "off",
-               on ? "freezes" : "resumes");
-        // Genlock chases the beam target and holds 4 ms (or the
-        // loosened 6 ms), as it always has: a Slack Floor level below
-        // 4 ms raises to 4 at once, and steps below pause while
-        // genlock is on (display/slack_floor.hpp).
-        if (on && clock_lock_.beam_target_us() < display::kBeamSlackBaseUs) {
-            printf("display: beam slack raised to 4.0 ms for genlock (was %.1f ms; Slack Floor steps below 4 ms pause while genlock is on)\n",
-                   clock_lock_.beam_target_us() / 1000.0);
-            clock_lock_.set_beam_target_us(display::kBeamSlackBaseUs);
-            note_slack_raise(display::kBeamSlackBaseUs);
-        }
-    }
-    void set_genlock_sender(std::function<void(int32_t)> send) override {
-        genlock_send_ = std::move(send);
-    }
-    // TDD Phase: the sender carries on/off to the air unit at once (menu
-    // thread), so the air side never waits for a tick to hear it. Turning
-    // it on stands genlock down at once - the gl condition above stops
-    // sending errors, and the air side stands its genlock loop down on the
-    // enable command. Turning it off lets genlock resume from the setting
-    // (the panel lock restarts on the screen thread, as on a toggle-off).
-    void set_tdd_phase(bool on) override {
-        if (on == tdd_phase_) return;
-        tdd_phase_ = on;
-        if (on && genlock_.load()) {
-            printf("display: TDD Phase on - genlock stands down (N3 owns the camera VTS now)\n");
-            genlock_resume_ = true;  // the panel lock restarts from the frozen trim, as on a toggle-off
-        }
-        printf("display: TDD Phase %s\n", on ? "on (the camera chases the radio's TDD frame)" : "off");
-        if (tdd_phase_send_) tdd_phase_send_(on ? 1 : 0);
-    }
-    void set_tdd_phase_sender(std::function<void(int)> send) override {
-        tdd_phase_send_ = std::move(send);
-    }
     // Camera Lock: the grid itself is sent from the screen thread's
     // per-second tick (it needs the median pair); toggling off is
     // picked up there within a second and withdraws the grid, and the
     // air side also lets go after 30 s of silence or on link loss.
-    // Turning it on stands genlock down (the gl condition); TDD Phase
-    // and Camera Lock exclude each other in the menu handler.
     void set_cam_lock(bool on) override {
         if (on == cam_lock_.exchange(on)) return;
         cam_lock_fallback_.store(false);
@@ -2263,30 +2094,6 @@ class Ar9311Screen final : public PlaneScreen {
         cam_lock_send_ = std::move(send);
     }
     bool cam_lock_fallback() const override { return cam_lock_fallback_.load(); }
-    // Genlock fallback test (screen thread only): true when the air side
-    // has not held the phase. Windows of 120 s; the trip needs a finished
-    // window plus a minute, so a link re-form mid-window cannot trip it on
-    // its own, and a working loop dips under 2 ms inside any window once
-    // it has settled.
-    bool genlock_not_holding(int32_t err_us, uint64_t now) {
-        const double a = std::fabs(double(err_us));
-        if (!genlock_seen_) {
-            genlock_seen_ = true;
-            genlock_since_us_ = now;
-            genlock_window_end_us_ = now + 120000000;
-            genlock_window_best_us_ = a;
-            genlock_prev_window_best_us_ = 1e9;
-            return false;
-        }
-        if (now >= genlock_window_end_us_) {
-            genlock_prev_window_best_us_ = genlock_window_best_us_;
-            genlock_window_best_us_ = a;
-            genlock_window_end_us_ = now + 120000000;
-        } else if (a < genlock_window_best_us_) {
-            genlock_window_best_us_ = a;
-        }
-        return now - genlock_since_us_ >= 180000000 && a > 3000 && genlock_prev_window_best_us_ > 2000;
-    }
     void request_flush() override {
         std::unique_lock<std::mutex> lock(mutex_);
         latest_.reset();

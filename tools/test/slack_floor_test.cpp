@@ -51,7 +51,7 @@ int main() {
     // Default floor = today, provably: run the machine against a
     // reimplementation of the old two-level logic (loose flag + net
     // clean count) over scripted seconds - late flips, torn/refused
-    // pressure, wild medians and p01s, genlock toggling, degraded /
+    // pressure, wild medians and p01s, degraded /
     // racing-off seconds - and compare level and clean count after
     // every second. None of the new inputs may matter at floor 4.0.
     {
@@ -73,10 +73,9 @@ int main() {
             t.median_us = double(rnd() % 16000);
             t.p01_us = double(rnd() % 8000);
             t.floor_us = 4000;
-            t.genlock_on = rnd() % 2;
             SlackFloor::Event e;
             if (suspended) {
-                sf.suspended(4000, t.genlock_on);
+                sf.suspended(4000);
                 old_clean = 0;  // degraded/off: count restarts, level survives
             } else {
                 e = sf.tick(t);
@@ -248,7 +247,7 @@ int main() {
         // target that resumes is never below the floor.
         feed_clean(sf, 14, 2000);
         CHECK(sf.level_us() == 2500, "setup: not at 2.5");
-        sf.suspended(4000, false);
+        sf.suspended(4000);
         CHECK(sf.level_us() == 4000, "suspended floor raise did not lift (%.0f)", sf.level_us());
     }
 
@@ -256,7 +255,7 @@ int main() {
     // raised the live target and remembers it (raise_to at the next
     // tick); the level must move to the raised target even though
     // the floor is back down, or the walk - already at its floor -
-    // would never re-descend. Same for a genlock on/off toggle.
+    // would never re-descend.
     {
         SlackFloor sf;
         feed_clean(sf, 20 + 15 + 15, 2000);
@@ -285,7 +284,7 @@ int main() {
         SlackFloor sf;
         feed_clean(sf, 20, 2000);
         feed_clean(sf, 10, 2000);  // 10 of 15 toward 2.5
-        for (int i = 0; i < 30; ++i) sf.suspended(2000, false);
+        for (int i = 0; i < 30; ++i) sf.suspended(2000);
         CHECK(sf.level_us() == 3000 && sf.clean_s() == 0,
               "degraded lost the level or kept the count (%.0f, %d)",
               sf.level_us(), sf.clean_s());
@@ -293,36 +292,6 @@ int main() {
         CHECK(sf.level_us() == 3000, "stepped on pre-degrade credit");
         feed_clean(sf, 1, 2000);
         CHECK(sf.level_us() == 2500, "no step after re-earning post-degrade");
-    }
-
-    // Genlock holds 4 ms (or the loosened 6), exactly as today: it
-    // lifts a below-4 level at once, pauses steps below 4, and the
-    // 6 -> 4 walk still runs under it.
-    {
-        SlackFloor sf;
-        feed_clean(sf, 20 + 15, 2000);
-        CHECK(sf.level_us() == 2500, "setup: not at 2.5");
-        SlackFloor::Tick t = clean_tick(2000, 2500, 1700);
-        t.genlock_on = true;
-        sf.tick(t);
-        CHECK(sf.level_us() == 4000, "genlock did not lift the level to 4 (%.0f)", sf.level_us());
-        for (int i = 0; i < 100; ++i) sf.tick(t);
-        CHECK(sf.level_us() == 4000 && sf.clean_s() == 0,
-              "stepped below 4 under genlock (%.0f, clean %d)", sf.level_us(), sf.clean_s());
-        t.late_flips = 1;
-        SlackFloor::Event e = sf.tick(t);
-        CHECK(e.action == Action::Loosened && sf.level_us() == 6000,
-              "late flip under genlock did not loosen to 6");
-        t.late_flips = 0;
-        t.median_us = 6000;
-        t.p01_us = 5200;
-        for (int i = 0; i < 60; ++i) e = sf.tick(t);
-        CHECK(sf.level_us() == 4000, "6 -> 4 did not run under genlock");
-        // Genlock off: earning below 4 starts from zero.
-        feed_clean(sf, 19, 2000);
-        CHECK(sf.level_us() == 4000, "banked genlock credit stepped early");
-        feed_clean(sf, 1, 2000);
-        CHECK(sf.level_us() == 3000, "no step after genlock off + 20 clean");
     }
 
     // A fresh screen starts the walk at the base; a loosened level is
