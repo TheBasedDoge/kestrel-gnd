@@ -24,8 +24,8 @@
 //   R1 Cruise: share 42%, cap 3/off 4, Ring Cap 8 ms, focus QP on,
 //              effective Slack Floor raised to 4.0 ms.
 //   R2 Weak:   share 36%, cap 4/off 2, Ring Cap 8 ms, focus QP on,
-//              Slack Floor 4.0, MCS cap 6, width cap 20 MHz,
-//              Degraded Hold 5 s.
+//              Slack Floor 4.0, MCS cap 6, Degraded Hold 5 s, and
+//              width cap 20 MHz only as R2b (run 37, below).
 // Partial-picture concealment is design step 3 and is NOT here.
 //
 // Modes: OFF is today's behaviour exactly - the caller does not tick
@@ -103,6 +103,37 @@ inline constexpr uint64_t kRungChangeInhibitMs = 5000;
 inline constexpr uint64_t kScoreAbsentMs = 1000;
 // Absence this long: move toward R1 (release R2 caps / leave blind R0).
 inline constexpr uint64_t kScoreAbsentReleaseMs = 5000;
+// R2b width gate (run 37, round9 race audits): width 40->20 MHz
+// re-forms the link and roughly halves the share target again, so
+// it is a separate substate of R2, not part of the rung step.
+// Share/MCS/retx actuate on the confirmed R2 step (R2a); width
+// (R2b) needs want==R2 sustained this long with the score still
+// bad, and never comes from the initial link-up/set-mode R2 on
+// its own - a clean close-in start must not narrow (before run
+// 37 every AUTO link-up capped width 500 ms in). Bad windows
+// since link-up clear the initial flag, so a link that forms
+// into a genuine collapse still earns R2b after the sustain.
+// Release stays on the up-step out of R2. 2.5 s is a starting
+// point for bench tuning, not a measured optimum: the range
+// walk's width-transition count vs margin is the measurement.
+inline constexpr uint64_t kR2bSustainMs = 2500;
+// Up-step stall gate (run 37): stalls counted over the last
+// kStallWindowTicks samples (1 s), replacing stall_rate_ == 0
+// on the 200 ms fast window. One stall quantizes to ~8% of
+// that window, and periodic stalls with period <200 ms never
+// leave a clean window - stuck at R2 on the way back in even
+// with slow score under the gate. A 1 s count keeps the
+// average-rate protection (tighter to R0, where slow <5
+// already bounds it) without the periodicity trap.
+inline constexpr unsigned kStallWindowTicks = 10;
+inline constexpr unsigned kUpStallMaxToR1 = 2;
+inline constexpr unsigned kUpStallMaxToR0 = 1;
+// Dwell decay (run 37): the doubled dwell had no decay, so one
+// bad minute ratcheted recovery to 60 s/rung for the rest of
+// the flight. Halve it after this long with no failed up-step,
+// floor kUpDwellMs; failures at a live boundary keep refreshing
+// the timer, so anti-flap behaviour there is unchanged.
+inline constexpr uint64_t kDwellDecayMs = 30000;
 
 // One 100 ms sample of the ground's counters. Deltas since the last
 // sample; fec_error is the held LDPC error ratio (0..1, updated at
@@ -138,6 +169,7 @@ class Ladder {
         bool changed = false;
         int from = -1, to = -1;
         const char* why = "";
+        bool width_changed = false;  // R2b cap applied/released (run 37)
     };
 
     Mode mode() const { return mode_; }
@@ -148,6 +180,13 @@ class Ladder {
     double resent_rate() const { return resent_rate_; }
     unsigned r2_confirm() const { return r2_confirm_; }  // run 34 confirmation count
     double stall_rate() const { return stall_rate_; }
+    bool width_capped() const { return width_capped_; }  // R2b (run 37)
+    uint64_t dwell_ms() const { return dwell_ms_; }
+    unsigned stall_count_1s() const {
+        unsigned n = 0;
+        for (unsigned i = 0; i < kStallWindowTicks; i++) n += stall_ring_[i];
+        return n;
+    }
 
     // Mode change (menu/startup). OFF clears to no rung; AUTO starts
     // at R2 until the score proves better; RACE locks R0.
@@ -157,8 +196,11 @@ class Ladder {
         e.changed = true;
         e.from = rung();
         mode_ = mode;
+        const bool had_width = width_capped_;
         reset(now_ms);
         rung_ = mode == Mode::Race ? 0 : 2;
+        initial_r2_ = mode == Mode::Auto;
+        e.width_changed = had_width;
         e.to = rung();
         e.why = mode == Mode::Off ? "off" : mode == Mode::Race ? "race locked" : "auto start";
         last_change_ms_ = now_ms;
@@ -168,9 +210,15 @@ class Ladder {
     // The link (re)formed: AUTO restarts at R2, RACE stays locked.
     Event link_up(uint64_t now_ms) {
         Event e;
+        const bool had_width = width_capped_;
         reset(now_ms);
+        initial_r2_ = mode_ == Mode::Auto;
+        e.width_changed = had_width;  // initial R2 is R2a: never width
         if (mode_ == Mode::Auto && rung_ != 2) {
-            e = {true, rung_, 2, "link up"};
+            e.changed = true;
+            e.from = rung_;
+            e.to = 2;
+            e.why = "link up";
             rung_ = 2;
             last_change_ms_ = now_ms;
         }
@@ -197,6 +245,8 @@ class Ladder {
             prev_resent_ = s.d_resent;
             prev_known_ = s.d_known;
             prev_stall_ = s.d_stall;
+            stall_ring_[stall_ring_pos_] = s.d_stall;
+            stall_ring_pos_ = (stall_ring_pos_ + 1) % kStallWindowTicks;
         } else {
             prev_resent_ = prev_known_ = prev_stall_ = 0;
         }
@@ -204,13 +254,23 @@ class Ladder {
         if (!linked) return e;              // outage: hold, move nothing
         const bool inhibited =
             now_ms - last_change_ms_ < kRungChangeInhibitMs;
+        // Dwell decay (run 37): halve a ratcheted dwell after
+        // kDwellDecayMs with no failed up-step, floor kUpDwellMs.
+        if (dwell_ms_ > kUpDwellMs && last_fail_ms_ &&
+            now_ms - last_fail_ms_ >= kDwellDecayMs) {
+            dwell_ms_ = std::max(kUpDwellMs, dwell_ms_ / 2);
+            last_fail_ms_ = now_ms;  // next halving needs another quiet span
+        }
         if (!have_score_ || now_ms - last_valid_ms_ > kScoreAbsentMs) {
             r2_confirm_ = 0;
+            r2_bad_since_ms_ = 0;
             // Absent != bad: hold; persistent absence moves toward R1
             // (releases R2 width/MCS caps, leaves blind R0), never R0.
             if (rung_ != 1 && now_ms - last_valid_ms_ > kScoreAbsentReleaseMs &&
                 !inhibited) {
                 e = {true, rung_, 1, "score absent release"};
+                e.width_changed = width_capped_;
+                width_capped_ = false;
                 rung_ = 1;
                 last_change_ms_ = now_ms;
             }
@@ -222,14 +282,31 @@ class Ladder {
         // (run 34). Confirmation counts during the inhibit.
         int want = fast_ >= kDownToR2 || stall_rate_ > kStallR2 ? 2
                  : fast_ >= kDownToR1 ? 1 : 0;
+        // R2b evidence (run 37): continuous want==R2. A bad window
+        // clears the initial-R2 flag (link formed into collapse);
+        // a clean initial R2 never accumulates sustain.
+        if (want == 2) {
+            initial_r2_ = false;
+            if (!r2_bad_since_ms_) r2_bad_since_ms_ = now_ms;
+        } else {
+            r2_bad_since_ms_ = 0;
+        }
+        if (rung_ == 2 && !width_capped_ && !initial_r2_ &&
+            r2_bad_since_ms_ && now_ms - r2_bad_since_ms_ >= kR2bSustainMs) {
+            width_capped_ = true;
+            e.width_changed = true;
+            e.why = "R2b width cap (sustained bad)";
+        }
         if (want == 2 && rung_ < 2) ++r2_confirm_;
         else r2_confirm_ = 0;
         if (want == 2 && rung_ < 2 && r2_confirm_ < kR2ConfirmTicks)
             return e;  // confirming: hold, do not R1-step into the inhibit
         if (want > rung_ && !inhibited) {
             // An up-step that fails inside the window doubles the dwell.
-            if (last_up_ms_ && now_ms - last_up_ms_ < kUpFailWindowMs)
+            if (last_up_ms_ && now_ms - last_up_ms_ < kUpFailWindowMs) {
                 dwell_ms_ = std::min(kUpDwellMaxMs, dwell_ms_ * 2);
+                last_fail_ms_ = now_ms;
+            }
             e = {true, rung_, want, want == 2 ? "score/stall confirmed" : "score"};  // confirm count kept for the transition log; next tick resets it
             rung_ = want;
             last_change_ms_ = now_ms;
@@ -241,8 +318,13 @@ class Ladder {
         if (rung_ > 0 && !inhibited && now_ms - last_change_ms_ >= dwell_ms_ &&
             now_ms - last_up_ms_ >= dwell_ms_) {
             const double gate = rung_ == 2 ? kUpToR1 : kUpToR0;
-            if (slow_ < gate && stall_rate_ == 0) {
+            const unsigned stall_max =
+                rung_ == 2 ? kUpStallMaxToR1 : kUpStallMaxToR0;
+            if (slow_ < gate && stall_count_1s() <= stall_max) {
+                const bool width_was = width_capped_;
                 e = {true, rung_, rung_ - 1, "recovered"};
+                e.width_changed = width_was;
+                width_capped_ = false;
                 rung_--;
                 last_change_ms_ = now_ms;
                 last_up_ms_ = now_ms;
@@ -262,6 +344,12 @@ class Ladder {
         prev_resent_ = prev_known_ = prev_stall_ = 0;
         resent_rate_ = stall_rate_ = 0;
         r2_confirm_ = 0;
+        width_capped_ = false;
+        initial_r2_ = false;
+        r2_bad_since_ms_ = 0;
+        last_fail_ms_ = 0;
+        for (unsigned i = 0; i < kStallWindowTicks; i++) stall_ring_[i] = 0;
+        stall_ring_pos_ = 0;
     }
     Mode mode_ = Mode::Off;
     int rung_ = 2;
@@ -272,6 +360,12 @@ class Ladder {
     uint64_t dwell_ms_ = kUpDwellMs;
     uint32_t prev_resent_ = 0, prev_known_ = 0, prev_stall_ = 0;
     unsigned r2_confirm_ = 0;
+    bool width_capped_ = false;    // R2b substate (run 37)
+    bool initial_r2_ = false;      // link-up/set-mode R2, no bad window yet
+    uint64_t r2_bad_since_ms_ = 0; // continuous want==R2 since
+    uint64_t last_fail_ms_ = 0;    // last failed up-step (dwell decay)
+    uint32_t stall_ring_[kStallWindowTicks] = {};
+    unsigned stall_ring_pos_ = 0;
 };
 
 // SNR margin: the MCS rows' down thresholds in dB (system/gnd/

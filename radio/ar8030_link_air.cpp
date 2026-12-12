@@ -1593,11 +1593,24 @@ void Ar8030Link::race_housekeeping() {
     const bool linked = link_state_.load() == 2;
     auto actuate = [&](const race::Ladder::Event& e) {
         race_rung_ = race_ladder_.rung();
-        if (race_ladder_.rung() != 2 && race_width_cap_.exchange(false)) {
-            request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 || race_eff_max_bw() >= 40 ? 40 : 20);
+        // R2b width cap is ladder state now (run 37): sync the
+        // atomic + CAM_MAX_BW to it on every actuation, width-only
+        // events included. Narrowing only on sustained bad, never
+        // from the initial link-up R2; release on leaving R2.
+        if (race_ladder_.width_capped() != race_width_cap_.load()) {
+            race_width_cap_ = race_ladder_.width_capped();
+            if (race_width_cap_.load()) {
+                printf("ar8030: race R2a -> R2b width cap 20 MHz (%s, manual %d, score %.0f slow %.0f margin %.1f dB)\n",
+                       e.why, max_bw_mhz.load(), race_ladder_.fast_score(),
+                       race_ladder_.slow_score(),
+                       race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
+                           ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0);
+                request_setting(CAM_MAX_BW, 20);
+            } else {
+                printf("ar8030: race R2b width cap released (%s)\n", e.why);
+                request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 || race_eff_max_bw() >= 40 ? 40 : 20);
+            }
         }
-        if (race_ladder_.rung() == 2 && !race_r2_since_ms_) race_r2_since_ms_ = t;
-        if (race_ladder_.rung() != 2) race_r2_since_ms_ = 0;
         if (e.changed)
             // Transition log carries the SNR margin (run 34):
             // margin at the step is what tells a predictive
@@ -1656,16 +1669,7 @@ void Ar8030Link::race_housekeeping() {
     race_rung_ = race_ladder_.rung();
     race_score_ = last_valid_ms && t - last_valid_ms <= 1000
         ? (int)(race_ladder_.fast_score() + 0.5) : -1;
-    if (e.changed) actuate(e);
-    // R2 width cap after ~500 ms sustained (narrowing last; a brief
-    // R2 touch must not re-form the link).
-    if (race_active() && race_ladder_.rung() == 2 && race_r2_since_ms_ &&
-        t - race_r2_since_ms_ >= 500 && !race_width_cap_.load()) {
-        race_width_cap_ = true;
-        printf("ar8030: race R2 held - width cap 20 MHz (manual %d)\n", max_bw_mhz.load());
-        request_setting(CAM_MAX_BW, 20);
-        caps_now(true);
-    }
+    if (e.changed || e.width_changed) actuate(e);
     // 1 Hz refresh: the air unit lets go after 5 s of silence.
     if (race_active() && linked && t - race_refresh_ms_ >= 1000) {
         race_refresh_ms_ = t;
@@ -1682,9 +1686,13 @@ void Ar8030Link::race_housekeeping() {
     if (t - race_log_ms_ >= 5000) {
         race_log_ms_ = t;
         const int rung = race_ladder_.rung();
-        printf("ar8030: race %s R%d score %d slow %.0f resent %.1f%% stall %.1f%% fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s absent=%s\n",
-               mode == 2 ? "RACE" : "AUTO", rung, race_score_.load(), race_ladder_.slow_score(),
+        printf("ar8030: race %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s absent=%s\n",
+               mode == 2 ? "RACE" : "AUTO", rung,
+               race_ladder_.width_capped() ? "b" : rung == 2 ? "a" : "",
+               race_score_.load(), race_ladder_.slow_score(),
                race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
+               race_ladder_.stall_count_1s(),
+               (unsigned long long)(race_ladder_.dwell_ms() / 1000),
                race_fec_x10000_.load() >= 0 && race_fec_x10000_.load() < 9900
                    ? race_fec_x10000_.load() / 100.0 : -1.0,
                race_snr_x10_.load() > 0 ? race_snr_x10_.load() / 10.0 : -1.0,

@@ -163,6 +163,93 @@ int main() {
         l.tick(lossy(3), true, t + 100);
         CHECK(l.rung() == 1);
     }
+    // R2b width gate (run 37): initial R2 clean never narrows.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 9900);
+        CHECK(l.rung() == 2 && !l.width_capped());
+        t = run_clean(l, t, 200);
+        CHECK(l.rung() == 1 && !l.width_capped());
+    }
+    // Link formed into collapse: bad windows clear initial R2,
+    // width only after 2.5 s sustained want==R2, releases on up-step.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        bool width_event = false;
+        for (uint64_t t = 100; t <= 2400; t += 100) {
+            auto e = l.tick(lossy(15), true, t);
+            width_event |= e.width_changed;
+        }
+        CHECK(l.rung() == 2 && !l.width_capped() && !width_event);
+        auto e = l.tick(lossy(15), true, 2600);
+        CHECK(l.width_capped() && e.width_changed);
+        // Recover: clean ticks, up-step after dwell releases width.
+        uint64_t t = run_clean(l, 2700, 20000);
+        CHECK(l.rung() <= 1 && !l.width_capped());
+        (void)t;
+    }
+    // Confirmed R2 with brief bad (<2.5 s) then clean: no width.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        CHECK(l.rung() == 0);
+        t = run_clean(l, t, 5100);
+        for (int i = 0; i < 10; i++) l.tick(lossy(15), true, t += 100);
+        CHECK(l.rung() == 2 && !l.width_capped());
+        t = run_clean(l, t + 100, 5000);
+        CHECK(!l.width_capped());
+    }
+    // Stall-count up-gate (run 37): 1 stall in the fast window no
+    // longer blocks R1->R0 (count 1 <= 1); 3 stalls in 1 s blocks
+    // R2->R1 (count 3 > 2) until the ring clears.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 10100);
+        CHECK(l.rung() == 1);
+        t = run_clean(l, t, 9900);          // dwell nearly served
+        l.tick(lossy(0, 1), true, t += 100); // stall in window, dwell served
+        CHECK(l.stall_rate() > 0 && l.stall_count_1s() == 1);
+        l.tick(clean(), true, t += 100);
+        CHECK(l.rung() == 0);               // old ==0 gate held this 200 ms
+    }
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 9400);
+        for (int i = 0; i < 3; i++) l.tick(lossy(0, 1), true, t += 100);
+        CHECK(l.stall_count_1s() == 3 && l.rung() == 2);
+        t = run_clean(l, t + 100, 300);     // dwell served, count still 3
+        CHECK(l.rung() == 2);               // blocked by stall count
+        t = run_clean(l, t, 2000);          // ring clears, slow decays
+        CHECK(l.rung() == 1);
+    }
+    // Dwell decay (run 37): failed up-step doubles to 20 s, 30 s
+    // failure-free halves it back to the 10 s floor.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 10100);
+        CHECK(l.rung() == 1 && l.dwell_ms() == 10000);
+        uint64_t fail_t = 0;
+        for (uint64_t tt = t; tt <= t + 5100; tt += 100) {
+            auto e = l.tick(lossy(15), true, tt);
+            if (e.changed && e.to == 2) fail_t = tt;
+        }
+        CHECK(l.rung() == 2 && l.dwell_ms() == 20000 && fail_t);
+        for (uint64_t tt = fail_t + 100; tt < fail_t + 29000; tt += 100)
+            l.tick(lossy(5), true, tt);     // held bad: no up-step, no new fail
+        CHECK(l.dwell_ms() == 20000);
+        for (uint64_t tt = fail_t + 29000; tt <= fail_t + 32000; tt += 100)
+            l.tick(lossy(5), true, tt);
+        CHECK(l.dwell_ms() == 10000);       // decayed to floor
+        for (uint64_t tt = fail_t + 30200; tt < fail_t + 70000; tt += 100)
+            l.tick(lossy(5), true, tt);
+        CHECK(l.dwell_ms() == 10000);       // floor holds
+    }
     // Actuation table is the design's R0-R2.
     CHECK(race::kRungs[0].share_permille == 500 && race::kRungs[0].retx_cap_frames == 2);
     CHECK(race::kRungs[1].share_permille == 420 && race::kRungs[1].focus_qp &&

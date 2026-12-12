@@ -318,7 +318,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         int race_ladder_mode_ = -1;             // mode the ladder was set to
         bool race_was_linked_ = false;
         uint64_t race_tick_ms_ = 0, race_log_ms_ = 0, race_refresh_ms_ = 0;
-        uint64_t race_r2_since_ms_ = 0;
         bool race_rec_warned_ = false;
         std::atomic<int> race_fec_x10000_{0};   // held LDPC error ratio
         std::atomic<int> race_snr_x10_{0};      // q_words mean SNR, dB x10
