@@ -134,6 +134,10 @@ void write_out(int fd, const std::string& chunk, size_t lost) {
 
 void reader(int pipe_fd) {
     pthread_setname_np(pthread_self(), "sd-log-read");
+    // Run 53: first enable can come from the OSD menu thread (FIFO 30
+    // via configure_thread); the log threads must not inherit it -
+    // the writer fsyncs every 2 s and would compete with the screen.
+    { sched_param sp{}; pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }
     char buf[4096];
     for (;;) {
         const ssize_t n = read(pipe_fd, buf, sizeof buf);
@@ -155,6 +159,7 @@ void reader(int pipe_fd) {
 
 void writer() {
     pthread_setname_np(pthread_self(), "sd-log-write");
+    { sched_param sp{}; pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }  // see reader()
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(m);

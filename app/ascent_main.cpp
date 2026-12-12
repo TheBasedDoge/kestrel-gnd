@@ -45,6 +45,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <pthread.h>
@@ -422,9 +423,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         auto set_fifo = [](std::thread& t, int prio, const char* tag) {
             sched_param sp{};
             sp.sched_priority = prio;
-            if (pthread_setschedparam(t.native_handle(), SCHED_FIFO, &sp) != 0)
-                fprintf(stderr, "sched: %s: keeping SCHED_OTHER\n", tag);
+            if (const int r = pthread_setschedparam(t.native_handle(), SCHED_FIFO, &sp))
+                fprintf(stderr, "sched: %s: SCHED_FIFO %d refused (%s), keeping SCHED_OTHER\n",
+                        tag, prio, strerror(r));
         };
+        // Run 53: the ladder in one boot line, so a log reader never has
+        // to reconstruct it from four files (kernel IRQ threads 50).
+        printf("sched: ladder radio FIFO 40, screen 30, decoder 20, strips 20, kernel irq 50\n");
         workers.display = std::thread([&] { receiver.screen->run(); });
         workers.decoder = std::thread([&] { receiver.decoder->run_frame(); });
         set_fifo(workers.decoder, 20, "decoder");

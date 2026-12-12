@@ -6,6 +6,8 @@
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <cerrno>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -37,7 +39,12 @@ static void set_thread_params_max_realtime(const std::string& tag, const int pri
     param.sched_priority = priority;
     auto result = pthread_setschedparam(target, policy, &param);
     if (result != 0) {
-        std::cerr << "Cannot setThreadParamsMaxRealtime " << result << std::endl;
+        // Run 53: the failure named neither thread nor priority, so a
+        // latency thread silently staying SCHED_OTHER read as a mystery
+        // stall. pthread_setschedparam returns the errno, not sets it.
+        std::cerr << "sched: " << tag << ": SCHED_FIFO " << priority
+                  << " refused (" << std::strerror(result)
+                  << "), keeping SCHED_OTHER" << std::endl;
     } else {
         std::cout << "Changed prio for " << tag << " to SCHED_FIFO:" << param.sched_priority << std::endl;
     }

@@ -80,6 +80,13 @@ struct Properties {
 struct Atomic {
     std::vector<uint32_t> objects, counts, properties;
     std::vector<uint64_t> values;
+    // Run 53: a fresh Atomic per commit allocated four vectors on the
+    // screen thread (FIFO 30) at flip rate. Reserve the commit's
+    // shape once; contents and ioctl are unchanged.
+    Atomic() {
+        objects.reserve(4); counts.reserve(4);
+        properties.reserve(32); values.reserve(32);
+    }
     void add(const Properties &object, std::initializer_list<std::pair<const char *, uint64_t>> list) {
         objects.push_back(object.id);
         counts.push_back(list.size());
@@ -2203,6 +2210,14 @@ class Ar9311Screen final : public PlaneScreen {
         // that now and then (a picture a refresh late, the next replacing it).
         // Below the radio's receive thread (40).
         SchedulingHelper::set_thread_params_max_realtime("AR9311_SCREEN", 30);
+        // Run 53: per-picture sample vectors clear every judged second
+        // but grew from empty in the first window (and any burst past
+        // 60) on this thread. One second at 60 fps, with headroom.
+        pic_margin_us_.reserve(128);
+        pic_r0_commit_us_.reserve(128);
+        pic_commit_flip_us_.reserve(128);
+        latency_samples_.reserve(256);
+        lock_slacks_.reserve(128);
         try {
             clock_lock_start();
             Atomic initial;

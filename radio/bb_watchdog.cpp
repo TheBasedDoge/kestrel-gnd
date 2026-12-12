@@ -290,6 +290,10 @@ bool wedged() {
 }
 
 void *watchdog_main(void *) {
+    pthread_setname_np(pthread_self(), "bb-watchdog");
+    // A 1 s poll that re-execs on a park: never real-time, whatever
+    // thread started it (run 53; started from main today).
+    { sched_param sp{}; pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }
     if (deadline_s() <= 0) {
         fprintf(stderr, "[bb-watchdog] disabled; arm with --bbwatchdog=1 "
                         "or bb_watchdog: 1 in kestrel-gnd.yaml\n");
@@ -409,6 +413,8 @@ void bb_watchdog_start(char **argv, Settings& settings) {
     pthread_t t;
     if (pthread_create(&t, nullptr, watchdog_main, nullptr) == 0)
         pthread_detach(t);
+    else
+        fprintf(stderr, "[bb-watchdog] thread failed to start - no watchdog\n");
 }
 
 void bb_watchdog_open_begin() {

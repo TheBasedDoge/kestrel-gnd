@@ -117,8 +117,9 @@ Wave5Strips::Wave5Strips(VideoCodec codec, std::string device, std::shared_ptr<F
     // Below the screen thread (FIFO 30, ascent_main.cpp).
     sched_param sp{};
     sp.sched_priority = 20;
-    if (pthread_setschedparam(thread_.native_handle(), SCHED_FIFO, &sp) != 0)
-        fprintf(stderr, "sched: strips: keeping SCHED_OTHER\n");
+    if (const int r = pthread_setschedparam(thread_.native_handle(), SCHED_FIFO, &sp))
+        fprintf(stderr, "sched: strips: SCHED_FIFO 20 refused (%s), keeping SCHED_OTHER\n",
+                strerror(r));
 }
 
 Wave5Strips::~Wave5Strips() {
@@ -225,6 +226,14 @@ void Wave5Strips::feed(int k, const uint8_t* data, int len, int64_t pts, uint64_
         key = key || keyframe_nal(codec_, nal);
         if (!in.ready && !key) return;
         Packet p;
+        // Run 53: reserve the assembled size up front - params-then-
+        // payload inserts otherwise allocate, then reallocate, on the
+        // radio thread (FIFO 40) for every keyframe strip. Same bytes.
+        {
+            size_t want = (size_t)len;
+            if (key) for (const auto& q : in.params) want += q.size();
+            p.bytes.reserve(want);
+        }
         if (key) {
             const unsigned count = hevc ? 3 : 2;
             for (unsigned i = 0; i < count; i++)
