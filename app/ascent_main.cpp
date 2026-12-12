@@ -951,7 +951,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             beam_control.text=beam_control.value == 2 ? "TEAR" : beam_control.value ? "ON" : "OFF";
             beam_control.choices={{0,"OFF"},{1,"ON"},{2,"TEAR"}};
             auto& slack_control=model.backend.controls["slack_target"];
-            slack_control={}; slack_control.known=true; slack_control.enabled=true;
+            slack_control={}; slack_control.known=true;
+            // Whole-picture only (run 36): while racing the beam
+            // target runs instead; disable with the reason rather
+            // than letting the row look live.
+            slack_control.enabled=settings.get(display::setting::beam_race)==0;
+            if(!slack_control.enabled)
+                slack_control.reason="Slack Target applies with Beam Racing off; racing uses the beam target.";
             slack_control.value=settings.get(display::setting::slack_target_us);
             slack_control.text=slack_control.value == 4000 ? "4 ms" : "7 ms";
             slack_control.choices={{7000,"7 ms"},{4000,"4 ms"}};
@@ -978,7 +984,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             commit_lead_control.text=commit_lead_control.value == 1200 ? "1.2 ms" : "2.0 ms";
             commit_lead_control.choices={{2000,"2.0 ms"},{1200,"1.2 ms"}};
             auto& slack_floor_control=model.backend.controls["slack_floor"];
-            slack_floor_control={}; slack_floor_control.known=true; slack_floor_control.enabled=true;
+            slack_floor_control={}; slack_floor_control.known=true;
+            // Racing at 540p only (run 36): at 1080 the row was a
+            // one-choice 4.0 ms, and with Beam Racing off it does
+            // nothing - disable with the reason in both cases.
+            slack_floor_control.enabled=
+                settings.get(display::setting::beam_race)!=0 && video.height==540;
             // Sub-4 floors are 540p-only (run 25): at 1080 the span
             // is 10-12 ms, so a sub-4 beam target is infeasible
             // geometry. Stored sub-4 values are held at 4.0 until a
@@ -997,22 +1008,33 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     slack_floor_control.choices={{4000,"4.0 ms"},{3000,"3.0 ms"},{2500,"2.5 ms"},{2000,"2.0 ms"}};
                 else
                     slack_floor_control.choices={{4000,"4.0 ms"}};
-                if(video.height!=540)
-                    slack_floor_control.reason="Sub-4 ms floors need the 540p picture (1080 span is 10-12 ms).";
+                if(settings.get(display::setting::beam_race)==0)
+                    slack_floor_control.reason="Slack Floor applies to beam racing only.";
+                else if(video.height!=540)
+                    slack_floor_control.reason="Sub-4 ms floors need a 540p picture running (1080 span is 10-12 ms); 4.0 ms held.";
             }
             auto& span_target_control=model.backend.controls["span_target"];
             span_target_control={}; span_target_control.known=true;
             // Span Target is gated-mode only (run 25): disabled in
             // the menu while TEAR is selected, and ignored by the
             // beam target there regardless (log: ignored-front).
-            span_target_control.enabled=settings.get(display::setting::beam_race)!=2;
+            span_target_control.enabled=settings.get(display::setting::beam_race)==1;
             if(!span_target_control.enabled)
-                span_target_control.reason="Span Target applies to gated beam racing only; TEAR ignores it.";
+                span_target_control.reason=settings.get(display::setting::beam_race)==2
+                    ? "Span Target applies to gated beam racing only; TEAR ignores it."
+                    : "Span Target applies to gated beam racing only; Beam Racing is off.";
             span_target_control.value=settings.get(display::setting::span_target);
             span_target_control.text=span_target_control.value ? "ON" : "OFF";
             span_target_control.choices={{0,"OFF"},{1,"ON"}};
             auto& phase_target_control=model.backend.controls["phase_target"];
-            phase_target_control={}; phase_target_control.known=true; phase_target_control.enabled=true;
+            phase_target_control={}; phase_target_control.known=true;
+            // TEAR front-buffer only (run 36): gated/OFF ignore
+            // the dial, so the row disables with the reason
+            // instead of looking live (the log already read
+            // ignored-gated).
+            phase_target_control.enabled=settings.get(display::setting::beam_race)==2;
+            if(!phase_target_control.enabled)
+                phase_target_control.reason="Phase Target applies in TEAR front-buffer mode only.";
             phase_target_control.value=display::clamp_phase_target_ms(
                 settings.get(display::setting::phase_target_ms));
             phase_target_control.text=(phase_target_control.value > 0 ? "+" : "") +
@@ -1027,7 +1049,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             estimator_control.text=estimator_control.value ? "LSQ-4S" : "CURRENT";
             estimator_control.choices={{0,"CURRENT"},{1,"LSQ-4S"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
-            tear_fallback_control={}; tear_fallback_control.known=true; tear_fallback_control.enabled=true;
+            tear_fallback_control={}; tear_fallback_control.known=true;
+            tear_fallback_control.enabled=settings.get(display::setting::beam_race)!=0;
+            if(!tear_fallback_control.enabled)
+                tear_fallback_control.reason="Tear Fallback applies while beam racing.";
             tear_fallback_control.value=settings.get(display::setting::tear_fallback) != 0 ? 1 : 0;
             tear_fallback_control.text=tear_fallback_control.value ? "ON" : "OFF";
             tear_fallback_control.choices={{0,"OFF"},{1,"ON"}};
