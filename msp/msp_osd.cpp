@@ -944,8 +944,9 @@ void MspOsd::apply_polled_locked(unsigned groups) {
         const motion::ImuStream::Status is = motion::ImuStream::get().status();
         double wl[3] = {0, 0, 0};
         motion::ImuStream::get().recent_rate_dps(20000, wl);
-        printf("imu: %s %.0f samples/s, %llu messages, camera rate pitch %.1f pan %.1f roll %.1f deg/s, tilt %.1f deg, gyro offset %.2f %.2f %.2f deg/s\n",
-               is.live ? "live" : "NOT live", is.rate_hz, (unsigned long long)is.messages, wl[0], wl[1], wl[2], tilt_.deg(),
+        printf("imu: %s %.0f samples/s, %llu messages, gaps %llu resets %llu, camera rate pitch %.1f pan %.1f roll %.1f deg/s, tilt %.1f deg, gyro offset %.2f %.2f %.2f deg/s\n",
+               is.live ? "live" : "NOT live", is.rate_hz, (unsigned long long)is.messages,
+               (unsigned long long)is.gaps, (unsigned long long)is.resets, wl[0], wl[1], wl[2], tilt_.deg(),
                is.bias_dps[0], is.bias_dps[1], is.bias_dps[2]);
         double wf[3] = {0, 0, 0};
         if (fc_rate_locked(wf))

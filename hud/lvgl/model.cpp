@@ -273,12 +273,12 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
     if (tab == 2) {
         std::vector<MenuRow> result{
             choice("hud", "HUD Style", show_hud ? 1 : 0, {"OFF", hud_style == "vector" ? "VECTOR" : "CANOPY"}, "Which overlay is drawn over the video."),
-            backend.bf_available?choice("bf_osd", "Betaflight OSD", bf_osd, {"OFF","ON"}, "Draw Betaflight's own OSD across the screen."):
+            backend.bf_available?choice("bf_osd", "Betaflight OSD", bf_osd, {"OFF","ON"}, "Draw Betaflight's own OSD across the screen. The elements are Betaflight's: enable and place them there; the canopy reads its figures off this canvas and hides the ones it shows itself. Elements that overlap can lose their glyphs and read wrong."):
                 reading("bf_osd","Betaflight OSD","ASSETS MISSING","Install the generated Betaflight glyph atlas.")};
         if (show_hud && hud_style != "vector") result.push_back(choice("per_cell", "Canopy Voltage", per_cell ? 0 : 1, {"PER CELL", "PACK"},
             "The canopy's headline voltage: per cell reads the same on any pack size."));
         result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written."));
-        result.push_back(choice("dynamic", "Dynamic HUD", dynamic, {"OFF","SMALL","MEDIUM","EXTREME"}, "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while keeping them level."));
+        result.push_back(choice("dynamic", "Dynamic HUD", dynamic, {"OFF","SMALL","MEDIUM","EXTREME"}, "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while keeping them level. OFF by default here. Needs motion data: no camera IMU and no Betaflight pitch/roll elements means no movement. The camera tilt is learned each time it arms."));
         result.push_back(choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel. Also starts the SD log (fpvOS_*.log on the recordings card, newest 30 kept); OFF closes it. No card mounted: RAM only."));
         result.push_back(choice("link_edge_warning", "Link Edge Warning", link_edge_warning, {"OFF","ON"}, "Screen-edge glow only; the canopy VIDEO track keeps its colours either way. Amber at 5-7 of 12 range blocks left, red at 4 or fewer, or no new picture for 400 ms on a link that was delivering."));
         result.push_back(choice("fps_counter", "FPS Counter", fps_counter, {"OFF","ON"}, "Show the screen's frame rate and its slowest frame of the last second in the top right corner, menu open or not."));
@@ -289,11 +289,11 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         std::vector<std::string> scales;
         for(int i=5;i<=20;++i) scales.push_back(std::to_string(i/10)+"."+std::to_string(i%10)+"x");
         for (int i = 0; i < hud_theme_count(); ++i) themes.push_back(hud_theme_at(i).name);
-        return {choice("theme", "Theme", theme, std::move(themes), "Which hues carry which meaning."),
+        return {choice("theme", "Theme", theme, std::move(themes), "Which hues carry which meaning. Recolours the HUD and menu only; the video and Betaflight's own OSD glyphs do not change."),
             choice("ui_scale", "UI Scaling", ui_scale-5, scales, "Size of HUD type and menu contents. The menu panel stays put."),
             // Editable only where the platform publishes a backlight control
             // (a built-in panel); on HDMI it is the monitor's.
-            backend.controls.count("brightness") ? unavailable("brightness", "Brightness", "The built-in screen's backlight. Saved, and set again at the next start.") :
+            backend.controls.count("brightness") ? unavailable("brightness", "Brightness", "The built-in screen's backlight, 10-100% in tens - never 0, so the menu stays readable. Saved, and set again at the next start. This is the panel backlight, not a picture brightness: it lifts video and HUD together.") :
                 reading("brightness", "Brightness", "MONITOR", "Use the external monitor's brightness control. HDMI does not expose a local panel backlight."),
             heading("ADVANCED"),
             backend.controls.count("screen_mode") ? unavailable("screen_mode", "Screen Mode", "Select the HDMI output resolution and refresh rate. Confirm the new picture within 15 seconds or it will revert.") : reading("screen_mode", "Screen Mode", screen_mode, "The current HDMI output mode."),

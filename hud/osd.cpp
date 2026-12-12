@@ -77,7 +77,12 @@ OSD::OSD(const hud::Parts& parts, Settings& settings, std::shared_ptr<display::D
     dvr_screen = settings_.get(dvr::setting::dvr_screen);
     dvr_dir_ = settings_.get(dvr::setting::dvr_dir);
     menu_brightness = settings_.get(hud::setting::brightness);
-    if (dev) dev->set_display_property("brightness", menu_brightness);
+    // Said once: the row shows the saved number either way, so a connector
+    // with no brightness property would otherwise look like a dead row.
+    if (dev)
+        printf("display: brightness %d %s\n", menu_brightness,
+               dev->set_display_property("brightness", menu_brightness)
+                   ? "set on the connector" : "asked, but this connector has no brightness property (row has no effect)");
     menu_dvr_source = dvr_source_now();
     show_all_adapters = true;
     bg_video_enabled = settings_.get(hud::setting::bg_video_enabled);

@@ -71,6 +71,14 @@ void init_programs(Gles2d& gl2d_) {
     glAttachShader(gl2d_.program, vs);
     glAttachShader(gl2d_.program, fs);
     glLinkProgram(gl2d_.program);
+    {   // The main program was the one link never checked: a failure here
+        // is a blank HUD with a clean log.
+        GLint ok; glGetProgramiv(gl2d_.program, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[256]; glGetProgramInfoLog(gl2d_.program, 256, NULL, log);
+            fprintf(stderr, "[canvas main shader link] %s\n", log);
+        }
+    }
     glUseProgram(gl2d_.program);
 
     // Cache hot-path uniform/attribute locations once (see osd.hpp). A local
@@ -277,6 +285,8 @@ void init_programs(Gles2d& gl2d_) {
     gl2d_.glEGLImageTargetTexture2DOES = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)
         eglGetProcAddress("glEGLImageTargetTexture2DOES");
 
+    fprintf(stderr, "[canvas] programs: main %u warp %u ext %u/%u snap %u flat %u\n",
+            gl2d_.program, gl2d_.warp, gl2d_.ext_plain, gl2d_.ext_warp, gl2d_.snap, gl2d_.flat);
     if (gl2d_.eglCreateImageKHR && gl2d_.glEGLImageTargetTexture2DOES)
         fprintf(stderr, "[OSD] EGL DMA-BUF import available — zero-copy bg video enabled\n");
     else

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <cairo.h>
 
 #include "base/prof.hpp"
@@ -20,6 +22,12 @@ static cairo_t* text_measure_context() {
         m = cairo_create(surf);
         cairo_select_font_face(m, "Chakra Petch SemiBold",
                                CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+        // Cairo's toy API falls back silently when the family is missing
+        // (the old Rajdhani trap): say which face actually resolved, once.
+        if (const char* fam = cairo_toy_font_face_get_family(cairo_get_font_face(m)))
+            printf("canvas: HUD font family resolved to %s%s\n", fam,
+                   std::string(fam).find("Chakra") == std::string::npos
+                       ? " (Chakra Petch missing: fallback face in use)" : "");
         cairo_matrix_t fm;
         cairo_matrix_init_scale(&fm, 40.0, 40.0);
         cairo_set_font_matrix(m, &fm);
@@ -48,7 +56,11 @@ void TextCache::ensure(const char* text) {
         double right = std::max(ext.x_advance, ext.x_bearing + ext.width);
         int w = ((int)std::ceil(2.0 + right) + 4 + 15) & ~15;   // 2 px lead-in, 4 px margin, 16-aligned
         if (w < 16)   w = 16;
-        if (w > 2048) w = 2048;
+        if (w > 2048) {
+            w = 2048;
+            static bool said_clip = false;
+            if (!said_clip) { said_clip = true; printf("canvas: a HUD string wider than 2048 px is clipped: %.40s...\n", text); }
+        }
         int h = 64;
         cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
         cairo_t *cr = cairo_create(surface);

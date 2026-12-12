@@ -686,10 +686,17 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         items = {
             // Order matches HudRow in osd.hpp - change both together.
             {"HUD Style", 1, "Which overlay is drawn over the video."},
-            {"Betaflight OSD", 1, "Draw Betaflight's own OSD across the screen."},
+            {"Betaflight OSD", 1, "Draw Betaflight's own OSD across the screen. The elements are "
+                              "Betaflight's: enable and place them there. The canopy reads its "
+                              "figures off this canvas and hides the ones it shows itself; "
+                              "elements that overlap can lose their glyphs and read wrong."},
             {"Canopy Voltage", 1, "The canopy's headline voltage: per cell reads the same on any pack size."},
             {"Clock", 1, "When the time is shown at the top of the screen, and how it is written."},
-            {"Dynamic HUD", 1, "Let the panels move with the aircraft."},
+            {"Dynamic HUD", 1, "Let the panels move with the aircraft (MEDIUM by default here). "
+                              "Needs motion data: the camera IMU where the air unit has one, "
+                              "else the flight controller's attitude - on the P1 that is the "
+                              "Betaflight pitch/roll elements, enabled there. No source, no "
+                              "movement; the camera tilt is learned each time it arms."},
             {"Debug Info", 1, "A line of radio details under the right panel, for field "
                               "tests: the radio's frame, and the mode it means. Also starts the "
                               "SD log (fpvOS_*.log on the recordings card, newest 30 kept); "
@@ -703,11 +710,18 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         // join them, which is what retires a tab holding two rows.
         // Order matches DisplayRow in osd.hpp - change both together.
         items = {
-            {"Theme", 1, "Which hues carry which meaning."},
+            {"Theme", 1, "Which hues carry which meaning. Recolours the HUD and menu only - "
+                              "the video and Betaflight's own OSD glyphs do not change. Saved."},
             {"Background Video", 1, "Play the idle scene when nothing is linked."},
-            {"Picture Size", 1, "Shrink the whole picture if your optics clip the edges."},
-            {"UI Scaling", 1, "Size of the HUD's type. The panels stay put."},
-            {"Brightness", 1, "Panel backlight. Lifts video and HUD together."},
+            {"Picture Size", 1, "Shrink the whole picture, HUD included, 60-100% in fives, if "
+                              "your optics clip the edges. FULL is 100%. Saved; the screen "
+                              "mode and its timing do not change."},
+            {"UI Scaling", 1, "Size of the HUD's type, 0.5x-2.0x. The panels stay put. Saved, "
+                              "and applied as it is nudged so it can be judged by looking."},
+            {"Brightness", 1, "The HDMI connector's brightness, 0-100 in fives, saved and set "
+                              "again at the next start. Lifts video and HUD together. The "
+                              "number is what was asked for, not a reading: a connector with "
+                              "no brightness property ignores it (the boot log says so)."},
             // How pictures are timed onto the screen: worth leaving alone
             // unless chasing latency or smoothness. The screen's mode first,
             // as Refresh Sync can only hold one that suits the camera.

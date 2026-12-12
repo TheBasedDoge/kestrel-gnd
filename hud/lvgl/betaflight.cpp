@@ -1,4 +1,5 @@
 #include "betaflight.hpp"
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -47,7 +48,7 @@ BetaflightAtlas::BetaflightAtlas(const std::string& path) {
         ::close(fd);
     }
     std::ifstream in(path,std::ios::binary);
-    if(!in)return;
+    if(!in){ std::fprintf(stderr,"betaflight atlas: %s missing, Betaflight OSD glyphs unavailable\n",path.c_str()); return; }
     uint8_t header[16]{};
     auto word=[&](int at){return unsigned(header[at])|unsigned(header[at+1])<<8|unsigned(header[at+2])<<16|unsigned(header[at+3])<<24;};
     if(!in.read(reinterpret_cast<char*>(header),16) || std::memcmp(header,"KBF1",4) || word(12)!=512 ||
