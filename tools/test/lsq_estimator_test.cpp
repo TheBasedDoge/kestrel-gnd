@@ -30,7 +30,11 @@ display::LsqEstimator feed(double rate_ppm, double seconds,
         if (outlier_every && k % outlier_every == outlier_every - 1)
             ready += 12000;  // a resend burst's late picture
         est.add(cap, uint64_t(ready));
+        // Batched refit (run 43): production flushes once per
+        // judged second (ClockLock::feed_pictures).
+        if (k % 60 == 59) est.flush();
     }
+    est.flush();
     return est;
 }
 }  // namespace
@@ -112,9 +116,11 @@ int main() {
         int accepted = 0;
         for (int k = 0; k < 240; ++k) {
             if (est.add(cap, uint64_t(ready))) ++accepted;
+            if (k % 60 == 59) est.flush();
             cap += 16667;
             ready += 16667.0 * (1 - 160e-6);
         }
+        est.flush();
         std::printf("lsq gap-resume: accepted %d/240 epoch %u n %u rate %.1f\n",
                     accepted, est.fit().epoch_resets, est.fit().n,
                     est.fit().rate_ppm);
@@ -133,9 +139,11 @@ int main() {
         int accepted = 0;
         for (int k = 0; k < 240; ++k) {
             if (est.add(cap, uint64_t(ready))) ++accepted;
+            if (k % 60 == 59) est.flush();
             cap += 16667;
             ready += 16667.0 * (1 - 160e-6);
         }
+        est.flush();
         CHECK(accepted == 240, "restart epoch accepted: %d", accepted);
         CHECK(est.fit().epoch_resets == 1 && est.fit().valid,
               "restart re-anchored and valid (epoch %u)",
@@ -179,7 +187,9 @@ int main() {
             double ready = 2000000000.0 + k * 16667.0 + 30000 +
                            (k >= 120 ? 2000 : 0);
             est.add(cap, uint64_t(ready));
+            if (k % 60 == 59) est.flush();
         }
+        est.flush();
         std::printf("lsq delay-step: rate %.1f settled %d\n",
                     est.fit().rate_ppm, int(est.fit().settled));
         CHECK(std::fabs(est.fit().rate_ppm) >= 300,
@@ -192,9 +202,11 @@ int main() {
         double ready = 2000000000.0 + 240 * 16667.0 + 30000 + 3000;
         for (int k = 0; k < 120; ++k) {
             latched.add(cap, uint64_t(ready));
+            if (k % 60 == 59) latched.flush();
             cap += 16667;
             ready += 16667.0;
         }
+        latched.flush();
         CHECK(!latched.fit().settled && latched.fit().settle_s < 0,
               "unsettling clears settle latch (settle %.2f)",
               latched.fit().settle_s);
@@ -229,7 +241,9 @@ int main() {
                                noise(rng) + (k >= 300 ? step_us : 0);
                 if (outlier && k % outlier == outlier - 1) ready += 12000;
                 est.add(cap, uint64_t(ready));
+                if (k % 60 == 59) est.flush();
             }
+            est.flush();
             return est;
         };
         auto stepped = step_feed(2000, 400, 0, 12);
@@ -282,7 +296,9 @@ int main() {
                     k * 16667.0 * (1 - 160e-6) + 30000 +
                     (k % 2 ? jitter : -jitter);
                 est.add(cap, uint64_t(ready));
+                if (k % 60 == 59) est.flush();
             }
+            est.flush();
             return est;
         };
         auto noisy = alt(2, 2500);
@@ -317,6 +333,92 @@ int main() {
         f.valid = false; f.sigma_ppm = 0;
         CHECK(!display::LsqEstimator::rate_gate_open(f),
               "invalid fit never actuates rate");
+    }
+    // Batched refit (run 43): add() alone does not move the
+    // fit; flush() refits once for the batch and lands on the
+    // same fit per-second flushing reaches. The step detector
+    // replays per added sample at flush, so a step segments
+    // at the same sustain whether it lands at a batch edge or
+    // mid-batch, and jitter/outliers still never segment
+    // (step_feed above, now flushing per second).
+    {
+        display::LsqEstimator batched, per_second;
+        for (int k = 0; k < 240; ++k) {
+            const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+            const uint64_t ready = uint64_t(
+                2000000000.0 + k * 16667.0 * (1 - 160e-6) + 30000);
+            batched.add(cap, ready);
+            per_second.add(cap, ready);
+            if (k % 60 == 59) per_second.flush();
+        }
+        CHECK(!batched.fit().valid && batched.fit().n == 0,
+              "fit stale by contract before flush (n %u)",
+              batched.fit().n);
+        batched.flush();
+        std::printf("lsq batch: rate %.2f vs %.2f n %u/%u settle %.2f/%.2f\n",
+                    batched.fit().rate_ppm, per_second.fit().rate_ppm,
+                    batched.fit().n, per_second.fit().n,
+                    batched.fit().settle_s, per_second.fit().settle_s);
+        CHECK(batched.fit().valid && batched.fit().settled,
+              "one flush forms the fit");
+        CHECK(std::fabs(batched.fit().rate_ppm -
+                        per_second.fit().rate_ppm) < 0.01 &&
+                  batched.fit().n == per_second.fit().n,
+              "batch fit equals per-second fit");
+        // Settle time: per-second flushing reports the 3.5 s
+        // span crossing, not the 4 s flush that observed it.
+        CHECK(per_second.fit().settle_s > 3.4 &&
+                  per_second.fit().settle_s < 3.6,
+              "settle_s is the span crossing: %.2f",
+              per_second.fit().settle_s);
+        batched.flush();  // no-op, nothing added
+        CHECK(batched.fit().valid, "empty flush is a no-op");
+    }
+    {
+        // Step position within the batch must not matter:
+        // batch edge (300), mid-batch (330), batch tail (359).
+        for (int step_at : {300, 330, 359}) {
+            display::LsqEstimator est;
+            std::mt19937 rng(21);
+            std::normal_distribution<double> noise(0, 400);
+            for (int k = 0; k < 600; ++k) {
+                const int64_t cap =
+                    int64_t(1000000000.0 + k * 16667.0);
+                const double ready = 2000000000.0 +
+                    k * 16667.0 * (1 - 160e-6) + 30000 + noise(rng) +
+                    (k >= step_at ? 2000 : 0);
+                est.add(cap, uint64_t(ready));
+                if (k % 60 == 59) est.flush();
+            }
+            est.flush();
+            std::printf("lsq batch step@%d: stepreset %u rate %.1f\n",
+                        step_at, est.fit().step_resets,
+                        est.fit().rate_ppm);
+            CHECK(est.fit().step_resets == 1,
+                  "step at %d segments once under batching: %u",
+                  step_at, est.fit().step_resets);
+            CHECK(est.fit().valid &&
+                      std::fabs(est.fit().rate_ppm + 160) < 60,
+                  "step at %d rate re-formed: %.1f", step_at,
+                  est.fit().rate_ppm);
+        }
+        // A late burst inside one batch (resend: last 10
+        // pictures +3 ms, then clean) must not segment: the
+        // replayed sustain sees the statistic fall as clean
+        // samples slide in, exactly as per-picture did.
+        display::LsqEstimator burst;
+        for (int k = 0; k < 600; ++k) {
+            const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+            const double ready = 2000000000.0 +
+                k * 16667.0 * (1 - 160e-6) + 30000 +
+                (k >= 350 && k < 360 ? 3000 : 0);
+            burst.add(cap, uint64_t(ready));
+            if (k % 60 == 59) burst.flush();
+        }
+        burst.flush();
+        CHECK(burst.fit().step_resets == 0,
+              "10-picture late burst never segments: %u",
+              burst.fit().step_resets);
     }
     std::printf(failures ? "lsq_estimator_test: %d FAILURES\n"
                          : "lsq_estimator_test: all pass\n", failures);

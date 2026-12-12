@@ -1307,7 +1307,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us cfgreset %u stepreset %u wdreset %u rategated %u, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1362,6 +1362,20 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_fit().step_resets,
                    clock_lock_.lsq_watchdog_resets(),
                    clock_lock_.lsq_rate_gated_s(),
+                   // Event-tag carry + settle metrics (run 43):
+                   // prior -999 when no carried rate is live,
+                   // settle-duty -1% until first settle,
+                   // evvalid/evsettle -1 until an event reset
+                   // completes its re-form.
+                   clock_lock_.lsq_event_carries(),
+                   clock_lock_.lsq_prior_valid()
+                       ? clock_lock_.lsq_prior_ppm() : -999.0,
+                   clock_lock_.lsq_prior_s(),
+                   clock_lock_.lsq_settled_duty_pct(),
+                   clock_lock_.lsq_duty_settled_s(),
+                   clock_lock_.lsq_duty_judged_s(),
+                   clock_lock_.lsq_last_ev_valid_s(),
+                   clock_lock_.lsq_last_ev_settle_s(),
                    last_vblank_us_ && now >= last_vblank_us_
                        ? double(now - last_vblank_us_) / 1000.0 : -1.0,
                    row_time_us_,

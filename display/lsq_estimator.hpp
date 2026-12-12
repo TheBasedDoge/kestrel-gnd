@@ -77,6 +77,30 @@
 // settled). Phase (fitted slack, CamLock anchor) still
 // actuates from first valid; a gated second holds base at the
 // saved/seeded rate and is counted, never silent.
+//
+// Batched refit (run 43, round9 P2): add() only qualifies and
+// appends - the fit used to refit over ~240 samples (twice,
+// with a deque alloc) per picture, 60x/s, though every consumer
+// (actuation, fitted slack, CamLock anchor, starvation and
+// settle logs) reads it once per judged second, after that
+// second's feed. flush() refits once per feed batch (1 Hz in
+// production; ClockLock::feed_pictures flushes). fit() is the
+// last flushed fit - a caller that adds without flushing reads
+// stale state by contract, never a half-updated one. The one
+// per-sample behaviour that mattered, the residual step
+// detector's 15-sample sustain, is replayed exactly at flush:
+// prefix sums over the window give the newest-30-vs-rest
+// statistic as of every sample added since the last flush in
+// O(1) each, so a step segments at the same sample it would
+// have per-picture, keeping the same newest-30. Flushing late
+// (>>1 s of samples, window already slid past a step) degrades
+// only detector sensitivity - the fit itself is the same
+// window either way, and the sigma gate + 50 ppm/s base limit
+// bound a missed step's tilt until the window slides clean.
+// settle_s is batch-quantized: when the previous flush was
+// settled in every respect but span, the crossing was the
+// 3.5 s span bound and settle_s reports that, not the flush
+// that first observed it.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -147,6 +171,9 @@ class LsqEstimator {
         settle_s_ = -1;
         step_candidate_ = 0;
         step_candidate_sign_ = 0;
+        dirty_ = false;
+        added_since_flush_ = 0;
+        last_epoch_resets_ = epoch_resets_;
         fit_ = Fit{};
         stamp_counters(fit_);
     }
@@ -195,34 +222,30 @@ class LsqEstimator {
         while (!samples_.empty() &&
                double(ready_us - samples_.front().ready_us) > kWindowUs)
             samples_.pop_front();
-        refit();
-        // Residual step detector (run 39, see header): a sustained
-        // newest-vs-rest residual is a pipeline-delay step the
-        // config reset did not know about. Segment to the newest
-        // samples - by the sustain count they are all post-step -
-        // and re-form; the rate prior is the caller's base_, held
-        // while the fit is invalid, so nothing actuates the tilt.
-        const double stat = fit_.step_stat_us;
-        if (std::fabs(stat) > kStepThresholdUs) {
-            const int sign = stat > 0 ? 1 : -1;
-            if (sign == step_candidate_sign_) ++step_candidate_;
-            else { step_candidate_sign_ = sign; step_candidate_ = 1; }
-            if (step_candidate_ >= kStepSustainSamples &&
-                samples_.size() > kStepNewSamples) {
-                ++step_resets_;
-                while (samples_.size() > kStepNewSamples)
-                    samples_.pop_front();
-                first_ready_us_ = samples_.front().ready_us;
-                settle_s_ = -1;
-                step_candidate_ = 0;
-                step_candidate_sign_ = 0;
-                refit();
-            }
-        } else {
+        // Batched refit (run 43, see header): qualification and
+        // window eviction are per-picture, the fit is not.
+        dirty_ = true;
+        ++added_since_flush_;
+        return true;
+    }
+
+    // Refit once for everything added since the last flush,
+    // replaying the step detector per added sample first (see
+    // header). No-op when nothing was accepted since the last
+    // flush - rejects stamp their counters immediately.
+    void flush() {
+        if (!dirty_) return;
+        dirty_ = false;
+        // An epoch re-anchor mid-batch cleared the population
+        // the detector candidate was counting against.
+        if (epoch_resets_ != last_epoch_resets_) {
+            last_epoch_resets_ = epoch_resets_;
             step_candidate_ = 0;
             step_candidate_sign_ = 0;
         }
-        return true;
+        replay_step_detector();
+        added_since_flush_ = 0;
+        refit();
     }
 
     const Fit& fit() const { return fit_; }
@@ -262,6 +285,90 @@ class LsqEstimator {
     bool reject() {
         stamp_counters(fit_);
         return false;
+    }
+    // Residual step detector replay (run 43, see header): the
+    // run 39 detector evaluated the newest-30 mean residual
+    // against a fit over the rest of the window on every
+    // accepted sample, segmenting to the newest 30 after 15
+    // sustained samples past 1.2 ms. At flush the same
+    // statistic is evaluated as of each sample added since the
+    // last flush, from prefix sums over the window (x/y shifted
+    // to the front sample, so the sums stay small): rest-fit
+    // slope/intercept and the newest-30 mean residual are O(1)
+    // per sample-end. Window start as of each end matches the
+    // per-picture eviction (ready within kWindowUs of that
+    // sample). A trip segments exactly as before - samples
+    // before the newest 30 as of the trip sample go, the rest
+    // of the batch stays - and the remainder of the batch
+    // cannot trip again (30 + <60 samples is under the
+    // detector's minimum window), so one segment per flush.
+    void replay_step_detector() {
+        const size_t n = samples_.size();
+        if (n < kStepMinSamples || added_since_flush_ == 0) return;
+        const int64_t cap0 = samples_.front().cap_us;
+        const uint64_t ready0 = samples_.front().ready_us;
+        // Prefix sums of x, y, x^2, x*y (index i = first i samples).
+        std::deque<double> px(n + 1, 0), py(n + 1, 0), pxx(n + 1, 0),
+            pxy(n + 1, 0);
+        for (size_t i = 0; i < n; ++i) {
+            const double x = double(samples_[i].cap_us - cap0);
+            const double y = double(int64_t(samples_[i].ready_us) -
+                                    int64_t(ready0));
+            px[i + 1] = px[i] + x;
+            py[i + 1] = py[i] + y;
+            pxx[i + 1] = pxx[i] + x * x;
+            pxy[i + 1] = pxy[i] + x * y;
+        }
+        auto sum = [](const std::deque<double>& p, size_t a, size_t b) {
+            return p[b] - p[a];
+        };
+        // First end to evaluate: the first sample added since
+        // the last flush still in the window. Evictions since
+        // then shift indices but not this identity: the first
+        // new sample sits at size - added (clamped at 0 after
+        // an epoch clear mid-batch).
+        const size_t first_new =
+            added_since_flush_ < n ? n - added_since_flush_ : 0;
+        size_t w = 0;  // window start as of the current end
+        for (size_t end = std::max(first_new + 1, size_t(kStepMinSamples));
+             end <= n; ++end) {
+            while (double(samples_[end - 1].ready_us -
+                          samples_[w].ready_us) > kWindowUs)
+                ++w;
+            if (end - w < kStepMinSamples) continue;
+            const size_t rest_end = end - kStepNewSamples;
+            const double rn = double(rest_end - w);
+            const double mx = sum(px, w, rest_end) / rn;
+            const double my = sum(py, w, rest_end) / rn;
+            const double den = sum(pxx, w, rest_end) - rn * mx * mx;
+            if (den <= 0) continue;
+            const double slope =
+                (sum(pxy, w, rest_end) - rn * mx * my) / den;
+            const double mean_x_new =
+                sum(px, rest_end, end) / kStepNewSamples;
+            const double mean_y_new =
+                sum(py, rest_end, end) / kStepNewSamples;
+            const double stat =
+                mean_y_new - (my + slope * (mean_x_new - mx));
+            if (std::fabs(stat) > kStepThresholdUs) {
+                const int sign = stat > 0 ? 1 : -1;
+                if (sign == step_candidate_sign_) ++step_candidate_;
+                else { step_candidate_sign_ = sign; step_candidate_ = 1; }
+                if (step_candidate_ >= kStepSustainSamples) {
+                    ++step_resets_;
+                    samples_.erase(samples_.begin(),
+                                   samples_.begin() + rest_end);
+                    first_ready_us_ = samples_.front().ready_us;
+                    settle_s_ = -1;
+                    step_candidate_ = 0;
+                    step_candidate_sign_ = 0;
+                    return;
+                }
+            } else {
+                step_candidate_ = 0;
+                step_candidate_sign_ = 0;
+            }
+        }
     }
     // Least squares ready = intercept + slope * (cap - cap0) over
     // the kept samples; returns residual rms, or -1 if degenerate.
@@ -350,9 +457,21 @@ class LsqEstimator {
             f.settled = f.valid && f.span_s * 1e6 >= kSettleSpanUs &&
                         f.n >= kSettleSamples && rms <= kSettleRmsUs &&
                         std::fabs(f.rate_ppm) < kPlausibleRatePpm;
-            if (f.settled && settle_s_ < 0 && first_ready_us_)
-                settle_s_ = double(samples_.back().ready_us -
-                                   first_ready_us_) / 1e6;
+            if (f.settled && settle_s_ < 0 && first_ready_us_) {
+                // Batch quantization (run 43): if the previous
+                // flush already met every settle condition but
+                // span, the crossing was the span bound itself,
+                // up to a batch before this flush observed it.
+                const Fit& prev = fit_;
+                settle_s_ =
+                    (!prev.settled && prev.n >= kSettleSamples &&
+                     prev.rms_us <= kSettleRmsUs &&
+                     std::fabs(prev.rate_ppm) < kPlausibleRatePpm &&
+                     prev.span_s * 1e6 < kSettleSpanUs)
+                        ? kSettleSpanUs / 1e6
+                        : double(samples_.back().ready_us -
+                                 first_ready_us_) / 1e6;
+            }
             // Settle latch honesty (run 35): unsettling clears
             // the latched time, so a re-settle is timed fresh
             // from the first sample, not reported as the original.
@@ -409,6 +528,9 @@ class LsqEstimator {
     unsigned epoch_resets_ = 0, config_resets_ = 0, step_resets_ = 0;
     unsigned step_candidate_ = 0;
     int step_candidate_sign_ = 0;
+    bool dirty_ = false;               // accepted since last flush
+    unsigned added_since_flush_ = 0;   // detector replay range
+    unsigned last_epoch_resets_ = 0;   // epoch seen by last flush
     Fit fit_;
 };
 

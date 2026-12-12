@@ -136,7 +136,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), lsq_rate_gated_s_(o.lsq_rate_gated_s_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), lsq_rate_gated_s_(o.lsq_rate_gated_s_), lsq_prior_valid_(o.lsq_prior_valid_), lsq_prior_ppm_(o.lsq_prior_ppm_), lsq_prior_ready_us_(o.lsq_prior_ready_us_), lsq_event_carries_(o.lsq_event_carries_), lsq_prior_s_(o.lsq_prior_s_), lsq_judged_s_(o.lsq_judged_s_), lsq_valid_s_(o.lsq_valid_s_), lsq_settled_s_(o.lsq_settled_s_), lsq_ever_settled_(o.lsq_ever_settled_), lsq_duty_judged_s_(o.lsq_duty_judged_s_), lsq_duty_settled_s_(o.lsq_duty_settled_s_), lsq_since_event_s_(o.lsq_since_event_s_), lsq_await_valid_(o.lsq_await_valid_), lsq_await_settled_(o.lsq_await_settled_), lsq_last_ev_valid_s_(o.lsq_last_ev_valid_s_), lsq_last_ev_settle_s_(o.lsq_last_ev_settle_s_), lsq_max_ev_valid_s_(o.lsq_max_ev_valid_s_), lsq_max_ev_settle_s_(o.lsq_max_ev_settle_s_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
         beam_race_.store(o.beam_race_.load());
         estimator_.store(o.estimator_.load());
     }
@@ -160,6 +160,20 @@ class ClockLock {
         base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
         lsq_ = o.lsq_; lsq_event_ = o.lsq_event_;
         lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_; lsq_watchdog_resets_ = o.lsq_watchdog_resets_; lsq_rate_gated_s_ = o.lsq_rate_gated_s_;
+        lsq_prior_valid_ = o.lsq_prior_valid_; lsq_prior_ppm_ = o.lsq_prior_ppm_;
+        lsq_prior_ready_us_ = o.lsq_prior_ready_us_;
+        lsq_event_carries_ = o.lsq_event_carries_; lsq_prior_s_ = o.lsq_prior_s_;
+        lsq_judged_s_ = o.lsq_judged_s_; lsq_valid_s_ = o.lsq_valid_s_;
+        lsq_settled_s_ = o.lsq_settled_s_; lsq_ever_settled_ = o.lsq_ever_settled_;
+        lsq_duty_judged_s_ = o.lsq_duty_judged_s_;
+        lsq_duty_settled_s_ = o.lsq_duty_settled_s_;
+        lsq_since_event_s_ = o.lsq_since_event_s_;
+        lsq_await_valid_ = o.lsq_await_valid_;
+        lsq_await_settled_ = o.lsq_await_settled_;
+        lsq_last_ev_valid_s_ = o.lsq_last_ev_valid_s_;
+        lsq_last_ev_settle_s_ = o.lsq_last_ev_settle_s_;
+        lsq_max_ev_valid_s_ = o.lsq_max_ev_valid_s_;
+        lsq_max_ev_settle_s_ = o.lsq_max_ev_settle_s_;
         last_watchdog_ = o.last_watchdog_; last_watchdog_err_us_ = o.last_watchdog_err_us_;
         last_watchdog_drift_ppm_ = o.last_watchdog_drift_ppm_;
         last_watchdog_deadline_s_ = o.last_watchdog_deadline_s_;
@@ -279,6 +293,11 @@ class ClockLock {
             if (estimator_.load() == Estimator::Lsq4) {
                 lsq_.reset();
                 ++lsq_watchdog_resets_;
+                // A diverged estimate's rate is not a prior
+                // (run 43): the forming period after a watchdog
+                // reset holds, it does not drift on the rate
+                // the watchdog just distrusted.
+                lsq_prior_valid_ = false;
             }
         }
         if (!qualified) return trim_;
@@ -314,20 +333,46 @@ class ClockLock {
             } else {
                 ++lsq_rate_gated_s_;
             }
-        } else if (estimator_.load() == Estimator::Lsq4) {
-            // Fit not valid yet (first ~1.5 s, or after a reset):
-            // hold trim, no drift on an unformed estimate. Settle
-            // state is in the log; this is the honest acquiring
-            // behaviour the A/B measures.
+        } else if (estimator_.load() == Estimator::Lsq4 &&
+                   !lsq_prior_usable(t)) {
+            // Fit not valid yet (first ~1.5 s, or after a reset)
+            // and no carried rate: hold trim, no drift on an
+            // unformed estimate. Settle state is in the log;
+            // this is the honest acquiring behaviour the A/B
+            // measures.
             drift_ppm_ = 0;
             return trim_;
+        }
+        // Event-tag rate carry (run 43, round9 P2): a degrade
+        // trip/restore resets the fit (the ready event steps by
+        // ms; populations never mix), but the crystal rate is
+        // event-independent. Holding trim with zero drift for
+        // the >=1.5 s re-form - exactly while phase is
+        // disturbed, and forever unsettled if degrade cycles
+        // faster than the window - threw that rate away. Now
+        // feed_pictures carries the pre-reset rate as a prior
+        // and the forming period actuates it as base with drift
+        // on the median slack (the fitted line does not exist
+        // yet; the median is this event's own population).
+        // Once the fit is valid, phase and the sigma-gated rate
+        // blend take over from the prior-held base as before.
+        const bool lsq_forming_prior =
+            estimator_.load() == Estimator::Lsq4 &&
+            !lsq_.valid_at(uint64_t(t * 1e6));
+        if (lsq_forming_prior) {
+            base_ = lsq_prior_ppm_;
+            estimated_ = true;
+            ++lsq_prior_s_;
         }
         // phase(t) - integral(trim) falls at the camera's own rate (the trim
         // that would hold the slack): its slope is -base.
         if (estimator_.load() == Estimator::Lsq4) {
-            // Phase from the fitted line when the caller supplied
-            // it; the median otherwise.
-            if (fitted_slack_us >= 0) slack_us = fitted_slack_us;
+            // Phase from the fitted line when it is the
+            // actuating fit (valid and fresh, as the watchdog
+            // judged); the median otherwise - in particular
+            // the forming-on-prior seconds above judge the
+            // median even if a stale fitted value was passed.
+            if (lsq_actuating) slack_us = fitted_slack_us;
         } else {
         history_.push_back({t, phase_ - integral_});
         while (!history_.empty() && t - history_.front().t > c_.window_s) history_.pop_front();
@@ -460,6 +505,18 @@ class ClockLock {
         updates_ = 0;
         lsq_.reset();
         lsq_event_ = -1;
+        // A new link/unit/session: no carried rate, and the
+        // settle-duty metrics start over (run 43). Cumulative
+        // counters (evreset/evcarry/rategated/priors) survive,
+        // like diverged_.
+        lsq_prior_valid_ = false;
+        lsq_judged_s_ = lsq_valid_s_ = lsq_settled_s_ = 0;
+        lsq_ever_settled_ = false;
+        lsq_duty_judged_s_ = lsq_duty_settled_s_ = 0;
+        lsq_since_event_s_ = 0;
+        lsq_await_valid_ = lsq_await_settled_ = false;
+        lsq_last_ev_valid_s_ = lsq_last_ev_settle_s_ = -1;
+        lsq_max_ev_valid_s_ = lsq_max_ev_settle_s_ = -1;
     }
     // The camera's rate known already (an air unit seen before): the trim
     // goes there at the slew, not in a step, and the phase with it. Later
@@ -493,17 +550,37 @@ class ClockLock {
     void feed_pictures(const std::vector<std::pair<uint64_t, uint64_t>>& pairs,
                        bool qualified, int event_racing) {
         if (event_racing >= 0 && lsq_event_ != event_racing) {
-            if (lsq_event_ >= 0) { lsq_.reset(); ++lsq_event_resets_; }
+            if (lsq_event_ >= 0) {
+                capture_lsq_prior(pairs);
+                lsq_.reset();
+                ++lsq_event_resets_;
+                lsq_since_event_s_ = 0;
+                lsq_await_valid_ = lsq_await_settled_ = true;
+            }
             lsq_event_ = event_racing;
         }
-        if (!qualified) { lsq_unqualified_ += unsigned(pairs.size()); return; }
-        for (const auto& pr : pairs) {
-            // Zero capture stamps counted, not silently skipped
-            // (run 32: every stamp was zero, n stayed 0, rejected
-            // stayed 0, nothing in the log said why).
-            if (!pr.first) ++lsq_zero_cap_;
-            else lsq_.add(int64_t(pr.first), pr.second);
+        if (qualified) {
+            const unsigned epochs_before = lsq_.fit().epoch_resets;
+            for (const auto& pr : pairs) {
+                // Zero capture stamps counted, not silently skipped
+                // (run 32: every stamp was zero, n stayed 0, rejected
+                // stayed 0, nothing in the log said why).
+                if (!pr.first) ++lsq_zero_cap_;
+                else lsq_.add(int64_t(pr.first), pr.second);
+            }
+            // Batched refit (run 43): one refit per judged
+            // second, after the whole batch is in - every
+            // consumer reads the fit after this call.
+            lsq_.flush();
+            // An epoch re-anchor (gap/air restart) is a new
+            // clock population: a carried rate from before it
+            // is not this unit's rate any more.
+            if (lsq_.fit().epoch_resets != epochs_before)
+                lsq_prior_valid_ = false;
+        } else {
+            lsq_unqualified_ += unsigned(pairs.size());
         }
+        note_lsq_judged_second();
     }
     const LsqEstimator::Fit& lsq_fit() const { return lsq_.fit(); }
     // Fit valid and newest sample <=2 s old at now_us (run 35):
@@ -521,6 +598,36 @@ class ClockLock {
         return LsqEstimator::rate_gate_open(lsq_.fit());
     }
     unsigned lsq_rate_gated_s() const { return lsq_rate_gated_s_; }
+    // Event-tag rate carry (run 43) for the log: carries
+    // counted, the live prior (ppm, valid flag), and judged
+    // seconds actuated on it while the fit re-formed.
+    unsigned lsq_event_carries() const { return lsq_event_carries_; }
+    bool lsq_prior_valid() const { return lsq_prior_valid_; }
+    double lsq_prior_ppm() const { return lsq_prior_ppm_; }
+    unsigned lsq_prior_s() const { return lsq_prior_s_; }
+    // Settle metrics (run 43): judged/valid/settled seconds
+    // this session, settled duty since first settle (the
+    // round9 gate is >90% after first settle; -1 until then),
+    // and judged seconds from the last event-tag reset to the
+    // fit next reading valid / settled (last and worst, -1
+    // until one completes). Counted in feed_pictures, which
+    // the screen calls once per judged second - including
+    // unqualified and config-skip seconds, which are judged
+    // seconds the fit was not settled for.
+    unsigned lsq_judged_s() const { return lsq_judged_s_; }
+    unsigned lsq_valid_s() const { return lsq_valid_s_; }
+    unsigned lsq_settled_s() const { return lsq_settled_s_; }
+    double lsq_settled_duty_pct() const {
+        return lsq_duty_judged_s_
+                   ? 100.0 * lsq_duty_settled_s_ / lsq_duty_judged_s_
+                   : -1;
+    }
+    unsigned lsq_duty_judged_s() const { return lsq_duty_judged_s_; }
+    unsigned lsq_duty_settled_s() const { return lsq_duty_settled_s_; }
+    int lsq_last_ev_valid_s() const { return lsq_last_ev_valid_s_; }
+    int lsq_last_ev_settle_s() const { return lsq_last_ev_settle_s_; }
+    int lsq_max_ev_valid_s() const { return lsq_max_ev_valid_s_; }
+    int lsq_max_ev_settle_s() const { return lsq_max_ev_settle_s_; }
     // Known pipeline config change (run 39: video mode, Codec
     // Clock, Strips/Early Strip - the screen is told by the menu
     // path): the ready-cap delay is about to step, so both fits
@@ -530,6 +637,11 @@ class ClockLock {
     void lsq_config_reset() {
         lsq_.config_reset();
         history_.clear();
+        // Scope (run 43): the carry is for degrade/event
+        // resets. A config toggle keeps base_/trim as before
+        // but does not arm the forming drift - its re-form
+        // behaviour is unchanged until benched separately.
+        lsq_prior_valid_ = false;
     }
     double lsq_predicted_ready_us(int64_t cap_us) const {
         return lsq_.predicted_ready_us(cap_us);
@@ -542,6 +654,90 @@ class ClockLock {
     unsigned drift_cap_hits() const { return drift_cap_hits_; }
 
   private:
+    // Capture the pre-reset rate as the forming prior (run 43,
+    // see update()). Source order: the fit rate when it was
+    // actuating-grade (valid, fresh against this batch,
+    // settled or sigma gate open, plausible) - it is fresher
+    // than the blended base; else base_ when estimated (the
+    // rate trim was actually holding); else keep an existing
+    // prior across a flap (degrade trips back before the fit
+    // re-formed - the rate did not change in between), unless
+    // it has aged out. No source, no prior: a cold lock forms
+    // exactly as before. Carries count only when a prior is
+    // live after the reset.
+    void capture_lsq_prior(
+        const std::vector<std::pair<uint64_t, uint64_t>>& pairs) {
+        const auto& fit = lsq_.fit();
+        const uint64_t batch_ready =
+            pairs.empty() ? fit.last_ready_us : pairs.front().second;
+        const bool fit_fresh =
+            fit.last_ready_us && batch_ready >= fit.last_ready_us &&
+            batch_ready - fit.last_ready_us <= LsqEstimator::kStaleUs;
+        if (fit.valid && fit_fresh &&
+            LsqEstimator::rate_gate_open(fit) &&
+            std::fabs(fit.rate_ppm) < LsqEstimator::kPlausibleRatePpm) {
+            lsq_prior_ppm_ = std::clamp(fit.rate_ppm, -300.0, 300.0);
+            lsq_prior_ready_us_ = fit.last_ready_us;
+            lsq_prior_valid_ = true;
+        } else if (estimated_) {
+            lsq_prior_ppm_ = std::clamp(base_, -300.0, 300.0);
+            lsq_prior_ready_us_ = batch_ready;
+            lsq_prior_valid_ = true;
+        } else if (lsq_prior_valid_ &&
+                   batch_ready >= lsq_prior_ready_us_ &&
+                   batch_ready - lsq_prior_ready_us_ > kLsqPriorMaxAgeUs) {
+            lsq_prior_valid_ = false;  // flap keep aged out
+        }
+        if (lsq_prior_valid_) ++lsq_event_carries_;
+    }
+    // Prior usable at update time t (s, ground clock): live
+    // and no older than the cap. The screen's starvation
+    // fallback actuates CURRENT past 5 judged seconds without
+    // a valid fit, so 10 s only bounds flap-keep resurrection
+    // and a fallback that never engaged - a carried rate must
+    // not actuate indefinitely on a fit that never re-forms.
+    static constexpr uint64_t kLsqPriorMaxAgeUs = 10000000;
+    bool lsq_prior_usable(double t) {
+        if (!lsq_prior_valid_) return false;
+        const uint64_t now_us = uint64_t(t * 1e6);
+        if (now_us >= lsq_prior_ready_us_ &&
+            now_us - lsq_prior_ready_us_ > kLsqPriorMaxAgeUs) {
+            lsq_prior_valid_ = false;
+            return false;
+        }
+        return true;
+    }
+    // Settle metrics accounting (run 43, see getters): one
+    // call per feed_pictures, i.e. per judged second.
+    void note_lsq_judged_second() {
+        const auto& fit = lsq_.fit();
+        ++lsq_judged_s_;
+        if (fit.valid) ++lsq_valid_s_;
+        if (fit.settled) ++lsq_settled_s_;
+        if (lsq_ever_settled_) {
+            ++lsq_duty_judged_s_;
+            if (fit.settled) ++lsq_duty_settled_s_;
+        } else if (fit.settled) {
+            lsq_ever_settled_ = true;
+            lsq_duty_judged_s_ = 1;
+            lsq_duty_settled_s_ = 1;
+        }
+        if (lsq_await_valid_ || lsq_await_settled_) {
+            if (lsq_await_valid_ && fit.valid) {
+                lsq_last_ev_valid_s_ = int(lsq_since_event_s_);
+                lsq_max_ev_valid_s_ =
+                    std::max(lsq_max_ev_valid_s_, lsq_last_ev_valid_s_);
+                lsq_await_valid_ = false;
+            }
+            if (lsq_await_settled_ && fit.settled) {
+                lsq_last_ev_settle_s_ = int(lsq_since_event_s_);
+                lsq_max_ev_settle_s_ =
+                    std::max(lsq_max_ev_settle_s_, lsq_last_ev_settle_s_);
+                lsq_await_settled_ = false;
+            }
+            ++lsq_since_event_s_;
+        }
+    }
     struct Sample { double t, q; };
     double fit_slope() const {
         double st = 0, sq = 0;
@@ -570,6 +766,21 @@ class ClockLock {
     unsigned lsq_zero_cap_ = 0, lsq_unqualified_ = 0, lsq_event_resets_ = 0;
     unsigned lsq_watchdog_resets_ = 0;
     unsigned lsq_rate_gated_s_ = 0;
+    // Event-tag rate carry (run 43): prior rate + when its
+    // evidence was newest (ground clock us, for the age cap).
+    bool lsq_prior_valid_ = false;
+    double lsq_prior_ppm_ = 0;
+    uint64_t lsq_prior_ready_us_ = 0;
+    unsigned lsq_event_carries_ = 0;
+    unsigned lsq_prior_s_ = 0;
+    // Settle metrics (run 43), per session (reset() clears).
+    unsigned lsq_judged_s_ = 0, lsq_valid_s_ = 0, lsq_settled_s_ = 0;
+    bool lsq_ever_settled_ = false;
+    unsigned lsq_duty_judged_s_ = 0, lsq_duty_settled_s_ = 0;
+    unsigned lsq_since_event_s_ = 0;
+    bool lsq_await_valid_ = false, lsq_await_settled_ = false;
+    int lsq_last_ev_valid_s_ = -1, lsq_last_ev_settle_s_ = -1;
+    int lsq_max_ev_valid_s_ = -1, lsq_max_ev_settle_s_ = -1;
     Watchdog last_watchdog_ = Watchdog::None;
     double last_watchdog_err_us_ = 0, last_watchdog_drift_ppm_ = 0;
     double last_watchdog_deadline_s_ = 0;

@@ -430,6 +430,164 @@ int main() {
               "settled base moves at 50 ppm/s cap (%.1f)", ks.base_ppm());
     }
 
+    // Event-tag rate carry + settle metrics (run 43): a
+    // degrade trip (event 2 -> 0) resets the fit but carries
+    // the settled rate as a prior; the forming seconds drift
+    // on the median at that base instead of holding trim with
+    // zero drift, and the re-form is timed (evvalid/evsettle)
+    // with settled duty counted since first settle.
+    {
+        using display::ClockLock;
+        // One judged second of pairs at rate -160 ppm; delay
+        // steps +9 ms on the whole-picture event. Ready clock
+        // starts at 10 s so update() t aligns with ready/1e6.
+        int k = 0;
+        auto feed_second = [&](ClockLock& lock, int event,
+                               bool qualified) {
+            std::vector<std::pair<uint64_t, uint64_t>> pairs;
+            for (int i = 0; i < 60; ++i, ++k) {
+                const uint64_t cap =
+                    uint64_t(1000000000.0 + k * 16667.0);
+                const uint64_t ready = uint64_t(
+                    10030000.0 + k * 16667.0 * (1 - 160e-6) +
+                    (event == 0 ? 9000 : 0));
+                pairs.push_back({cap, ready});
+            }
+            lock.feed_pictures(pairs, qualified, event);
+            return 10.05 + k / 60.0;  // t just past batch end, s
+        };
+        ClockLock lock(0);
+        lock.set_beam_race(true);  // beam target 4000
+        lock.set_estimator(ClockLock::Estimator::Lsq4);
+        double t = 0;
+        for (int sec = 0; sec < 5; ++sec) {
+            t = feed_second(lock, 2, true);
+            lock.update(t, 4000, 16667, true, 2, 4000);
+        }
+        CHECK(lock.lsq_fit().settled, "settled before degrade");
+        CHECK(std::fabs(lock.base_ppm() + 160) < 5,
+              "base at camera rate (%.1f)", lock.base_ppm());
+        CHECK(lock.lsq_settled_duty_pct() == 100 &&
+                  lock.lsq_duty_judged_s() >= 1,
+              "duty 100%% since first settle (%.0f%% %u/%u)",
+              lock.lsq_settled_duty_pct(), lock.lsq_duty_settled_s(),
+              lock.lsq_duty_judged_s());
+        const unsigned judged_before = lock.lsq_judged_s();
+        // Degrade trip: transition second unqualified, event 0.
+        lock.set_beam_race(false);  // whole-picture target 7000
+        t = feed_second(lock, 0, false);
+        CHECK(lock.lsq_event_resets() == 1 &&
+                  lock.lsq_event_carries() == 1,
+              "event reset carried the rate (evreset %u evcarry %u)",
+              lock.lsq_event_resets(), lock.lsq_event_carries());
+        CHECK(lock.lsq_prior_valid() &&
+                  std::fabs(lock.lsq_prior_ppm() + 160) < 5,
+              "prior is the settled rate (%.1f)",
+              lock.lsq_prior_ppm());
+        CHECK(lock.lsq_fit().n == 0, "fit reset on event change");
+        const double trim_before = lock.trim_ppm();
+        lock.update(t, 9000, 16667, false, 0, -1);
+        CHECK(lock.trim_ppm() == trim_before,
+              "transition second still holds trim");
+        // First qualified forming second: fit invalid (60
+        // samples, ~1 s span), prior actuates base and drift
+        // judges the median (9000 vs target 7000: drift < 0).
+        t = feed_second(lock, 0, true);
+        CHECK(!lock.lsq_fit().valid, "forming after degrade");
+        const double trim_forming =
+            lock.update(t, 9000, 16667, true, 0, -1);
+        std::printf("carry forming: base %.1f drift %.1f trim %.1f->%.1f priors %u\n",
+                    lock.base_ppm(), lock.drift_ppm(), trim_before,
+                    trim_forming, lock.lsq_prior_s());
+        CHECK(std::fabs(lock.base_ppm() + 160) < 5 && lock.estimated(),
+              "forming base is the prior (%.1f)", lock.base_ppm());
+        CHECK(lock.drift_ppm() < 0 && trim_forming < trim_before,
+              "forming drift on median actuates (drift %.1f)",
+              lock.drift_ppm());
+        CHECK(lock.lsq_prior_s() == 1, "prior second counted");
+        // Re-form: valid at the 2nd qualified feed, settled
+        // at the 4th; evvalid/evsettle count judged seconds
+        // from the transition feed (0) to those feeds.
+        for (int sec = 0; sec < 3; ++sec) {
+            t = feed_second(lock, 0, true);
+            lock.update(t, 7000, 16667, true, 0, 7000);
+        }
+        CHECK(lock.lsq_fit().settled, "re-settled on whole event");
+        CHECK(lock.lsq_last_ev_valid_s() == 2 &&
+                  lock.lsq_last_ev_settle_s() == 4,
+              "ev re-form timed (valid %d settle %d)",
+              lock.lsq_last_ev_valid_s(), lock.lsq_last_ev_settle_s());
+        CHECK(lock.lsq_judged_s() == judged_before + 5,
+              "judged seconds counted per feed (%u)",
+              lock.lsq_judged_s());
+        CHECK(lock.lsq_settled_duty_pct() < 100 &&
+                  lock.lsq_settled_duty_pct() > 0,
+              "duty charges the re-form (%.0f%%)",
+              lock.lsq_settled_duty_pct());
+        // Restore (event 0 -> 2) carries again.
+        lock.set_beam_race(true);
+        t = feed_second(lock, 2, false);
+        CHECK(lock.lsq_event_carries() == 2 &&
+                  std::fabs(lock.lsq_prior_ppm() + 160) < 5,
+              "restore carries too (evcarry %u prior %.1f)",
+              lock.lsq_event_carries(), lock.lsq_prior_ppm());
+        // Flap back before the fit re-forms: prior kept.
+        t = feed_second(lock, 0, false);
+        CHECK(lock.lsq_event_carries() == 3 &&
+                  lock.lsq_prior_valid() &&
+                  std::fabs(lock.lsq_prior_ppm() + 160) < 5,
+              "flap keeps the prior (evcarry %u prior %.1f)",
+              lock.lsq_event_carries(), lock.lsq_prior_ppm());
+        // Config reset disarms the carry (scope pin).
+        lock.lsq_config_reset();
+        CHECK(!lock.lsq_prior_valid(),
+              "config reset clears the prior");
+        t = feed_second(lock, 0, true);
+        const double trim_cfg = lock.update(t, 9000, 16667, true, 0, -1);
+        CHECK(lock.drift_ppm() == 0,
+              "post-config forming holds zero drift (%.1f)",
+              lock.drift_ppm());
+        (void)trim_cfg;
+    }
+    {
+        // Cold lock, no rate to carry: event flip before any
+        // valid fit arms nothing and forming holds as before.
+        using display::ClockLock;
+        ClockLock cold(0);
+        cold.set_estimator(ClockLock::Estimator::Lsq4);
+        int k = 0;
+        auto feed_second = [&](int event, bool qualified) {
+            std::vector<std::pair<uint64_t, uint64_t>> pairs;
+            for (int i = 0; i < 60; ++i, ++k) {
+                pairs.push_back(
+                    {uint64_t(1000000000.0 + k * 16667.0),
+                     uint64_t(10030000.0 +
+                              k * 16667.0 * (1 - 160e-6))});
+            }
+            cold.feed_pictures(pairs, qualified, event);
+            return 10.05 + k / 60.0;
+        };
+        double t = feed_second(2, true);   // forming, invalid
+        t = feed_second(0, false);         // flip, nothing to carry
+        CHECK(cold.lsq_event_resets() == 1 &&
+                  cold.lsq_event_carries() == 0 &&
+                  !cold.lsq_prior_valid(),
+              "cold flip carries nothing (evcarry %u)",
+              cold.lsq_event_carries());
+        t = feed_second(0, true);
+        const double trim = cold.update(t, 9000, 16667, true, 0, -1);
+        CHECK(cold.drift_ppm() == 0 && trim == 0 && !cold.estimated(),
+              "cold forming holds trim, zero drift");
+        CHECK(cold.lsq_settled_duty_pct() == -1 &&
+                  cold.lsq_last_ev_valid_s() == -1,
+              "metrics empty before first settle/valid");
+        // reset() clears session metrics and any prior.
+        cold.reset();
+        CHECK(cold.lsq_judged_s() == 0 &&
+                  cold.lsq_settled_duty_pct() == -1,
+              "reset clears settle metrics");
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;
