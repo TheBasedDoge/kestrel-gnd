@@ -52,10 +52,16 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // change. tx-power is want/fitted (stock encoding, N+1 = AUTO
     // capped at N) and the live dBm each radio announced (0: silent,
     // the P1 Air's Open8030 - fitted is then a cap, not a reading).
+    // Run 48: max-mcs (menu/effective - Race R2 caps at 6), the
+    // MCS label and pre-FEC LDPC error % the window actually ran
+    // at (a few % fec is normal, FEC repairing - not loss; there
+    // is no tunable FEC, LDPC is fixed per MCS), steady, and the
+    // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
            "debug540 %d binning-filter %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
-           "bw-auto %s link-profile %d tx-power want %d fitted %d live %d gnd-live %d\n",
+           "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
+           "tx-power want %d fitted %d live %d gnd-live %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
            max_exp_us.load(), antiflicker_hz.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
@@ -67,7 +73,9 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            rec_stream_.load() ? "whole" : "off",
            chan_fixed_mhz.load() ? "fixed" : chan_hop.load() ? "auto-hop" : "auto",
            link_freq_mhz.load(), chan_fixed_mhz.load(), max_bw_mhz.load(),
-           bw_auto.load() ? "AUTO" : "off", link_profile.load(),
+           bw_auto.load() ? "AUTO" : "off", link_profile.load(), race_eff_profile(),
+           max_mcs.load(), race_eff_max_mcs(), race_mcs_label_.load(),
+           race_fec_x10000_.load() / 100.0, steady.load(),
            tx_power_want_mw.load(), tx_power_mw.load(),
            air_live_dbm_.load(), gnd_live_dbm_.load());
     ap_enc_.clear(); ap_first_.clear(); ap_all_.clear(); ap_link_.clear(); ap_enc_last_.clear();

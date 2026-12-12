@@ -342,7 +342,7 @@ void OSD::draw_arena_right(Frame& f) {
         // ratio by the other and pinned the display to 100 or 0.
         if (legacy_panels && hud_verbose) {
             float ldpc_ok = std::max(0.0f, std::min(1.0f, 1.0f - link_copy.fec_error)) * 100.0f;
-            sprintf(buf, "Gain A/B: %d/%d  LDPC: %.2f%%",
+            sprintf(buf, "Gain A/B: %d/%d  LDPC ok: %.2f%%",
                     link_copy.gain_a, link_copy.gain_b, ldpc_ok);
             canvas_->text(buf, outer_x, current_ry, 0.07f * s, true, dim, dim, dim);
             current_ry += rs;

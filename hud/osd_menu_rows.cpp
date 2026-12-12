@@ -402,11 +402,12 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
                             "2 frames is dropped at both ends instead of resent: steady latency, a "
                             "picture given up now and then, indoors the picture can get soft. "
                             "Enter applies it, no restart.";
-            case 2:  return "The rate follows the signal and resends repair what is lost: the most "
-                            "picture, latency varies more. Enter applies it, no restart.";
-            default: return "The rate follows the signal, at most MCS 8 at 40 MHz, and resends repair what "
-                            "is lost: more picture than LOW LATENCY, steadier than QUALITY. The default. "
+            case 2:  return "The rate follows the signal and resends repair what is lost, uncapped "
+                            "(no resend cap): the most picture, latency varies more. "
                             "Enter applies it, no restart.";
+            default: return "The rate follows the signal, at most MCS 8 at 40 MHz, and resends repair what "
+                            "is lost, uncapped: more picture than LOW LATENCY, steadier than QUALITY. "
+                            "The default. Enter applies it, no restart.";
             }
         }
     }
@@ -660,6 +661,10 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     "This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when "
                     "it is installed. The air unit's is not changed. Enter applies it: the "
                     "radio restarts, the picture is back in ~10 s."}); break;
+                case 14: items.push_back({it.first, 1,
+                    "The highest receive MCS this radio may use. AUTO still leaves the Link "
+                    "Profile's 40 MHz cap in charge (MCS 8, QUALITY MCS 10; Race R2 MCS 6). "
+                    "Lower: fewer resends, steadier latency, less throughput. Enter applies it."}); break;
                 case 17: items.push_back({it.first, 1,
                     "How this VRX's radio trades picture for steady latency."}); break;  // see menu_help_text
                 case 15: items.push_back({it.first, 1,
