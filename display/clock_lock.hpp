@@ -136,7 +136,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
         beam_race_.store(o.beam_race_.load());
         estimator_.store(o.estimator_.load());
     }
@@ -159,7 +159,7 @@ class ClockLock {
         drift_ppm_ = o.drift_ppm_; fit_clamp_hits_ = o.fit_clamp_hits_;
         base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
         lsq_ = o.lsq_; lsq_event_ = o.lsq_event_;
-        lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_;
+        lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_; lsq_watchdog_resets_ = o.lsq_watchdog_resets_;
         last_watchdog_ = o.last_watchdog_; last_watchdog_err_us_ = o.last_watchdog_err_us_;
         last_watchdog_drift_ppm_ = o.last_watchdog_drift_ppm_;
         last_watchdog_deadline_s_ = o.last_watchdog_deadline_s_;
@@ -225,14 +225,30 @@ class ClockLock {
             event_ = event_racing;
         }
         // Divergence watchdog: base_ pinned at the clamp >20 s,
-        // or the median outside target +-3 ms past the
+        // or the slack outside target +-3 ms past the
         // authority-scaled deadline (off_target_deadline_s)
         // while estimated, means the estimator is not describing
         // this link. Reset to the current trim (bounded), clear
         // the window, and record which watchdog fired with the
         // error/drift/deadline for the caller to log loudly -
         // never silently.
-        const double wd_err = target_us() - slack_us;
+        // The slack judged is the one the drift term judges
+        // (run 39, round9 P1): in Lsq4 with a fresh fit that is
+        // the fitted slack, not the median - fitted (mean-delay
+        // line) vs median differ systematically on a one-sided
+        // late tail, and judging the median false-tripped the
+        // watchdog on a loop that was holding its fitted phase,
+        // then reset nothing the LSQ path reads. In Current (and
+        // in the screen's CURRENT fallback, which flips the mode
+        // here) the median is the actuating slack and stays
+        // judged. The caller logs fitted-median delta so the
+        // offset itself is measured, not assumed.
+        const bool lsq_actuating =
+            estimator_.load() == Estimator::Lsq4 &&
+            fitted_slack_us >= 0 &&
+            lsq_.valid_at(uint64_t(t * 1e6));
+        const double wd_slack = lsq_actuating ? fitted_slack_us : slack_us;
+        const double wd_err = target_us() - wd_slack;
         if (estimated_ && std::fabs(base_) >= 299) ++clamp_s_; else clamp_s_ = 0;
         if (estimated_ && !suppress_off_target && std::fabs(wd_err) > 3000)
             ++off_target_s_;
@@ -253,6 +269,17 @@ class ClockLock {
             base_ = std::clamp(trim_, -300.0, 300.0);
             clamp_s_ = off_target_s_ = 0;
             ++diverged_;
+            // In Lsq4 the reset must reach the fit (run 39): a
+            // fit pinned past the clamp or holding the wrong
+            // phase re-pins base_ the next qualified second if
+            // it survives. Clearing it holds trim while it
+            // re-forms; past 5 judged seconds invalid the
+            // screen's starvation watchdog actuates CURRENT
+            // until a fresh fit forms - the bounded fallback.
+            if (estimator_.load() == Estimator::Lsq4) {
+                lsq_.reset();
+                ++lsq_watchdog_resets_;
+            }
         }
         if (!qualified) return trim_;
         if (estimator_.load() == Estimator::Lsq4 &&
@@ -479,6 +506,17 @@ class ClockLock {
     unsigned lsq_zero_cap() const { return lsq_zero_cap_; }
     unsigned lsq_unqualified() const { return lsq_unqualified_; }
     unsigned lsq_event_resets() const { return lsq_event_resets_; }
+    unsigned lsq_watchdog_resets() const { return lsq_watchdog_resets_; }
+    // Known pipeline config change (run 39: video mode, Codec
+    // Clock, Strips/Early Strip - the screen is told by the menu
+    // path): the ready-cap delay is about to step, so both fits
+    // start over instead of reading the step as a rate. Base and
+    // trim are kept - the crystal did not change, only the
+    // pipeline delay did.
+    void lsq_config_reset() {
+        lsq_.config_reset();
+        history_.clear();
+    }
     double lsq_predicted_ready_us(int64_t cap_us) const {
         return lsq_.predicted_ready_us(cap_us);
     }
@@ -516,6 +554,7 @@ class ClockLock {
     LsqEstimator lsq_;
     int lsq_event_ = -1;
     unsigned lsq_zero_cap_ = 0, lsq_unqualified_ = 0, lsq_event_resets_ = 0;
+    unsigned lsq_watchdog_resets_ = 0;
     Watchdog last_watchdog_ = Watchdog::None;
     double last_watchdog_err_us_ = 0, last_watchdog_drift_ppm_ = 0;
     double last_watchdog_deadline_s_ = 0;

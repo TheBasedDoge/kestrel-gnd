@@ -65,6 +65,13 @@ class PlaneScreen : public hal::FrameSink {
     // 1 LSQ-4S (4 s least squares over camera timestamps).
     // Applies live; other screens ignore it.
     virtual void set_estimator_mode(int) {}
+    // Pipeline config change (Ar9311Screen only, run 39): a menu
+    // toggle that steps the ready-cap pipeline delay - 1 video
+    // mode, 2 Codec Clock, 3 Strips, 4 Early Strip. The LSQ fit
+    // assumes that delay constant, so the screen resets it at
+    // its next tick instead of reading the step as a rate.
+    // Other screens ignore it.
+    virtual void note_pipeline_config_change(int) {}
     // Tear Fallback (Ar9311Screen only): ON (default) is today's
     // degraded trip - 2 bad seconds suspend racing into
     // whole-picture timing for the hold. OFF never suspends;

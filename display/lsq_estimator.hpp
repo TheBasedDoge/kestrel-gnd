@@ -46,6 +46,23 @@
 // guard: valid_at(now) is false once the newest sample is over
 // 2 s old, so no caller can actuate a fossil fit however the
 // feed starves.
+//
+// Pipeline-delay steps (run 39, round9 P1): the fit assumes the
+// ready-cap delay is constant, so a delay step mid-window (video
+// mode, Codec Clock, Strips/Early Strip, a Race rung or bitrate
+// change) tilts the slope - a 2 ms step at mid-window reads as
+// ~+750 ppm with rms still tight. Known config toggles reset the
+// fit outright (config_reset(), counted; the screen is told by
+// the menu path and skips that second's feed). Unknown steps are
+// caught by a residual step detector: the newest 30 samples'
+// mean residual against a fit over the rest of the window is the
+// step size itself (host sim: a 2 ms step reads ~1.9 ms, 1 ms
+// jitter with no step stays under ~0.8 ms, late outliers every
+// 5th picture under ~0.5 ms); past 1.2 ms sustained 15 samples
+// the window segments to the newest 30 (all post-step by then),
+// step_resets counts it, and the fit re-forms from post-step
+// samples only. step_stat_us rides the log either way, so the
+// bench can prove the threshold against real toggles.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -71,6 +88,9 @@ class LsqEstimator {
         unsigned rej_dready = 0;    // ready interval implausible
         unsigned rej_residual = 0;  // residual drops, each sample once
         unsigned epoch_resets = 0;  // gap/restart re-anchors (run 35)
+        unsigned config_resets = 0;  // known config toggles (run 39)
+        unsigned step_resets = 0;    // residual step segments (run 39)
+        double step_stat_us = 0;     // newest-30 mean residual vs rest fit
         int64_t last_cap_us = 0;
         uint64_t last_ready_us = 0;  // newest sample, ground clock
     };
@@ -83,14 +103,32 @@ class LsqEstimator {
     static constexpr double kSettleRmsUs = 2500;
     static constexpr uint64_t kStaleUs = 2000000;  // valid_at horizon
     static constexpr double kPlausibleRatePpm = 300;  // settled gate
+    // Step detector (run 39): newest kStepNewSamples against the
+    // rest, |mean residual| past kStepThresholdUs for
+    // kStepSustainSamples consecutive samples segments the window.
+    static constexpr unsigned kStepNewSamples = 30;     // ~0.5 s
+    static constexpr unsigned kStepMinSamples = 150;    // ~2.5 s window
+    static constexpr double kStepThresholdUs = 1200;
+    static constexpr unsigned kStepSustainSamples = 15;  // ~0.25 s
 
     void reset() {
         samples_.clear();
         have_last_ = false;
         first_ready_us_ = 0;
         settle_s_ = -1;
+        step_candidate_ = 0;
+        step_candidate_sign_ = 0;
         fit_ = Fit{};
         stamp_counters(fit_);
+    }
+
+    // A known pipeline config change (video mode, Codec Clock,
+    // Strips/Early Strip): the delay the fit assumes constant is
+    // about to step, so the window goes now instead of tilting.
+    // Counters survive, as on reset(); config_resets names it.
+    void config_reset() {
+        ++config_resets_;
+        reset();
     }
 
     // One picture. Returns false when the sample is rejected.
@@ -129,6 +167,32 @@ class LsqEstimator {
                double(ready_us - samples_.front().ready_us) > kWindowUs)
             samples_.pop_front();
         refit();
+        // Residual step detector (run 39, see header): a sustained
+        // newest-vs-rest residual is a pipeline-delay step the
+        // config reset did not know about. Segment to the newest
+        // samples - by the sustain count they are all post-step -
+        // and re-form; the rate prior is the caller's base_, held
+        // while the fit is invalid, so nothing actuates the tilt.
+        const double stat = fit_.step_stat_us;
+        if (std::fabs(stat) > kStepThresholdUs) {
+            const int sign = stat > 0 ? 1 : -1;
+            if (sign == step_candidate_sign_) ++step_candidate_;
+            else { step_candidate_sign_ = sign; step_candidate_ = 1; }
+            if (step_candidate_ >= kStepSustainSamples &&
+                samples_.size() > kStepNewSamples) {
+                ++step_resets_;
+                while (samples_.size() > kStepNewSamples)
+                    samples_.pop_front();
+                first_ready_us_ = samples_.front().ready_us;
+                settle_s_ = -1;
+                step_candidate_ = 0;
+                step_candidate_sign_ = 0;
+                refit();
+            }
+        } else {
+            step_candidate_ = 0;
+            step_candidate_sign_ = 0;
+        }
         return true;
     }
 
@@ -163,6 +227,8 @@ class LsqEstimator {
         f.rej_dready = rej_dready_; f.rej_residual = rej_residual_;
         f.rejected = rej_zero_ + rej_dcap_ + rej_dready_ + rej_residual_;
         f.epoch_resets = epoch_resets_;
+        f.config_resets = config_resets_;
+        f.step_resets = step_resets_;
     }
     bool reject() {
         stamp_counters(fit_);
@@ -259,6 +325,39 @@ class LsqEstimator {
         } else {
             settle_s_ = -1;
         }
+        // Step statistic (run 39): mean residual of the newest
+        // kStepNewSamples against a fit over the rest of the
+        // window. Against the whole-window fit a mid-window step
+        // mostly tilts the slope and the residual diff reads a
+        // third of the step; against the rest fit it reads the
+        // step itself. 0 until the window is long enough.
+        f.step_stat_us = 0;
+        if (samples_.size() >= kStepMinSamples) {
+            const size_t rest_n = samples_.size() - kStepNewSamples;
+            const int64_t cap0r = samples_.front().cap_us;
+            double mx = 0, my = 0;
+            for (size_t i = 0; i < rest_n; ++i) {
+                mx += double(samples_[i].cap_us - cap0r);
+                my += double(samples_[i].ready_us);
+            }
+            mx /= double(rest_n); my /= double(rest_n);
+            double num = 0, den = 0;
+            for (size_t i = 0; i < rest_n; ++i) {
+                const double dx = double(samples_[i].cap_us - cap0r) - mx;
+                num += dx * (double(samples_[i].ready_us) - my);
+                den += dx * dx;
+            }
+            if (den > 0) {
+                const double slope_r = num / den;
+                const double intercept_r = my - slope_r * mx;
+                double sum = 0;
+                for (size_t i = rest_n; i < samples_.size(); ++i)
+                    sum += double(samples_[i].ready_us) -
+                           (intercept_r +
+                            slope_r * double(samples_[i].cap_us - cap0r));
+                f.step_stat_us = sum / double(kStepNewSamples);
+            }
+        }
         f.settle_s = settle_s_;
         fit_ = f;
     }
@@ -272,7 +371,9 @@ class LsqEstimator {
     double slope_ = 1, intercept_ = 0;
     int64_t cap0_ = 0;
     unsigned rej_zero_ = 0, rej_dcap_ = 0, rej_dready_ = 0, rej_residual_ = 0;
-    unsigned epoch_resets_ = 0;
+    unsigned epoch_resets_ = 0, config_resets_ = 0, step_resets_ = 0;
+    unsigned step_candidate_ = 0;
+    int step_candidate_sign_ = 0;
     Fit fit_;
 };
 

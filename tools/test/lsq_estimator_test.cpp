@@ -199,6 +199,64 @@ int main() {
               "unsettling clears settle latch (settle %.2f)",
               latched.fit().settle_s);
     }
+    // Config reset (run 39): a known pipeline toggle clears the
+    // window and counts itself; counters survive.
+    {
+        auto est = feed(-160, 6, 400, 11);
+        CHECK(est.fit().valid, "pre-config-reset fit valid");
+        est.config_reset();
+        CHECK(!est.fit().valid && est.fit().n == 0,
+              "config reset clears window");
+        CHECK(est.fit().config_resets == 1, "config reset counted: %u",
+              est.fit().config_resets);
+    }
+    // Residual step detector (run 39): +2 ms pipeline step after
+    // a settled fit segments to post-step samples within ~1 s
+    // instead of tilting the rate for a whole window; the fit
+    // re-forms at the true rate. No segment on jitter/outliers
+    // alone, and a 0.5 ms step stays under the threshold (the
+    // 50 ppm/s base rate limit bounds its tilt).
+    {
+        auto step_feed = [](double step_us, double jitter, int outlier,
+                            unsigned seed) {
+            display::LsqEstimator est;
+            std::mt19937 rng(seed);
+            std::normal_distribution<double> noise(0, jitter);
+            for (int k = 0; k < 600; ++k) {
+                const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+                double ready = 2000000000.0 +
+                               k * 16667.0 * (1 - 160e-6) + 30000 +
+                               noise(rng) + (k >= 300 ? step_us : 0);
+                if (outlier && k % outlier == outlier - 1) ready += 12000;
+                est.add(cap, uint64_t(ready));
+            }
+            return est;
+        };
+        auto stepped = step_feed(2000, 400, 0, 12);
+        std::printf("lsq step: stepreset %u rate %.1f n %u stat %.0f\n",
+                    stepped.fit().step_resets, stepped.fit().rate_ppm,
+                    stepped.fit().n, stepped.fit().step_stat_us);
+        CHECK(stepped.fit().step_resets == 1,
+              "2 ms step segments once: %u", stepped.fit().step_resets);
+        CHECK(stepped.fit().valid &&
+                  std::fabs(stepped.fit().rate_ppm + 160) < 60,
+              "rate re-formed post-step: %.1f", stepped.fit().rate_ppm);
+        auto clean = step_feed(0, 1000, 0, 13);
+        CHECK(clean.fit().step_resets == 0,
+              "1 ms jitter alone never segments: %u",
+              clean.fit().step_resets);
+        auto outliers = step_feed(0, 400, 5, 14);
+        CHECK(outliers.fit().step_resets == 0,
+              "late outliers alone never segment: %u",
+              outliers.fit().step_resets);
+        auto small = step_feed(500, 400, 0, 15);
+        CHECK(small.fit().step_resets == 0,
+              "0.5 ms step under threshold: %u",
+              small.fit().step_resets);
+        auto negative = step_feed(-2000, 400, 0, 16);
+        CHECK(negative.fit().step_resets == 1,
+              "-2 ms step segments: %u", negative.fit().step_resets);
+    }
     std::printf(failures ? "lsq_estimator_test: %d FAILURES\n"
                          : "lsq_estimator_test: all pass\n", failures);
     return failures ? 1 : 0;

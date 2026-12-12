@@ -308,6 +308,68 @@ int main() {
         CHECK(!k12.lsq_valid_at(17000000), "fit stale at t=17 s");
     }
 
+    // Off-target watchdog judges fitted slack in Lsq4 (run 39):
+    // median far off target with fitted on target never fires;
+    // fitted far off with median on target fires past the
+    // authority deadline and resets the fit (bounded fallback
+    // via the screen's starvation watchdog). CURRENT judges
+    // the median and ignores fitted entirely.
+    {
+        using display::ClockLock;
+        auto run_wd = [](bool lsq_mode, double median, double fitted,
+                         int seconds, ClockLock& lock) {
+            lock.set_beam_race(true);  // beam target 4000
+            if (lsq_mode) lock.set_estimator(ClockLock::Estimator::Lsq4);
+            int k = 0;
+            auto feed_second = [&]() {
+                std::vector<std::pair<uint64_t, uint64_t>> pairs;
+                for (int i = 0; i < 60; ++i, ++k) {
+                    const uint64_t cap =
+                        uint64_t(1000000000.0 + k * 16667.0);
+                    const uint64_t ready = uint64_t(
+                        10030000.0 + k * 16667.0 * (1 - 160e-6));
+                    pairs.push_back({cap, ready});
+                }
+                lock.feed_pictures(pairs, true, 2);
+            };
+            for (int s = 0; s < 4; ++s) feed_second();
+            for (int s = 0; s < seconds; ++s) {
+                feed_second();
+                lock.update(15.05 + s, median, 16667, true, 2, fitted);
+                if (lock.diverged()) break;
+            }
+        };
+        ClockLock ka(0);
+        run_wd(true, 9000, 4000, 45, ka);
+        CHECK(ka.diverged() == 0 && ka.off_target_s() == 0,
+              "lsq watchdog: fitted on target, median off - no fire");
+        ClockLock kb(0);
+        run_wd(true, 4000, 9000, 60, kb);
+        CHECK(kb.diverged() >= 1 &&
+                  kb.last_watchdog() == ClockLock::Watchdog::OffTarget,
+              "lsq watchdog: fitted off target fires");
+        CHECK(std::fabs(kb.last_watchdog_err_us() + 5000) < 1,
+              "lsq watchdog err is fitted err (%.0f)",
+              kb.last_watchdog_err_us());
+        CHECK(kb.lsq_fit().n == 0 && kb.lsq_watchdog_resets() == 1,
+              "lsq watchdog fire resets the fit (n %u, resets %u)",
+              kb.lsq_fit().n, kb.lsq_watchdog_resets());
+        ClockLock kc(0);
+        kc.expect_rate(0);
+        run_wd(false, 4000, 9000, 10, kc);
+        CHECK(kc.diverged() == 0 && kc.off_target_s() == 0,
+              "current watchdog ignores fitted slack");
+        // Config reset (run 39) clears the fit, keeps base.
+        ClockLock kd(-160);
+        run_wd(true, 4000, 4000, 5, kd);
+        const double base_before = kd.base_ppm();
+        kd.lsq_config_reset();
+        CHECK(kd.lsq_fit().n == 0 && kd.lsq_fit().config_resets == 1,
+              "config reset clears fit and counts");
+        CHECK(kd.base_ppm() == base_before,
+              "config reset keeps base (%.1f)", kd.base_ppm());
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

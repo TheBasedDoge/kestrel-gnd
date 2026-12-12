@@ -738,7 +738,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             if (region_menu.owns(id)) return region_menu.apply(id,value);
             if (id=="channel") return channel_menu.apply(value,model.backend);
-            return controls.apply(id,value,kestrel_ui::monotonic_us());
+            // Pipeline config toggles step the ready-cap delay the
+            // LSQ fit assumes constant (run 39): once the change
+            // is accepted, tell the screen so its next tick resets
+            // the fits instead of reading the step as a camera
+            // rate. Codes: display/plane_screen.hpp.
+            const std::string applied =
+                controls.apply(id,value,kestrel_ui::monotonic_us());
+            if (id=="Video Mode") receiver.screen->note_pipeline_config_change(1);
+            else if (id=="Codec Clock") receiver.screen->note_pipeline_config_change(2);
+            else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
+            else if (id=="Early Strip") receiver.screen->note_pipeline_config_change(4);
+            return applied;
         };
         if (!o.preferences.empty())
             controller.save_preferences = [&](const auto &p) {
