@@ -484,6 +484,7 @@ constexpr uint64_t kScreenIdleUs = 10000000;
 
 struct Client {
     int fd = -1;
+    std::string peer;               // source address, for the log (run 56)
     uint64_t id = 0;                // for the worker's reply to find it
     bool waiting = false;           // its reply is the worker's to make
     uint64_t since_us = 0;          // connected then
@@ -635,7 +636,7 @@ struct WebStream::Impl {
     // with their lengths - is done on a thread of its own: on this one every
     // viewer's picture stood still while the card was busy. Its replies come
     // back to the server thread (done, then a wake), for their clients.
-    struct Job { uint64_t client; bool del; std::string name; };
+    struct Job { uint64_t client; bool del; std::string name; std::string peer; };
     struct Done { uint64_t client; std::string reply; };
     std::mutex jm;                 // guards jobs, done, jstop
     std::condition_variable jcv;
@@ -921,13 +922,21 @@ void WebStream::Impl::loop() {
 }
 
 void WebStream::Impl::accept_one() {
-    int fd = accept4(listen_fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    // The page is unauthenticated (anyone on the AP or the USB link):
+    // keep the source address so the log can name who watched, set the
+    // time zone, or deleted a recording (run 56).
+    sockaddr_in from{};
+    socklen_t flen = sizeof(from);
+    int fd = accept4(listen_fd, (sockaddr*)&from, &flen, SOCK_NONBLOCK | SOCK_CLOEXEC);
     if (fd < 0) return;
     if ((int)clients.size() >= kMaxClients) { close(fd); return; }
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     Client* c = new Client();
     c->fd = fd;
+    char peer[INET_ADDRSTRLEN] = "?";
+    inet_ntop(AF_INET, &from.sin_addr, peer, sizeof(peer));
+    c->peer = peer;
     c->id = ++next_id;
     c->since_us = c->moved_us = get_time_us();
     clients.push_back(c);
@@ -999,7 +1008,7 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
         c->streaming = true;
         c->need_key = true;
         viewers++;
-        printf("webstream: viewer %d connected (%d watching)\n", c->fd, viewers.load());
+        printf("webstream: viewer %d from %s connected (%d watching)\n", c->fd, c->peer.c_str(), viewers.load());
     } else if (path == "/api/plog") {
         // ?debug=1 on the page: its player's state, a line at a time, into
         // this log (what a phone's browser does is otherwise out of sight).
@@ -1069,7 +1078,7 @@ void WebStream::Impl::on_request(Client* c, const std::string& method, const std
             }
             zones::select(z);
             if (gnd::Radio* r = WebStream::instance().radio_) r->region_changed();   // AUTO's channels
-            printf("webstream: time zone set to %s from the web page\n", zones::zone(z).name);
+            printf("webstream: time zone set to %s from the web page (%s)\n", zones::zone(z).name, c->peer.c_str());
         }
         const int z = zones::selected();
         const int pz = zones::find(arg("phone"));
@@ -1205,7 +1214,7 @@ void WebStream::Impl::submit(Client* c, bool del, const std::string& name) {
     c->waiting = true;
     {
         std::lock_guard<std::mutex> lk(jm);
-        jobs.push_back({c->id, del, name});
+        jobs.push_back({c->id, del, name, c->peer});
     }
     jcv.notify_one();
 }
@@ -1232,7 +1241,7 @@ void WebStream::Impl::work() {
             // whole system (sync(), the live recording's backlog with it).
             const int e = dvr_lib::delete_recording(j.name, DvrRecorder::instance().current_file());
             if (e == 0) {
-                printf("webstream: deleted recording %s\n", j.name.c_str());
+                printf("webstream: deleted recording %s (asked by %s)\n", j.name.c_str(), j.peer.c_str());
                 r = http_reply("200 OK", "application/json", "{\"deleted\":\"" + j.name + "\"}");
             } else if (e == EBUSY) {
                 r = http_reply("409 Conflict", "text/plain", "still recording\n");

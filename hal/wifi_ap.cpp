@@ -105,5 +105,7 @@ std::string wifi_ap_describe() {
         return "Could not start - see /var/log/fpvos-wifi.log.";
     return "Wifi access point for spectators (video at http://192.168.4.1). "
            "This session only: off again after a restart. While on, this row "
-           "shows the network name and password.";
+           "shows the network name and password. Anyone who joins can watch "
+           "and delete recordings - the page has no login, and the default "
+           "passphrase is public.";
 }
