@@ -681,17 +681,31 @@ View::MenuLayout View::menu_layout(const Model& menu_model,int w,int h) const {
     std::vector<std::string> help_lines;
     std::istringstream paragraphs(menu_model.selected_help(now_));
     std::string paragraph;
-    while (std::getline(paragraphs, paragraph) && help_lines.size() < 10) {
+    // Run 58: 10 lines silently cut the longest help (Phase Target,
+    // Estimator, Slack Floor) before its A/B and rollback tail. 18
+    // fits the longest at UI scale 1.0; past that the cut is marked
+    // and logged once instead of reading as the whole text.
+    bool help_overflow = false;
+    while (std::getline(paragraphs, paragraph)) {
         std::istringstream words(paragraph); std::string word, line;
         while (words >> word) {
             const auto candidate = line.empty() ? word : line + " " + word;
             if (!line.empty() && text_.canvas_advance(candidate,18*u) > w - 2 * pad) {
-                help_lines.push_back(line); line.clear();
-                if (help_lines.size() >= 10) break;
+                if (help_lines.size() < 20) help_lines.push_back(line);
+                else help_overflow = true;
+                line.clear();
             }
             line = line.empty() ? word : line + " " + word;
         }
-        if (!line.empty() && help_lines.size() < 10) help_lines.push_back(line);
+        if (!line.empty()) {
+            if (help_lines.size() < 20) help_lines.push_back(line);
+            else help_overflow = true;
+        }
+    }
+    if (help_overflow && !help_lines.empty()) {
+        static bool said = false;
+        if (!said) { said = true; std::printf("menu: help text truncated at 20 lines (UI scale too large for it)\n"); }
+        help_lines.back() += " ...";
     }
     const float help_y = h - pad - 18 * 1.4f * u * help_lines.size();
     const float list_bottom = help_y - 20 * u;

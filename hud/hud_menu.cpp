@@ -119,10 +119,15 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
     const bool editing = (menu_focus == 2);
 
     // ---- what the selected row does, at the foot (worked out first: the list stops above it) ----
-    enum { kHelpLines = 10 };
+    // Run 58: 10 lines silently cut the longest help (capabilities,
+    // anti-flicker, format) mid-sentence - the tail is where the
+    // rollback/warning sits. 20 fits the longest at UI scale 1.0;
+    // past that (large UI scale) the cut is marked and logged once.
+    enum { kHelpLines = 20 };
     char line[kHelpLines][96];
     const float* line_col[kHelpLines];
     int nlines = 0;
+    bool help_overflow = false;
     const float avail = w - 2 * pad;
     auto wrap = [&](const char* text, const float* col) {
         char cur[96]; cur[0] = '\0';
@@ -148,6 +153,7 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
             p = sp ? sp + 1 : p + strlen(p);
         }
         if (cur[0] && nlines < kHelpLines) { line_col[nlines] = col; snprintf(line[nlines++], sizeof(line[0]), "%s", cur); }
+        else if (*p || cur[0]) help_overflow = true;
     };
     const float help_col[3] = { T.text[0] * 0.70f, T.text[1] * 0.70f, T.text[2] * 0.70f };
     if (n) {
@@ -169,6 +175,13 @@ void OSD::draw_side_panel(int side, float x, float y, float w, float h, float u)
         if (d && d[0]) wrap(d, help_col);
         const char* warn = menu_help_warning(menu_tab, sel);
         if (warn && warn[0]) wrap(warn, amber);
+    }
+    if (help_overflow && nlines) {
+        static bool said = false;
+        if (!said) { said = true; printf("menu: help text truncated at %d lines (UI scale too large for it)\n", kHelpLines); }
+        char* last = line[nlines - 1];
+        const size_t ln = strlen(last);
+        if (ln + 5 < sizeof(line[0])) snprintf(last + ln, sizeof(line[0]) - ln, " ...");
     }
     const float lh = f_help * 1.4f;
     const float help_top = y + h - pad - lh * (float)nlines;

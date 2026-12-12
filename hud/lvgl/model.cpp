@@ -272,12 +272,12 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
     }
     if (tab == 2) {
         std::vector<MenuRow> result{
-            choice("hud", "HUD Style", show_hud ? 1 : 0, {"OFF", hud_style == "vector" ? "VECTOR" : "CANOPY"}, "Which overlay is drawn over the video."),
+            choice("hud", "HUD Style", show_hud ? 1 : 0, {"OFF", hud_style == "vector" ? "VECTOR" : "CANOPY"}, "Which overlay is drawn over the video: OFF, or the canopy side panels. Saved; applies as it is nudged."),
             backend.bf_available?choice("bf_osd", "Betaflight OSD", bf_osd, {"OFF","ON"}, "Draw Betaflight's own OSD across the screen. The elements are Betaflight's: enable and place them there; the canopy reads its figures off this canvas and hides the ones it shows itself. Elements that overlap can lose their glyphs and read wrong."):
                 reading("bf_osd","Betaflight OSD","ASSETS MISSING","Install the generated Betaflight glyph atlas.")};
         if (show_hud && hud_style != "vector") result.push_back(choice("per_cell", "Canopy Voltage", per_cell ? 0 : 1, {"PER CELL", "PACK"},
-            "The canopy's headline voltage: per cell reads the same on any pack size."));
-        result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written."));
+            "The canopy's headline voltage: PER CELL reads the same on any pack size; PACK is the whole pack. Needs the Betaflight battery element (see Betaflight OSD)."));
+        result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written: OFF, IDLE ONLY (no video) or ON, each 12H or 24H. The clock itself is SYSTEM > Area's zone over the battery clock."));
         result.push_back(choice("dynamic", "Dynamic HUD", dynamic, {"OFF","SMALL","MEDIUM","EXTREME"}, "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while keeping them level. OFF by default here. Needs motion data: no camera IMU and no Betaflight pitch/roll elements means no movement. The camera tilt is learned each time it arms."));
         result.push_back(choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel. Also starts the SD log (fpvOS_*.log on the recordings card, newest 30 kept); OFF closes it. No card mounted: RAM only."));
         result.push_back(choice("link_edge_warning", "Link Edge Warning", link_edge_warning, {"OFF","ON"}, "Screen-edge glow only; the canopy VIDEO track keeps its colours either way. Amber at 5-7 of 12 range blocks left, red at 4 or fewer, or no new picture for 400 ms on a link that was delivering."));
@@ -353,7 +353,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             rows.push_back(reading("sensor","Camera",value("sensor"),"The camera's image sensor."));
             if (have("caps")) {
                 rows.push_back(heading("CAPABILITIES"));
-                rows.push_back(reading("caps","Capabilities",info("caps"),"What this air unit has on, as it names it."));
+                rows.push_back(reading("caps","Capabilities",info("caps"),"What this air unit's kestrel-air has on, as it names it. Air Timing: its times in each slice. Radio Clock: pictures stamped on the radio's clock. Frame Clock: its radio's frame, for exact latency. Sensor Timing: readout and exposure, for STATS. Intra Refresh: no keyframe spikes. Camera IMU: the camera's gyro with the video. FC IMU: the flight controller's gyro instead. Bandwidth Cap: takes the VRX's limit. Exposure Cap: takes VIDEO > Max Exposure. Strips: sends pictures as strips this goggle joins (VIDEO > Strips). TX Power Levels, TX Power 400mW: the levels TX Power offers it besides Caddx's. 864p120, 864p144: Video Mode offers a 1536x864 window at 120 or 144 fps. 720p90: Video Mode offers 720p at 90 fps (the P1 Air)."));
             }
         }
         return rows;

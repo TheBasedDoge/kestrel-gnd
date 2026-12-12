@@ -560,10 +560,24 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     : MenuItem{"Max Bitrate", 1, "Cap on the video bitrate. AUTO follows the link. A cap "
                                                  "below it gives a steadier picture and less time on the "
                                                  "air per frame. fpvOS air units only."},
-                cam_item("Rotate", 1),
-                cam_item("Scene", 2),
-                cam_item("EV", 3), cam_item("White Balance", 4),
-                cam_item("Saturation", 5), cam_item("Contrast", 6), cam_item("Sharpness", 7),
+                // Run 58: these rows had no help in this menu at all
+                // (the LVGL menu has had it since run 47) - same words.
+                cam_item("Rotate", 1, "Turns the sensor image 180 degrees at the next pipeline restart. "
+                                      "0 is upright as mounted."),
+                cam_item("Scene", 2, "The camera tuning set (Race/Standard) where the air unit has "
+                                     "more than one; the P1 Air has one and no WDR/HDR mode."),
+                cam_item("EV", 3, "Auto-exposure target, in stops. Default 0. It moves the "
+                                  "exposure/gain operating point, so it can lengthen exposure in "
+                                  "the dark - Max Exposure still caps it."),
+                cam_item("White Balance", 4, "Auto, Lock current, or a kelvin preset from the "
+                                             "tuning. Default Auto."),
+                cam_item("Saturation", 5, "Auto is the tuning's colour; 5 is the tuning's value, "
+                                          "1-10 scale it. Default Auto."),
+                cam_item("Contrast", 6, "Auto is the tuning's gamma; 5 is the tuning's value, "
+                                        "1-10 scale it. Default Auto."),
+                cam_item("Sharpness", 7, "Auto is the tuning's detail strength; 5 is the tuning's "
+                                         "value, 1-10 scale it. Default Auto. More sharpness is "
+                                         "more detail for the encoder to spend bits on."),
                 cam_item("3D DNR", 8, "Temporal noise reduction in the air ISP. Auto, the "
                                       "default, is the tuning's strength; Off removes the "
                                       "temporal filtering - cleaner motion edges, more grain "
@@ -574,7 +588,8 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                 // CMD_SET_CHN_FOCUS), so it lives with the other AR8030
                 // camera settings here rather than in our DISPLAY tab, which
                 // only holds goggle-local drawing settings.
-                cam_item("Focus Mode", 9)
+                cam_item("Focus Mode", 9, "Encoder side QP: detail kept in the centre at the "
+                                          "edges' expense. Off, the default, spends bits evenly.")
             };
             if (!cam_row_ok(2))
                 items.erase(std::find_if(items.begin(), items.end(),
@@ -685,13 +700,18 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
     } else if (tab == 2) { // HUD Tab - what is drawn over the video
         items = {
             // Order matches HudRow in osd.hpp - change both together.
-            {"HUD Style", 1, "Which overlay is drawn over the video."},
+            {"HUD Style", 1, "Which overlay is drawn over the video: OFF, CANOPY (the side "
+                              "panels), ARENA or ARENA FULL. Saved; applies as it is nudged."},
             {"Betaflight OSD", 1, "Draw Betaflight's own OSD across the screen. The elements are "
                               "Betaflight's: enable and place them there. The canopy reads its "
                               "figures off this canvas and hides the ones it shows itself; "
                               "elements that overlap can lose their glyphs and read wrong."},
-            {"Canopy Voltage", 1, "The canopy's headline voltage: per cell reads the same on any pack size."},
-            {"Clock", 1, "When the time is shown at the top of the screen, and how it is written."},
+            {"Canopy Voltage", 1, "The canopy's headline voltage: PER CELL reads the same on "
+                                   "any pack size; PACK is the whole pack. Needs the Betaflight "
+                                   "battery element (see Betaflight OSD)."},
+            {"Clock", 1, "When the time is shown at the top of the screen, and how it is "
+                          "written: OFF, IDLE ONLY (no video) or ON, each 12H or 24H. The "
+                          "clock itself is SYSTEM > Area's zone over the battery clock."},
             {"Dynamic HUD", 1, "Let the panels move with the aircraft (MEDIUM by default here). "
                               "Needs motion data: the camera IMU where the air unit has one, "
                               "else the flight controller's attitude - on the P1 that is the "
@@ -712,7 +732,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         items = {
             {"Theme", 1, "Which hues carry which meaning. Recolours the HUD and menu only - "
                               "the video and Betaflight's own OSD glyphs do not change. Saved."},
-            {"Background Video", 1, "Play the idle scene when nothing is linked."},
+            {"Background Video", 1, "Play the idle scene when nothing is linked. OFF is a "
+                                     "plain background; either way it stops the moment video "
+                                     "arrives and never covers a picture."},
             {"Picture Size", 1, "Shrink the whole picture, HUD included, 60-100% in fives, if "
                               "your optics clip the edges. FULL is 100%. Saved; the screen "
                               "mode and its timing do not change."},
@@ -817,9 +839,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         };
     } else { // SYSTEM
         items = {
-            {"Build", 0},
-            {"Version", 0},
-            {"Decoder", 0},
+            {"Build", 0, "When this receiver application was built."},
+            {"Version", 0, "The receiver application version and source revision."},
+            {"Decoder", 0, "The hardware video decoder this receiver uses."},
         };
         // Help is built live by menu_help_text: name, password, channel.
         items.push_back({"WiFi AP", 1, ""});

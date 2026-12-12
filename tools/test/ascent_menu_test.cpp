@@ -76,6 +76,18 @@ int main() {
       check(model.clock_text(1730808000,now).empty(),"Idle-only clock hides over fresh video");
       model.backend.media.video_stamp_us=0;
       check(!model.clock_text(1730808000,now).empty(),"Idle-only clock displays without video");
+      // Run 58: every non-heading row in every tab carries help, and
+      // the longest fits the menu's 20-line help area at ~60 chars a
+      // line (the old 10-line cap cut Phase Target/Estimator/Slack
+      // Floor before their rollback tail, silently).
+      for (int t = 0; t < 8; t++) {
+        model.tab = t;
+        for (const auto& row : model.rows(now)) {
+          if (row.heading) continue;
+          check(!row.help.empty(), "Every menu row carries help");
+          check(row.help.size() <= 20 * 60, "Menu help fits the 20-line help area");
+        }
+      }
     }
     unlink(path.c_str()); rmdir(dir);
     puts("PASS: region persistence, dependent choices, channel controls, freshness, peak hold and clock"); return 0;
