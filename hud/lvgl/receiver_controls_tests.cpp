@@ -158,8 +158,8 @@ int main() {
             unit.value.features=air::kFeatStrips|air::kFeatMaxExp; unit.value.early_frac=true;
             encoder.value.early_strip_frac=650; ++unit.revision; ++encoder.revision; controls.update(state,now);
             const auto& frac=state.controls.at("Early Strip");
-            check(frac.enabled && frac.choices.size()==8 && frac.choices[0].label=="OFF" && frac.choices[3].value==650 && frac.choices[7].label=="85%",
-                  "Early Strip offers OFF/55-85% where the air unit takes it");
+            check(frac.enabled && frac.choices.size()==13 && frac.choices[0].label=="OFF" && frac.choices[6].value==650 && frac.choices[12].label=="95%",
+                  "Early Strip offers OFF/40-95% where the air unit takes it");
             const auto rows3=model.rows(now);
             check(rows3[2].id=="Strips" && rows3[3].id=="Early Strip" && rows3[3].value=="65%" && rows3[4].id=="Race Mode" && rows3[5].id=="Max Exposure" && rows3[3].editable,
                   "Early Strip follows Strips and shows the fraction");

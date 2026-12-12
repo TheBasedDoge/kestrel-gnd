@@ -13,7 +13,7 @@ struct EncoderState {
     int max_exp_us = 0;            // 0: none
     int antiflicker_hz = 0;        // 50 or 60 Hz mains (0: off)
     int strips = 1;                // pictures in strips (1: whole pictures)
-    int early_strip_frac = 650;    // per mille (0: off, else 550..850)
+    int early_strip_frac = 650;    // per mille (0: off, else 400..950)
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
     int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
@@ -72,10 +72,13 @@ static const int kArStripsCount = 4;
 // as a share of the strip's rows (ar8030_early_strip_frac; OFF: marks at each
 // strip's last row, as before). 65% is today's behaviour; 55-60% is bench
 // only (below 57.5% the encoder can catch the camera mid-strip and read rows
-// not written yet: a torn picture). A change takes effect at the next picture.
-static const int kArEarlyFracVals[]     = { 0, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850 };
-static const char* kArEarlyFracLabels[] = { "OFF", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%" };
-static const int kArEarlyFracCount = 11;
+// not written yet: a torn picture). 90/95% exist for the 540p variants,
+// whose coded rows land slower (run 38: the air unit also guards the
+// effective value - SCALER/BIN GATE >= 90%, binned/ROW-BIN >= 80% - and
+// logs requested vs effective). A change takes effect at the next picture.
+static const int kArEarlyFracVals[]     = { 0, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950 };
+static const char* kArEarlyFracLabels[] = { "OFF", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%" };
+static const int kArEarlyFracCount = 13;
 // Ring Cap: the age bound on the air unit's packet ring (ar8030_ring_cap_ms;
 // OFF: today's depth-only bound, some four pictures). 8 ms first: 4 ms can
 // pause on normal TDD jitter and cost frame rate. A kestrel-air that says

@@ -211,7 +211,7 @@ struct MaxBitrate { int kbps; };
 struct MaxExposure { int us; };        // 0: no cap
 struct AntiFlicker { int hz; };        // 50 or 60 Hz mains, 0: off
 struct Strips { int n; };              // 1: whole pictures, 2-4 strips
-struct EarlyStripFrac { int frac; };    // per mille (0: off, else 400..850)
+struct EarlyStripFrac { int frac; };    // per mille (0: off, else 400..950)
 struct RingCap { int ms; };             // the ring's age cap, ms (0: off, else 8 or 4)
 struct BinningFilter { int on; };       // the ISP binning_filter gate (0: off, 1: on)
 struct CodecClock { int mhz; };         // Wave521C codec clock MHz (0: bootloader rate, else 300/400/500/600)
@@ -273,9 +273,9 @@ inline void normalize(Command& c) {
         a->hop = a->hop ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::EarlyStripFrac>(&c)) {
         // The clamp mirrors the air side's (kestrel-air video_set_early_strip_frac):
-        // 0 is off, else 400..850 per mille.
+        // 0 is off, else 400..950 per mille (90/95% for the 540p variants).
         const int f = a->frac;
-        a->frac = f <= 0 ? 0 : f < 400 ? 400 : f > 850 ? 850 : f;
+        a->frac = f <= 0 ? 0 : f < 400 ? 400 : f > 950 ? 950 : f;
     } else if (auto* a = std::get_if<cmd::RaceMode>(&c)) {
         a->mode = a->mode == 1 || a->mode == 2 ? a->mode : 0;
     } else if (auto* a = std::get_if<cmd::RingCap>(&c)) {

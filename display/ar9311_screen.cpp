@@ -412,7 +412,11 @@ class Ar9311Screen final : public PlaneScreen {
     // here), dec (here->decoded) per strip index, from
     // SliceTimes. Decoder thread writes under mutex_ in
     // queue_frame; run thread logs/resets in the tick.
-    struct StripTiming { double enc=0, rf=0, dec=0; unsigned n=0; };
+    // Min beside the mean (run 38): the fastest strip sets the
+    // tear/span floor, the mean cannot bound it.
+    struct StripTiming { double enc=0, rf=0, dec=0;
+                         double enc_min=1e18, rf_min=1e18, dec_min=1e18;
+                         unsigned n=0; };
     StripTiming strip_timing_[4];
     display::SpanDistribution span_dist_;
     std::mutex span_dist_mu_;
@@ -1439,9 +1443,11 @@ class Ar9311Screen final : public PlaneScreen {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
                 // gap hunt reads against the air strip encode log.
-                char strip_line[256];
+                char strip_line[256], strip_min[256];
                 int at = std::snprintf(strip_line, sizeof(strip_line),
                                        "strip timing enc/rf/dec ms mean:");
+                int atm = std::snprintf(strip_min, sizeof(strip_min),
+                                        "strip timing enc/rf/dec ms min:");
                 bool any = false;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
@@ -1454,10 +1460,15 @@ class Ar9311Screen final : public PlaneScreen {
                             " s%d %.2f/%.2f/%.2f (n %u)", i,
                             t.enc / t.n / 1000.0, t.rf / t.n / 1000.0,
                             t.dec / t.n / 1000.0, t.n);
+                        atm += std::snprintf(strip_min + atm,
+                            sizeof(strip_min) - size_t(atm),
+                            " s%d %.2f/%.2f/%.2f", i,
+                            t.enc_min / 1000.0, t.rf_min / 1000.0,
+                            t.dec_min / 1000.0);
                         t = StripTiming{};
                     }
                 }
-                if (any) printf("%s\n", strip_line);
+                if (any) printf("%s\n%s\n", strip_line, strip_min);
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
@@ -1941,9 +1952,13 @@ class Ar9311Screen final : public PlaneScreen {
                     if (sl.out_us < sl.cap_us || sl.here_us < sl.out_us ||
                         done < sl.here_us) continue;
                     auto& t = strip_timing_[i];
-                    t.enc += double(sl.out_us - sl.cap_us);
-                    t.rf += double(sl.here_us - sl.out_us);
-                    t.dec += double(done - sl.here_us);
+                    const double enc = double(sl.out_us - sl.cap_us);
+                    const double rf = double(sl.here_us - sl.out_us);
+                    const double dec = double(done - sl.here_us);
+                    t.enc += enc; t.rf += rf; t.dec += dec;
+                    t.enc_min = std::min(t.enc_min, enc);
+                    t.rf_min = std::min(t.rf_min, rf);
+                    t.dec_min = std::min(t.dec_min, dec);
                     ++t.n;
                 }
             }

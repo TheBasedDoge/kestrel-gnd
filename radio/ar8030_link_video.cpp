@@ -37,6 +37,17 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            ap_link_pos_[1].size(), pct_ms(ap_link_pos_[1], 50), pct_ms(ap_link_pos_[1], 99),
            ap_link_pos_[2].size(), pct_ms(ap_link_pos_[2], 50), pct_ms(ap_link_pos_[2], 99),
            pct_ms(ap_enc_last_, 50), pct_ms(ap_enc_last_, 99), video_.readout_us() / 1000.0, air_readout_us_ / 1000.0);
+    // The settings record (run 38): what this window ran under, on
+    // the same cadence as the latency lines it calibrates. Display
+    // settings (phase/estimator/fallback/camlock) ride the
+    // screen-lock line; these are the air-facing ones.
+    printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
+           "max-exp %d us max-kbps %d ring-cap %d ms race %d rung %d binned544 %d "
+           "debug540 %d binning-filter %d\n",
+           strips.load(), early_strip_frac.load(), codec_clock.load(),
+           max_exp_us.load(), max_kbps.load(), ring_cap_ms.load(),
+           race_mode_.load(), race_rung_.load(), binned544.load(),
+           debug540.load(), binning_filter.load());
     ap_enc_.clear(); ap_first_.clear(); ap_all_.clear(); ap_link_.clear(); ap_enc_last_.clear();
     for (auto &v : ap_link_pos_) v.clear();
     ap_log_ms_ = t;
