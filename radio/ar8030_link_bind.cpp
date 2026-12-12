@@ -16,6 +16,14 @@ int ar_load_candidate_macs(bb_mac_t *out, int max) {
     if (!f) return 0;
     char buf[8192];
     size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    // Run 55: a ring file past the buffer read as a shorter pairing
+    // list with no trace - units past the cut looked unpaired.
+    static bool said_truncated;
+    if (n == sizeof(buf) - 1 && !feof(f) && !said_truncated) {
+        said_truncated = true;
+        printf("ar8030: WARNING /factory/user_cfg.json is larger than %zu bytes - "
+               "paired units past that are not seen\n", sizeof(buf) - 1);
+    }
     buf[n] = 0;
     fclose(f);
 
@@ -33,7 +41,10 @@ int ar_load_candidate_macs(bb_mac_t *out, int max) {
         while (got < BB_MAC_LEN) {
             char *hx = strstr(q, "0x");
             if (!hx) break;
-            vals[got++] = (unsigned)strtoul(hx, &q, 16);
+            const unsigned v = (unsigned)strtoul(hx, &q, 16);
+            // Run 55: "0x1E5" truncated to 0xE5 - a different unit.
+            if (v > 0xFF) { got = -1; break; }
+            vals[got++] = v;
         }
         *rb = ']';
         if (got == BB_MAC_LEN) {
@@ -345,8 +356,16 @@ bool Ar8030Link::save_paired_mac(const uint8_t mac[4]) {
     if (FILE *f = fopen(kPath, "r")) {
         std::vector<char> buf(64 * 1024);
         size_t n = fread(buf.data(), 1, buf.size() - 1, f);
+        const bool truncated = n == buf.size() - 1 && !feof(f);
         buf[n] = 0;
         fclose(f);
+        // Run 55: rewriting from a truncated read drops every ring
+        // entry past the cut. Refuse; the bind stands in the radio.
+        if (truncated) {
+            printf("ar8030: %s is larger than %zu bytes - not rewriting it from a "
+                   "partial read; the bind will be lost on reboot\n", kPath, buf.size() - 1);
+            return false;
+        }
         const char *b = buf.data();
         if (const char *p = strstr(b, "\"gnd_power_cal_dbm\""))
             if (const char *c = strchr(p, ':')) pwr_cal = atoi(c + 1);
@@ -367,11 +386,20 @@ bool Ar8030Link::save_paired_mac(const uint8_t mac[4]) {
                 const char *hx = strstr(q, "0x");
                 if (!hx || (endq && hx > endq)) break;
                 char *end = NULL;
-                ring[i][got++] = (uint8_t)strtoul(hx, &end, 16);
+                const unsigned long v = strtoul(hx, &end, 16);
+                if (v > 0xFF) break;   // run 55: not a byte; entry dropped, not truncated
+                ring[i][got++] = (uint8_t)v;
                 q = end;
             }
             have[i] = (got == BB_MAC_LEN);
         }
+    } else if (errno != ENOENT) {
+        // Run 55: an existing ring that could not be read was treated
+        // as empty and overwritten with the one new peer - every
+        // earlier pairing gone. Refuse instead.
+        printf("ar8030: cannot read %s (%s) - not overwriting the pairing ring; "
+               "the bind will be lost on reboot\n", kPath, strerror(errno));
+        return false;
     }
 
     // Already known? Stock says "mac same, not need save." and leaves the file
@@ -507,7 +535,9 @@ void Ar8030Link::identify_peer() {
     }
     if (native_sdio_ && !session_peer_ && (peers_.empty() || memcmp(peers_.front().data(), p, BB_MAC_LEN))) {
         remember_peer(p);
-        radio::save_native_peers(pairing_file_, peers_);
+        if (!radio::save_native_peers(pairing_file_, peers_))
+            printf("ar8030: WARNING could not save the pairing order to %s - "
+                   "the last-linked unit may not lead next boot\n", pairing_file_.c_str());
     }
     char key[32];
     snprintf(key, sizeof(key), "sky_%02X%02X%02X%02X", p[0], p[1], p[2], p[3]);

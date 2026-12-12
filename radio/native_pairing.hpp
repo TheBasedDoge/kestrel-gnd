@@ -53,12 +53,24 @@ inline Peers load_native_peers(const std::string& path) {
     Peers out;
     FILE* f = fopen(path.c_str(), "r");
     if (!f) return out;
+    // Run 55: lines this load drops (malformed, duplicate, past the
+    // cap) were silent, and the next save rewrites the file without
+    // them - a paired unit vanished with no trace. Count and say so.
+    int malformed = 0, duplicates = 0, over_cap = 0;
     char line[64];
-    while (fgets(line, sizeof(line), f) && out.size() < kMaxPeers) {
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '\n' || line[0] == '\0') continue;
         const auto p = parse_peer(line);
-        if (p && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(*p);
+        if (!p) { malformed++; continue; }
+        if (std::find(out.begin(), out.end(), *p) != out.end()) { duplicates++; continue; }
+        if (out.size() >= kMaxPeers) { over_cap++; continue; }
+        out.push_back(*p);
     }
     fclose(f);
+    if (malformed || duplicates || over_cap)
+        printf("ar8030: pairing file %s: %d malformed line(s), %d duplicate(s), "
+               "%d past the %zu-unit cap dropped (gone at the next save)\n",
+               path.c_str(), malformed, duplicates, over_cap, kMaxPeers);
     return out;
 }
 inline bool save_native_peers(const std::string& path, const Peers& peers) {

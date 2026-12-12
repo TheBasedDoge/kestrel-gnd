@@ -1450,8 +1450,13 @@ int main(int argc, char **argv) {
             const auto report = settings.load(o.settings_file);
             // Boot timing + persistence in one line (run 45): the SD
             // log has no timestamps, so elapsed is said, not inferred.
+            // Run 55: an existing-but-unreadable file is not "not
+            // there yet" - it keeps its settings, writes refused.
+            const std::string settings_state = report.opened ? "loaded"
+                : !report.error.empty() ? "UNREADABLE (" + report.error + ", defaults, not overwritten)"
+                : "not there yet (defaults)";
             printf("boot: settings %s %s, %d keys, %d malformed, %d duplicates, +%llums since start\n",
-                   o.settings_file.c_str(), report.opened ? "loaded" : "not there yet (defaults)",
+                   o.settings_file.c_str(), settings_state.c_str(),
                    report.keys, report.malformed, report.duplicates,
                    (unsigned long long)((kestrel_ui::monotonic_us() - boot_start_us) / 1000));
         }

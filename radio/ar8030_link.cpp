@@ -44,7 +44,9 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
         for (const auto& p : radio::peers_in_settings(settings_.all_text()))
             if (std::find(peers_.begin(), peers_.end(), p) == peers_.end() && peers_.size() < radio::kMaxPeers)
                 peers_.push_back(p);
-        if (peers_.size() != had) radio::save_native_peers(pairing_file_, peers_);
+        if (peers_.size() != had && !radio::save_native_peers(pairing_file_, peers_))
+            printf("ar8030: WARNING could not save the migrated pairing list to %s - "
+                   "it is rebuilt from settings next boot\n", pairing_file_.c_str());
         std::string names;
         for (const auto& p : peers_) {
             char m[16];

@@ -133,6 +133,21 @@ int main() {
         const auto rm = missing.load(d + "/not-there.yaml");
         CHECK(!rm.opened && rm.keys == 0 && rm.malformed == 0);
     }
+    // Run 55: an existing file that cannot be read (a directory
+    // stands in for unreadable, root-proof) reports why, and a save
+    // refuses to overwrite it with defaults.
+    {
+        Settings s;
+        const auto r = s.load(d);
+        CHECK(!r.opened && !r.error.empty());
+        s.set(kInt, 1);
+        s.flush();
+        struct stat st;
+        CHECK(stat(d.c_str(), &st) == 0 && S_ISDIR(st.st_mode));
+        CHECK(access((d + ".tmp").c_str(), F_OK) != 0);
+        const auto rm = Settings().load(d + "/not-there.yaml");
+        CHECK(!rm.opened && rm.error.empty());   // missing is not an error
+    }
     rmdir(dir);
     if (fails) return 1;
     std::printf("settings_test: ok\n");

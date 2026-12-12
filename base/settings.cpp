@@ -29,9 +29,28 @@ Settings::LoadReport Settings::load(const std::string& filename) {
     _saved_gen = _gen;   // what is in memory now is what the file holds
 
     LoadReport report;
-    std::ifstream file(filename);
-    if (!file.is_open()) {
-        // It's okay if file doesn't exist, we'll just use defaults and create it later
+    _load_blocked = false;
+    // Run 55: not-there-yet and there-but-unreadable were the same
+    // report ("not there yet (defaults)"), and the first save then
+    // overwrote the unread file with defaults plus one key. Tell
+    // them apart, and refuse writes until a load actually reads it.
+    struct stat st;
+    if (stat(filename.c_str(), &st) != 0) {
+        if (errno == ENOENT) return report;   // defaults; created later
+        report.error = strerror(errno);
+    } else if (!S_ISREG(st.st_mode)) {
+        report.error = "not a regular file";
+    }
+    std::ifstream file;
+    if (report.error.empty()) {
+        file.open(filename);
+        if (!file.is_open()) report.error = strerror(errno);
+    }
+    if (!report.error.empty()) {
+        _load_blocked = true;
+        std::cerr << "settings: " << filename << " exists but could not be read ("
+                  << report.error << ") - defaults in use, and it will not be "
+                     "overwritten" << std::endl;
         return report;
     }
     report.opened = true;
@@ -116,6 +135,16 @@ void Settings::write_snapshot() {
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (_gen == _saved_gen) return;
+        if (_load_blocked) {
+            // Run 55: see load() - the file holds settings this run
+            // never read; a save would erase them.
+            if (!_write_failed)
+                std::cerr << "settings: not writing " << _filename
+                          << ": it was never read this run" << std::endl;
+            _write_failed = true;
+            _failed_gen = _gen;
+            return;
+        }
         if (_filename.empty()) {
             // Set before load() named a file: nothing to write to.
             // Mark it failed so the saver waits for the next change

@@ -51,6 +51,11 @@ public:
         int keys = 0;
         int malformed = 0;
         int duplicates = 0;
+        // Run 55: why an existing file could not be read ("" when it
+        // was read, or simply not there yet). While set, writes are
+        // refused: saving defaults over a file that was never read
+        // would erase every setting it holds.
+        std::string error;
     };
     LoadReport load(const std::string& filename);
     // Writes the file now if a change is not on disk yet. set() only queues the
@@ -118,6 +123,7 @@ private:
     // then waits for the next change rather than retrying the same one.
     uint64_t _gen = 0, _saved_gen = 0, _failed_gen = 0;
     bool _write_failed = false;   // said once, until a write works again
+    bool _load_blocked = false;   // run 55: file exists but unread; never overwrite it
     std::chrono::steady_clock::time_point _due;
     bool _saver_stop = false;
     std::thread _saver;
