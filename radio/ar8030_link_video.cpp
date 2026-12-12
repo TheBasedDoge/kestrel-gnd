@@ -42,10 +42,11 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // settings (phase/estimator/fallback/camlock) ride the
     // screen-lock line; these are the air-facing ones.
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
-           "max-exp %d us max-kbps %d ring-cap %d ms race %d rung %d binned544 %d "
+           "max-exp %d us max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
            "debug540 %d binning-filter %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
            max_exp_us.load(), max_kbps.load(), ring_cap_ms.load(),
+           bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),
            debug540.load(), binning_filter.load());
     ap_enc_.clear(); ap_first_.clear(); ap_all_.clear(); ap_link_.clear(); ap_enc_last_.clear();

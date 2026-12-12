@@ -814,9 +814,10 @@ class Ar9311Screen final : public PlaneScreen {
         if (const int cfg = lsq_config_pending_.exchange(0)) {
             clock_lock_.lsq_config_reset();
             static const char* const kCfgNames[] = {
-                "?", "video mode", "codec clock", "strips", "early strip"};
+                "?", "video mode", "codec clock", "strips", "early strip",
+                "bitrate share"};
             printf("screen lock: LSQ config reset (%s) - fit re-forms from post-toggle pictures, config resets %u\n",
-                   kCfgNames[cfg >= 1 && cfg <= 4 ? cfg : 0],
+                   kCfgNames[cfg >= 1 && cfg <= 5 ? cfg : 0],
                    clock_lock_.lsq_fit().config_resets);
             if (pairs.size() == ready.size())
                 clock_lock_.feed_pictures(pairs, false, event_tag_q);
@@ -1307,7 +1308,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1358,6 +1359,8 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_fit().epoch_resets, lsq_pairs_mismatch_,
                    fitted_median_delta_us_,
                    clock_lock_.lsq_fit().step_stat_us,
+                   clock_lock_.lsq_fit().mad_us,
+                   clock_lock_.lsq_fit().gate_us,
                    clock_lock_.lsq_fit().config_resets,
                    clock_lock_.lsq_fit().step_resets,
                    clock_lock_.lsq_watchdog_resets(),
@@ -2070,7 +2073,7 @@ class Ar9311Screen final : public PlaneScreen {
     // code, the tick resets the fits before feeding that
     // second's straddling samples (see lsq_config_pending_).
     void note_pipeline_config_change(int code) override {
-        if (code >= 1 && code <= 4) lsq_config_pending_.store(code);
+        if (code >= 1 && code <= 5) lsq_config_pending_.store(code);
     }
     // Tear Fallback: the tick reads the atomic within a second.
     // OFF never trips degraded and restores a hold in progress

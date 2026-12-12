@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -179,6 +179,26 @@ int main() {
             encoder.calls=0;
             controls.apply("Ring Cap",4,now);
             check(encoder.calls==1 && encoder.last==4,"Ring Cap asks the encoder for the cap in ms");
+            // Bitrate Share (run 44): listed only where the air
+            // unit takes it live (bitrateshare=1), after Ring Cap
+            // and before Race Mode, CURRENT first (today exactly).
+            check(!state.controls.count("Bitrate Share"),"Bitrate Share not listed without bitrateshare=1");
+            unit.value.bitrate_share=true; encoder.value.bitrate_share=420;
+            ++unit.revision; ++encoder.revision; controls.update(state,now);
+            const auto& share=state.controls.at("Bitrate Share");
+            check(share.enabled && share.choices.size()==4 && share.choices[0].value==0 &&
+                  share.choices[0].label=="CURRENT" && share.choices[1].value==500 &&
+                  share.choices[2].value==420 && share.choices[3].value==360,
+                  "Bitrate Share offers CURRENT/50/42/36% where the air unit takes it");
+            const auto rows_share=model.rows(now);
+            check(rows_share[4].id=="Ring Cap" && rows_share[5].id=="Bitrate Share" &&
+                  rows_share[5].value=="42%" && rows_share[6].id=="Race Mode" && rows_share[5].editable,
+                  "Bitrate Share follows Ring Cap and shows the share");
+            encoder.calls=0;
+            controls.apply("Bitrate Share",500,now);
+            check(encoder.calls==1 && encoder.last==500,"Bitrate Share asks the encoder for permille");
+            encoder.calls=0; unit.value.bitrate_share=false; ++unit.revision; controls.update(state,now);
+            check(!state.controls.count("Bitrate Share"),"Bitrate Share goes when bitrateshare does");
             encoder.calls=0; unit.value.ring_cap=false; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Ring Cap"),"Ring Cap goes when ringcap does");
             encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);

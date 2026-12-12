@@ -64,6 +64,7 @@ struct Ar8030Config {
     int strips = 2;                  // ar8030_strips: strips asked of an air unit that has them (1: whole pictures)
     int early_strip_frac = 650;      // ar8030_early_strip_frac: per mille, sent once its info says earlyfrac=1
     int ring_cap_ms = 0;             // ar8030_ring_cap_ms: the ring's age cap, sent once its info says ringcap=1
+    int bitrate_share = 0;           // ar8030_bitrate_share: flat share permille, sent once its info says bitrateshare=1
     int binning_filter = 0;          // ar8030_binning_filter: ISP gate on/off, sent once its info says binningfilter=1
     int codec_clock = 0;             // ar8030_codec_clock: codec MHz, local decoder + sent once its info says codecclock=1
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1

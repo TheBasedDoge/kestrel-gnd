@@ -55,6 +55,10 @@ Ticket EncoderPart::set_ring_cap(int ms) {
     const CommandMsg m = m_.post(cmd::RingCap{ms});
     return ticket(m, std::get<cmd::RingCap>(m.c).ms);
 }
+Ticket EncoderPart::set_bitrate_share(int permille) {
+    const CommandMsg m = m_.post(cmd::BitrateShare{permille});
+    return ticket(m, std::get<cmd::BitrateShare>(m.c).permille);
+}
 Ticket EncoderPart::set_binning_filter(int on) {
     const CommandMsg m = m_.post(cmd::BinningFilter{on});
     return ticket(m, std::get<cmd::BinningFilter>(m.c).on);
@@ -160,6 +164,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_early_strip_frac, a->frac);  // sent when its info says earlyfrac=1
     } else if (const auto* a = std::get_if<cmd::RingCap>(&c)) {
         s.set(setting::ar8030_ring_cap_ms, a->ms);         // sent when its info says ringcap=1
+    } else if (const auto* a = std::get_if<cmd::BitrateShare>(&c)) {
+        s.set(setting::ar8030_bitrate_share, a->permille); // sent when its info says bitrateshare=1
     } else if (const auto* a = std::get_if<cmd::BinningFilter>(&c)) {
         s.set(setting::ar8030_binning_filter, a->on);     // sent when its info says binningfilter=1
     } else if (const auto* a = std::get_if<cmd::CodecClock>(&c)) {
@@ -264,6 +270,7 @@ void Model::held(const State& h) {
     encoder_s_.strips = h.strips;
     encoder_s_.early_strip_frac = h.early_strip_frac;
     encoder_s_.ring_cap_ms = h.ring_cap_ms;
+    encoder_s_.bitrate_share = h.bitrate_share;
     encoder_s_.binning_filter = h.binning_filter;
     encoder_s_.codec_clock = h.codec_clock;
     encoder_s_.binned544 = h.binned544;

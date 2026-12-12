@@ -15,6 +15,7 @@ struct EncoderState {
     int strips = 1;                // pictures in strips (1: whole pictures)
     int early_strip_frac = 650;    // per mille (0: off, else 400..950)
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
+    int bitrate_share = 0;         // flat share permille (0: CURRENT, else 500/420/360)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
     int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
@@ -86,6 +87,15 @@ static const int kArEarlyFracCount = 13;
 static const int kArRingCapVals[]     = { 0, 8, 4 };
 static const char* kArRingCapLabels[] = { "OFF", "8 ms", "4 ms" };
 static const int kArRingCapCount = 3;
+// Bitrate Share: the A/B test setting (ar8030_bitrate_share; CURRENT:
+// today's strategy share x82 and fps coefficient exactly, the
+// default). A flat share bypasses those, capped air-side at today's
+// share at the current MCS so it only ever lowers the target; the
+// values are the Race rung shares, for direct comparison without the
+// rest of a rung. A kestrel-air that says bitrateshare=1 takes it live.
+static const int kArShareVals[]     = { 0, 500, 420, 360 };
+static const char* kArShareLabels[] = { "CURRENT", "50%", "42%", "36%" };
+static const int kArShareCount = 4;
 // Binning Filter: the air ISP's binning_filter gate (ar8030_binning_filter;
 // OFF: the scaler 540p output alone, today's behaviour). A kestrel-air that
 // says binningfilter=1 in its info takes it live.
@@ -148,6 +158,7 @@ public:
     virtual Ticket set_strips(int n) = 0;           // VIDEO > Strips (one that says strips=N/M, M > 1)
     virtual Ticket set_early_strip_frac(int frac) = 0;  // VIDEO > Early Strip (one that says earlyfrac=1)
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
+    virtual Ticket set_bitrate_share(int permille) = 0; // VIDEO > Bitrate Share (one that says bitrateshare=1)
     virtual Ticket set_binning_filter(int on) = 0;
     virtual Ticket set_codec_clock(int mhz) = 0;        // VIDEO > Codec Clock (one that says codecclock=1)      // VIDEO > Binning Filter (one that says binningfilter=1)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)

@@ -39,6 +39,14 @@ inline constexpr Setting<int> ar8030_early_strip_frac{"ar8030_early_strip_frac",
 // whose head slice is over 25 ms old whole: repeats instead of queued
 // latency. Sent once its info says ringcap=1.
 inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
+// VIDEO > Bitrate Share: the A/B test setting (run 44). 0: CURRENT,
+// the default - today's strategy share x82 and fps coefficient
+// exactly. Else a flat share of throughput in permille (menu
+// 500/420/360, the Race rung shares) bypassing strategy/x82/fps_coef,
+// capped air-side at today's share at the current MCS so it can only
+// lower the target. Race rungs win while active. Sent once its info
+// says bitrateshare=1.
+inline constexpr Setting<int> ar8030_bitrate_share{"ar8030_bitrate_share", 0};
 // VIDEO > Binning Filter: the air ISP's binning_filter gate (0: OFF, the
 // default: scaler 540p output alone; 1: ON, the vendor stage's one bit,
 // ISP 0x3c40 bit 0 - no register image exists for it, so what it does to

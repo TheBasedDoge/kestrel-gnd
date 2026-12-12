@@ -420,6 +420,77 @@ int main() {
               "10-picture late burst never segments: %u",
               burst.fit().step_resets);
     }
+
+    // MAD residual gate (run 44): a heavy late tail inflates
+    // rms and widens the old 3*rms+500 gate past itself -
+    // every 5th picture 5 ms late read rms ~2.4 ms and
+    // dropped nothing. The median/MAD gate drops the tail,
+    // rms returns to the core jitter, and the fit settles.
+    {
+        display::LsqEstimator est;
+        std::mt19937 rng(31);
+        std::normal_distribution<double> noise(0, 400);
+        for (int k = 0; k < 360; ++k) {
+            const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+            double ready = 2000000000.0 +
+                           k * 16667.0 * (1 - 160e-6) + 30000 +
+                           noise(rng) + (k % 5 == 4 ? 5000 : 0);
+            est.add(cap, uint64_t(ready));
+            if (k % 60 == 59) est.flush();
+        }
+        est.flush();
+        const auto& f = est.fit();
+        std::printf("lsq mad tail: rate %.1f rms %.0f n %u mad %.0f "
+                    "gate %.0f resid %u settled %d\n",
+                    f.rate_ppm, f.rms_us, f.n, f.mad_us, f.gate_us,
+                    f.rej_residual, int(f.settled));
+        CHECK(f.valid && f.settled, "heavy tail settles under MAD gate");
+        CHECK(f.rms_us < 900, "rms is the core, not the tail: %.0f",
+              f.rms_us);
+        CHECK(std::fabs(f.rate_ppm + 160) < 60,
+              "rate holds under MAD gate: %.1f", f.rate_ppm);
+        CHECK(f.mad_us > 0 && f.gate_us > 500 && f.gate_us < 3500,
+              "gate tighter than the old tail-inflated one: mad %.0f "
+              "gate %.0f", f.mad_us, f.gate_us);
+        CHECK(f.rej_residual >= 40,
+              "tail counted once each: %u", f.rej_residual);
+        CHECK(f.n >= 180 && f.n < 230,
+              "kept is the core ~80%%: n %u", f.n);
+    }
+    // MAD gate safeguards (run 44): a clean Gaussian core
+    // keeps essentially everything (3 robust sigma + 500);
+    // a window that is 45% late must not manufacture a tight
+    // fit from the 55% core - over 40% dropped falls back to
+    // the old gate whole, rms stays wide and unsettled.
+    {
+        auto clean = feed(-160, 6, 400, 32);
+        std::printf("lsq mad clean: rms %.0f n %u mad %.0f gate %.0f "
+                    "resid %u\n", clean.fit().rms_us, clean.fit().n,
+                    clean.fit().mad_us, clean.fit().gate_us,
+                    clean.fit().rej_residual);
+        CHECK(clean.fit().settled && clean.fit().n >= 235,
+              "clean core kept whole: n %u", clean.fit().n);
+        display::LsqEstimator est;
+        std::mt19937 rng(33);
+        std::normal_distribution<double> noise(0, 300);
+        for (int k = 0; k < 360; ++k) {
+            const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+            double ready = 2000000000.0 +
+                           k * 16667.0 * (1 - 160e-6) + 30000 +
+                           noise(rng) + (k % 20 < 9 ? 4000 : 0);
+            est.add(cap, uint64_t(ready));
+            if (k % 60 == 59) est.flush();
+        }
+        est.flush();
+        const auto& f = est.fit();
+        std::printf("lsq mad majority: rms %.0f n %u mad %.0f gate %.0f "
+                    "settled %d\n", f.rms_us, f.n, f.mad_us, f.gate_us,
+                    int(f.settled));
+        CHECK(f.n >= 235, "over-40%% drop falls back whole: n %u", f.n);
+        CHECK(f.rms_us > 1400 && !f.settled,
+              "no manufactured tight fit: rms %.0f settled %d",
+              f.rms_us, int(f.settled));
+    }
     std::printf(failures ? "lsq_estimator_test: %d FAILURES\n"
                          : "lsq_estimator_test: all pass\n", failures);
     return failures ? 1 : 0;

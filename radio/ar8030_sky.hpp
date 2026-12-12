@@ -140,6 +140,14 @@ enum Cmd : uint8_t {
                                   // selection - kestrel-air that says
                                   // binned544=1 in its info. 0x4e is the
                                   // next free command (0x40..0x4d taken).
+    CMD_KA_BITRATE_SHARE  = 0x53,  // u32 permille: VIDEO > Bitrate Share
+                                  // A/B (0 CURRENT = today exactly,
+                                  // else flat 500/420/360 capped at
+                                  // today's share) - kestrel-air that
+                                  // says bitrateshare=1 in its info;
+                                  // live. 0x53 is the next free command
+                                  // (0x40..0x52 are taken; 0x50/0x51
+                                  // are the air's INFO/FRAME messages).
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

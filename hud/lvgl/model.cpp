@@ -207,6 +207,15 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "a picture queued over 25 ms is dropped whole. OFF is today's behaviour. "
                 "8 ms first: 4 ms can pause on normal radio jitter and cost frame rate. "
                 "Check the air unit's 5 s log ring lines for the queue it bounds."));
+        if (backend.controls.count("Bitrate Share"))
+            result.insert(result.begin() + at++, unavailable("Bitrate Share", "Bitrate Share",
+                "A/B test: the video's flat share of link throughput. CURRENT is today's behaviour "
+                "exactly (about 57% at a strong link, less at low MCS, and the exposure coefficient "
+                "can raise it). 50/42/36% are the Race rung shares without the rest of a rung: "
+                "smaller pictures, less queueing, less detail. Capped at today's share, so it "
+                "only ever lowers the bitrate; Race Mode wins while active and Max Bitrate still "
+                "binds. Judge it on the air log's ring verdict line plus span and glass, A/B/A "
+                "in one session. CURRENT is the rollback."));
         result.insert(result.begin() + at++, unavailable("Race Mode", "Race Mode",
             "Signal-score ladder: AUTO steps share, resend cap, Ring Cap and focus QP between R0 Race (50% share, cap 2), R1 Cruise (42%, cap 3) and R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades and recovers; RACE locks R0. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says race=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings and your Slack Floor permission still bind (R1/R2 raise the effective floor to 4.0 ms)."));
         if (backend.controls.count("Max Exposure"))

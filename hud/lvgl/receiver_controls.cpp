@@ -126,6 +126,9 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
     if(linked && u.ring_cap)
         choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
+    // Bitrate Share: only where the air unit takes it live (bitrateshare=1).
+    if(linked && u.bitrate_share)
+        choice("Bitrate Share",e.bitrate_share,true,true,table(air::kArShareVals,air::kArShareLabels,air::kArShareCount));
     // Binning Filter: only where the air unit takes it live (binningfilter=1).
     if(linked && u.binning_filter)
         choice("Binning Filter",e.binning_filter,true,true,table(air::kArBinningVals,air::kArBinningLabels,air::kArBinningCount));
@@ -220,6 +223,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Strips") encoder_.set_strips(value);
     else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
+    else if(id=="Bitrate Share") encoder_.set_bitrate_share(value);
     else if(id=="Binning Filter") encoder_.set_binning_filter(value);
     else if(id=="Codec Clock") encoder_.set_codec_clock(value);
     else if(id=="Binned 544") encoder_.set_binned544(value);

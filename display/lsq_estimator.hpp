@@ -101,6 +101,25 @@
 // settled in every respect but span, the crossing was the
 // 3.5 s span bound and settle_s reports that, not the flush
 // that first observed it.
+//
+// MAD residual gate (run 44, round9 P2): the one residual pass
+// used 3*rms + 0.5 ms, but a heavy late tail inflates rms and
+// widens its own gate - 20% of pictures 5 ms late read rms
+// ~2.4 ms, gate ~7.7 ms, nothing dropped, fitted phase pulled
+// ~1 ms late and settle blocked at the rms bar. The gate is
+// now median-centred on the MAD: half-width
+// 3 * 1.4826 * MAD + 0.5 ms (1.4826*MAD is the robust sigma,
+// so a Gaussian core gets the same 3-sigma gate as before),
+// capped at the old 3*rms + 0.5 ms so it never loosens - a
+// bimodal/step window (MAD large) keeps the old gate exactly
+// and the step detector still owns steps. One safeguard: if
+// the MAD gate would drop over 40% of the window the old gate
+// runs instead - a minority core must not manufacture a tight
+// fit; that window stays wide-rms, unsettled and sigma-gated,
+// failing closed as today. mad_us/gate_us ride the fit (and
+// the screen-lock line) so the bench can see the gate work:
+// rej resid should track the true late-tail rate, and fitmed
+// stepping earlier vs run 43 is the phase cost to judge.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -116,6 +135,8 @@ class LsqEstimator {
         double rate_ppm = 0;    // (slope - 1) * 1e6, unclamped
         double rms_us = 0;      // residual rms of the fit
         double sigma_ppm = 9999;  // slope noise rms/sqrt(Sxx), ppm
+        double mad_us = 0;      // residual MAD of the first pass
+        double gate_us = 0;     // residual gate half-width used
         double span_s = 0;      // window span, seconds
         double settle_s = -1;   // first sample -> settled, -1 not yet
         unsigned n = 0;         // samples in the fit
@@ -418,12 +439,44 @@ class LsqEstimator {
         if (rms >= 0 && samples_.size() >= kMinSamples) {
             // One residual-rejection refit: late arrivals from a
             // resend burst sit ms off the line and tilt the slope.
+            // MAD gate (run 44, see header): median-centred,
+            // robust-sigma half-width, never looser than the old
+            // 3*rms + 500, and never dropping over 40% of the
+            // window (that falls back to the old gate whole).
+            std::deque<double> resid;
+            for (const auto& x : samples_)
+                resid.push_back(double(x.ready_us) -
+                                (intercept +
+                                 slope * double(x.cap_us - cap0)));
+            std::deque<double> sorted = resid;
+            std::sort(sorted.begin(), sorted.end());
+            const size_t m = sorted.size();
+            const double med = m % 2 ? sorted[m / 2]
+                                     : 0.5 * (sorted[m / 2 - 1] +
+                                              sorted[m / 2]);
+            std::deque<double> dev;
+            for (double r : resid) dev.push_back(std::fabs(r - med));
+            std::sort(dev.begin(), dev.end());
+            const double mad = m % 2 ? dev[m / 2]
+                                     : 0.5 * (dev[m / 2 - 1] +
+                                              dev[m / 2]);
+            const double old_gate = 3 * rms + 500;
+            double gate = std::min(old_gate, 3 * 1.4826 * mad + 500);
+            double centre = med;
+            size_t kept_n = 0;
+            for (double r : resid)
+                if (std::fabs(r - centre) <= gate) ++kept_n;
+            if (kept_n * 5 < m * 3) {  // would drop >40%: fail closed
+                gate = old_gate;
+                centre = 0;
+            }
+            f.mad_us = mad;
+            f.gate_us = gate;
             std::deque<Sample> kept;
-            const double gate = 3 * rms + 500;
+            size_t i = 0;
             for (auto& x : samples_) {
-                const double r = double(x.ready_us) -
-                                 (intercept + slope * double(x.cap_us - cap0));
-                if (std::fabs(r) <= gate) kept.push_back(x);
+                if (std::fabs(resid[i++] - centre) <= gate)
+                    kept.push_back(x);
                 // Count each dropped sample once, however many
                 // refits re-drop it (run 35).
                 else if (!x.residual_counted) {

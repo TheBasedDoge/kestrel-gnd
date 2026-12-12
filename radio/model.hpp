@@ -65,6 +65,7 @@ public:
     Ticket set_strips(int n) override;
     Ticket set_early_strip_frac(int frac) override;
     Ticket set_ring_cap(int ms) override;
+    Ticket set_bitrate_share(int permille) override;
     Ticket set_binning_filter(int on) override;
     Ticket set_codec_clock(int mhz) override;
     Ticket set_binned544(int on) override;
