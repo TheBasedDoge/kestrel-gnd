@@ -22,17 +22,19 @@ std::string Settings::trim(const std::string& str) {
     return str.substr(first, (last - first + 1));
 }
 
-void Settings::load(const std::string& filename) {
+Settings::LoadReport Settings::load(const std::string& filename) {
     std::lock_guard<std::mutex> lock(_mutex);
     _filename = filename;
     _settings.clear();
     _saved_gen = _gen;   // what is in memory now is what the file holds
 
+    LoadReport report;
     std::ifstream file(filename);
     if (!file.is_open()) {
         // It's okay if file doesn't exist, we'll just use defaults and create it later
-        return;
+        return report;
     }
+    report.opened = true;
 
     std::string line;
     while (std::getline(file, line)) {
@@ -40,12 +42,22 @@ void Settings::load(const std::string& filename) {
         if (line.empty() || line[0] == '#') continue;
 
         size_t colonPos = line.find(':');
-        if (colonPos != std::string::npos) {
-            std::string key = trim(line.substr(0, colonPos));
-            std::string value = trim(line.substr(colonPos + 1));
-            _settings[key] = value;
+        if (colonPos == std::string::npos || colonPos == 0) {
+            report.malformed++;
+            continue;
         }
+        std::string key = trim(line.substr(0, colonPos));
+        std::string value = trim(line.substr(colonPos + 1));
+        if (_settings.count(key)) report.duplicates++;
+        _settings[key] = value;
     }
+    report.keys = int(_settings.size());
+    if (report.malformed || report.duplicates)
+        std::cerr << "settings: " << filename << ": " << report.malformed
+                  << " malformed line(s) dropped (gone at the next save), "
+                  << report.duplicates << " duplicate key(s), last wins"
+                  << std::endl;
+    return report;
 }
 
 // The time a change waits for others to share its write. A menu row being
@@ -103,7 +115,16 @@ void Settings::write_snapshot() {
     uint64_t gen;
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        if (_gen == _saved_gen || _filename.empty()) return;
+        if (_gen == _saved_gen) return;
+        if (_filename.empty()) {
+            // Set before load() named a file: nothing to write to.
+            // Mark it failed so the saver waits for the next change
+            // instead of waking every kSaveDelay for ever (run 45);
+            // load() clears the map either way, so nothing is lost
+            // that load would have kept.
+            _failed_gen = _gen;
+            return;
+        }
         snap = _settings;
         filename = _filename;
         gen = _gen;
@@ -209,7 +230,12 @@ int Settings::getInt(const std::string& key, int def) {
     std::string val = getString(key, "");
     if (val.empty()) return def;
     try {
-        return std::stoi(val);
+        // Whole value or the default (run 45): stoi alone read
+        // "500abc" as 500 and "2.5" as 2, so a hand-edit typo
+        // silently became a nearby setting instead of no setting.
+        size_t used = 0;
+        const int v = std::stoi(val, &used);
+        return used == val.size() ? v : def;
     } catch (...) {
         return def;
     }
@@ -228,7 +254,9 @@ float Settings::getFloat(const std::string& key, float def) {
     std::string val = getString(key, "");
     if (val.empty()) return def;
     try {
-        return std::stof(val);
+        size_t used = 0;
+        const float v = std::stof(val, &used);
+        return used == val.size() ? v : def;
     } catch (...) {
         return def;
     }

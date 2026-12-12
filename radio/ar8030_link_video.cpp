@@ -17,6 +17,12 @@ void Ar8030Link::drain_video_socket() {
 // first and last slice's arrival, against the capture, and every 5 s the spread.
 void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     if (!d.measured) return;
+    // Run 45: link-up to first measured picture, once per link-up -
+    // the resync line says how long pictures were held, this says
+    // how long the whole link-up took to produce one.
+    if (first_pic_pending_.exchange(false) && link_up_ms_.load())
+        printf("ar8030: first measured picture %llums after link-up\n",
+               (unsigned long long)(now_ms() - link_up_ms_.load()));
     const uint64_t cap = d.first_recv_us - d.air_us;
     ap_enc_.push_back(d.enc_us);
     ap_first_.push_back(d.air_us);
@@ -43,12 +49,16 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // screen-lock line; these are the air-facing ones.
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d\n",
+           "debug540 %d binning-filter %d dvr-stream %s\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
            max_exp_us.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),
-           debug540.load(), binning_filter.load());
+           debug540.load(), binning_filter.load(),
+           // Run 45: a whole-picture DVR window runs without strips
+           // or beam racing - the latency lines above it must not
+           // be read as a beam-racing window.
+           rec_stream_.load() ? "whole" : "off");
     ap_enc_.clear(); ap_first_.clear(); ap_all_.clear(); ap_link_.clear(); ap_enc_last_.clear();
     for (auto &v : ap_link_pos_) v.clear();
     ap_log_ms_ = t;
@@ -443,9 +453,18 @@ void Ar8030Link::check_rec_stream() {
     const bool rec = video_.sinks_need_stream();
     if (rec == rec_stream_) return;
     rec_stream_ = rec;
-    if (air_strips_max_ < 2 || strips.load() < 2) return;
-    printf("ar8030: %s\n", rec ? "a STREAM recording - whole pictures asked of the air unit while it runs"
-                               : "the STREAM recording stopped - strips asked of the air unit again");
+    if (air_strips_max_ < 2 || strips.load() < 2) {
+        // Run 45: this branch was silent, so a whole-picture
+        // recording with strips already off left no trace of why
+        // beam racing did (or did not) change - and the race
+        // warning keys on rec_stream_ either way.
+        printf("ar8030: %s (strips already off: setting %d, air max %d - no strip change asked, beam racing as it was)\n",
+               rec ? "a STREAM recording" : "the STREAM recording stopped",
+               strips.load(), air_strips_max_.load());
+        return;
+    }
+    printf("ar8030: %s\n", rec ? "a STREAM recording - whole pictures asked of the air unit while it runs (strips and beam racing off meanwhile)"
+                               : "the STREAM recording stopped - strips asked of the air unit again (beam racing back with them)");
     strips_asked_ms_ = now_ms();
     request_setting(CAM_STRIPS, strips_wanted());
 }

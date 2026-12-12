@@ -39,7 +39,20 @@ public:
     Settings(const Settings&) = delete;
     Settings& operator=(const Settings&) = delete;
 
-    void load(const std::string& filename);
+    // What load() found, for the boot log and the host test: whether
+    // the file was there at all, how many keys it held, and how many
+    // lines were malformed (no colon - dropped, and gone for good at
+    // the next save, which rewrites the whole map) or duplicates
+    // (the last one wins). Run 45: before, all of that was silent, so
+    // a hand-edited file that stopped applying looked like a setting
+    // that would not stick.
+    struct LoadReport {
+        bool opened = false;
+        int keys = 0;
+        int malformed = 0;
+        int duplicates = 0;
+    };
+    LoadReport load(const std::string& filename);
     // Writes the file now if a change is not on disk yet. set() only queues the
     // write, so anything about to restart the app, or hand over to a script
     // or process that reads the file, calls this first.

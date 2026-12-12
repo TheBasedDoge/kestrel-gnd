@@ -3,6 +3,7 @@
 #include <atomic>
 // Shared native AR9311 composition root: existing radio, software HUD, platform media.
 #include "base/ltrace.hpp"
+#include "base/thermal_soak.hpp"
 #include "base/video_pool.hpp"
 #include "display/mode_trial.hpp"
 #include "dvr/format_card.hpp"
@@ -224,6 +225,7 @@ Options options(int argc, char **argv) {
 
 display::SessionResult run_session(Options o, Settings& settings, display::ModeTrial& mode) {
     try {
+        const uint64_t session_start_us = kestrel_ui::monotonic_us();
         platform::StatusLed status_led;
         o.platform.display_height = mode.current.height;
         o.platform.display_hz = mode.current.hz;
@@ -437,6 +439,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 source_exited = true;
             });
         }
+        // Run 45: receiver/decoder/recorder/player construction and
+        // the worker spawns, timed - the chunk of boot before the
+        // radio thread can even start associating.
+        printf("boot: session workers started +%llums since session start (radio %s)\n",
+               (unsigned long long)((kestrel_ui::monotonic_us() - session_start_us) / 1000),
+               o.radio ? "on" : "off");
         const auto export_executable=std::filesystem::read_symlink("/proc/self/exe").parent_path()/"kestrel-export";
         auto exporter=std::make_unique<dvr::ExportJob>(o.recordings,export_executable.string(),dvr::ExportJob::Media{
             [&](bool on){source_decoder->suspend(on);},[&]{return source_decoder->suspended();}});
@@ -663,14 +671,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.set(dvr::setting::dvr_strip_tracks, on);
                 settings.flush();
                 recorder.set_strip_mode(on);
-                return std::string(on ? "Strip-tracks recording on - takes effect at the next recording"
-                                      : "Whole-picture recording on - takes effect at the next recording");
+                return std::string(on ? "Strip-tracks recording on - takes effect at the next recording; strips and beam racing stay on while it runs"
+                                      : "Whole-picture recording on - takes effect at the next recording; beam racing is off while it runs");
             }
             if(id=="brightness") {
                 if(!backlight.available()) throw std::runtime_error("No panel backlight on this receiver");
                 if(!backlight.set_percent(value)) throw std::runtime_error("Cannot set the backlight");
                 const int percent=platform::backlight_percent(backlight.raw(),backlight.max());
                 settings.set(display::setting::backlight_percent,percent);
+                settings.flush();   // like every other menu row (run 45: it alone rode the 200 ms debounce)
                 return "Brightness " + std::to_string(percent) + "%";
             }
             if(id=="format_card") {
@@ -898,16 +907,27 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     supply_path.clear();
                 }
                 // Codec Clock raised: log this unit's temperature every
-                // 10 s, revert the local decoder to 300 MHz at 100 C
-                // (the air unit does the same for its encoder).
-                if(const int cc=settings.get(radio::setting::ar8030_codec_clock); cc>0 && telemetry.cpu_temperature_x100>0) {
-                    static int cc_ticks=0;
-                    if(telemetry.cpu_temperature_x100>=10000 && cc>300) {
+                // 10 s with the soak peak and raised seconds, revert
+                // the local decoder to 300 MHz at 100 C, latched until
+                // the setting changes (the air unit does the same for
+                // its encoder; base/thermal_soak.hpp, run 45).
+                {
+                    static ThermalSoak soak;
+                    const int cc=settings.get(radio::setting::ar8030_codec_clock);
+                    const bool temp_ok=telemetry.cpu_temperature_x100>0;
+                    switch(soak.tick(cc,temp_ok,temp_ok?telemetry.cpu_temperature_x100:0)) {
+                    case ThermalSoak::Action::Revert:
                         if(FILE *f=fopen("/sys/module/wave5/parameters/codec_clock_mhz","w")) { fprintf(f,"300\n"); fclose(f); }
-                        printf("codec clock %d MHz at %d.%02d C: local decoder reverted to 300 MHz\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100);
-                    } else if(++cc_ticks>=10) {
-                        cc_ticks=0;
-                        printf("codec clock %d MHz, goggle SoC %d.%02d C\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100);
+                        printf("codec clock %d MHz at %d.%02d C: local decoder reverted to 300 MHz (latched until the setting changes, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
+                        break;
+                    case ThermalSoak::Action::Log:
+                        printf("codec clock %d MHz%s, goggle SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",soak.actual_mhz(),soak.reverted()?" (reverted from the setting)":"",telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
+                        break;
+                    case ThermalSoak::Action::LogUnavailable:
+                        printf("codec clock %d MHz: goggle SoC temperature unavailable - the 100 C revert is blind\n",cc);
+                        break;
+                    case ThermalSoak::Action::None:
+                        break;
                     }
                 }
                 long millivolts=0;
@@ -1066,6 +1086,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
             dvr_mode_control.text=dvr_mode_control.value ? "STRIP TRACKS" : "WHOLE PICTURE";
             dvr_mode_control.choices={{0,"WHOLE PICTURE"},{1,"STRIP TRACKS"}};
+            // Run 45: the beam interaction was nowhere in the menu - a
+            // whole-picture recording asks the air unit off strips, so
+            // beam racing is off and latency is up for as long as it
+            // runs; strip tracks keep both and join afterwards.
+            dvr_mode_control.reason=dvr_mode_control.value
+                ? "Records each strip as its own track: strips and beam racing stay on while recording. Combine or export afterwards to join them."
+                : "Records whole pictures: the air unit leaves strips while recording, so beam racing is off and latency is up until it stops. Strip tracks keep beam racing.";
             if(backlight.available()) {
                 // As last read or written; nothing here polls sysfs every frame.
                 const auto level=platform::backlight_nearest(backlight.raw(),backlight.max());
@@ -1148,7 +1175,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             auto& rec=model.backend.controls["record"]; rec={};rec.known=true;rec.action=true;
             rec.enabled=recorder.is_recording() || (!playback.busy && recording.storage_ready && model.backend.media.video_fresh(now));
             rec.text=recorder.is_recording()?"STOP":recording.finishing?"SAVING":"START";
-            rec.reason=recording.error.empty()?"Records the received video without re-encoding.":recording.error;
+            rec.reason=!recording.error.empty()?recording.error
+                : !settings.get(dvr::setting::dvr_strip_tracks) && settings.get(display::setting::beam_race)!=0
+                    && settings.get(radio::setting::ar8030_strips)>=2
+                ? "Records the received video without re-encoding. Whole-picture mode: beam racing is off while it runs - strip tracks keep it."
+                : "Records the received video without re-encoding.";
             auto& folder=model.backend.controls["folder"];folder={};folder.known=true;folder.text=o.recordings;
             {
                 const bool dvr_tab=model.menu_open && model.side==0 && model.tab==4;
@@ -1398,6 +1429,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
 
 int main(int argc, char **argv) {
     try {
+        const uint64_t boot_start_us = kestrel_ui::monotonic_us();
         setvbuf(stdout, nullptr, _IOLBF, 0);
         auto o = options(argc, argv);
         if (!o.command.empty()) {
@@ -1409,7 +1441,15 @@ int main(int argc, char **argv) {
         signal(SIGINT, signal_handler); signal(SIGTERM, signal_handler); signal(SIGUSR1, signal_handler);
         Settings settings;
         if (o.settings_file.empty() && !o.preferences.empty()) o.settings_file=o.preferences+".receiver";
-        if (!o.settings_file.empty()) settings.load(o.settings_file);
+        if (!o.settings_file.empty()) {
+            const auto report = settings.load(o.settings_file);
+            // Boot timing + persistence in one line (run 45): the SD
+            // log has no timestamps, so elapsed is said, not inferred.
+            printf("boot: settings %s %s, %d keys, %d malformed, %d duplicates, +%llums since start\n",
+                   o.settings_file.c_str(), report.opened ? "loaded" : "not there yet (defaults)",
+                   report.keys, report.malformed, report.duplicates,
+                   (unsigned long long)((kestrel_ui::monotonic_us() - boot_start_us) / 1000));
+        }
         display::AscentMode selected = o.explicit_mode ?
             display::AscentMode{o.platform.display_height,o.platform.display_hz} :
             display::AscentMode{settings.get(display::setting::ascent_screen_height),settings.get(display::setting::ascent_screen_hz)};

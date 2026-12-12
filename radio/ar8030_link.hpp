@@ -497,6 +497,15 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // handshake has to ride a link that is actually up: sent before the
         // radios have associated it goes into the air and nothing answers.
         int      last_link_state = -1;
+        // Boot/link-up timing (run 45, log only): when run() started,
+        // when the link last came up / went down, and whether the
+        // first measured picture of this link-up is still to log.
+        // Before, link-up speed could only be guessed from untimed
+        // log lines - the SD log carries no timestamps.
+        uint64_t run_start_ms_ = 0;
+        std::atomic<uint64_t> link_up_ms_{0};
+        uint64_t link_down_ms_ = 0;
+        std::atomic<bool> first_pic_pending_{false};
         uint64_t retune_down_ms_ = 0;          // the link dropped right after a bandwidth change (0: no)
         uint64_t link_lost_ms_ = 0;            // a link went down and has not come back (0: none)
         bool     lost_reopened_ = false;       // reopened for that loss: not again until a link

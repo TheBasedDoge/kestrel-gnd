@@ -338,6 +338,7 @@ void Ar8030Link::run() {
     // the connect/socket diagnostics below actually reach the log.
     setvbuf(stdout, nullptr, _IOLBF, 0);
     SchedulingHelper::set_thread_params_max_realtime("AR8030_RX", 40);
+    run_start_ms_ = now_ms();
     printf("ar8030: source starting (host=%s:%d slot=%d port=%d) decode=%s\n",
            host.c_str(), host_port, slot, video_port,
            decode_enabled ? "ON" : "off (--ar8030-decode to enable)");
@@ -460,8 +461,15 @@ void Ar8030Link::run() {
                 // (The HUD is told by the stats thread and the event handler.)
                 if (ls >= 0 && ls != last_link_state) {
                     chan_settle_ms_ = tl + 6000;
-                    printf("ar8030: link state %d -> %d (%s)\n", last_link_state, ls,
-                           ls == 2 ? "linked" : ls == 1 ? "connecting" : "not linked");
+                    printf("ar8030: link state %d -> %d (%s) +%llums since radio start%s%llu%s\n",
+                           last_link_state, ls,
+                           ls == 2 ? "linked" : ls == 1 ? "connecting" : "not linked",
+                           (unsigned long long)(run_start_ms_ ? tl - run_start_ms_ : 0),
+                           ls == 2 && link_down_ms_ ? ", down for " : "",
+                           (unsigned long long)(ls == 2 && link_down_ms_ ? tl - link_down_ms_ : 0),
+                           ls == 2 && link_down_ms_ ? "ms" : "");
+                    if (ls == 2) { link_up_ms_ = tl; first_pic_pending_ = true; }
+                    else if (last_link_state == 2) link_down_ms_ = tl;
                     // The step to 40 MHz (kestrel-air's, after link-up) makes the
                     // radios re-form the link: down and back within about a
                     // second, the same air unit on the same stream. Taken as a

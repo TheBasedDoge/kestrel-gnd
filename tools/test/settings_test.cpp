@@ -112,6 +112,27 @@ int main() {
         unlink((sub + "/k.yaml").c_str());
         rmdir(sub.c_str());
     }
+    // Run 45: the load report counts keys, malformed lines and
+    // duplicates; a missing file reports not-opened, not zero keys
+    // in an opened one; numbers parse whole or read as the default.
+    {
+        const std::string p = d + "/report.yaml";
+        { std::ofstream f(p); f << "# comment\nan_int: 42\nno colon here\n"
+                                << "an_int: 43\n: orphan\na_float: 2.5x\n"; }
+        Settings s;
+        const auto r = s.load(p);
+        CHECK(r.opened && r.keys == 2 && r.malformed == 2 && r.duplicates == 1);
+        CHECK(s.get(kInt) == 43);          // last duplicate wins
+        CHECK(s.get(kFloat) == 0.25f);     // "2.5x" is not a float
+        s.set_text(kInt, "500abc");
+        CHECK(s.get(kInt) == 7);           // nor is "500abc" an int
+        s.set_text(kInt, "-12");
+        CHECK(s.get(kInt) == -12);
+        unlink(p.c_str());
+        Settings missing;
+        const auto rm = missing.load(d + "/not-there.yaml");
+        CHECK(!rm.opened && rm.keys == 0 && rm.malformed == 0);
+    }
     rmdir(dir);
     if (fails) return 1;
     std::printf("settings_test: ok\n");

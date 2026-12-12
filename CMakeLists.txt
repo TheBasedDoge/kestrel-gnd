@@ -302,6 +302,7 @@ if(KESTREL_TESTS)
     kestrel_test(ar8030_policy_test base)   # the saved RF policy both launchers load
     kestrel_test(bus_test base)
     kestrel_test(settings_test base)
+    kestrel_test(thermal_soak_test)   # base/thermal_soak.hpp: header only
     kestrel_test(hevc_repair_test dvr)
     kestrel_test(model_test radio)
     kestrel_test(mode_pick_test)
