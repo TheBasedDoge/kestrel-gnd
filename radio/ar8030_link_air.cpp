@@ -801,6 +801,8 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_BITRATE_SHARE: cmd = sky::CMD_KA_BITRATE_SHARE; name = "bitrate share permille"; break;
             case CAM_BINNING_FILTER: cmd = sky::CMD_KA_BINNING_FILTER; name = "binning filter on/off"; break;
             case CAM_CODEC_CLOCK: cmd = sky::CMD_KA_CODEC_CLOCK; name = "codec clock MHz"; break;
+            case CAM_RDO_SKIP: cmd = sky::CMD_KA_RDO_SKIP; name = "rdo skip on/off"; break;
+            case CAM_STRIP_SHAPE: cmd = sky::CMD_KA_STRIP_SHAPE; name = "strip shape profile"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -884,6 +886,20 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // RDO Skip likewise (rdoskip=1): only to an air unit
+        // whose info says it takes it. One byte, with those below
+        // (the air reads its first byte as on/off); a saved OFF
+        // reaching it is the vendor value stated, not a change.
+        if (item.first == CAM_RDO_SKIP && !air_takes_rdo_skip_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Strip Shape likewise (stripshape=1): one byte profile;
+        // a saved CURRENT reaching it is today's split stated.
+        if (item.first == CAM_STRIP_SHAPE && !air_takes_strip_shape_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Binned 544 likewise (binned544=1): only to an air unit
         // whose info says it takes it. One byte, with those below;
         // a saved OFF reaching it is the scaler path stated.
@@ -953,6 +969,7 @@ void Ar8030Link::apply_pending_settings() {
                    item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
                    item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
                    item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
+                   item.first == CAM_RDO_SKIP || item.first == CAM_STRIP_SHAPE ||
                    item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
@@ -1223,6 +1240,34 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (cc) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
         }
     }
+    // RDO Skip (rdoskip=1): likewise a bool of its own. The saved
+    // value (OFF by default) is sent when its info first says it
+    // takes it, so a relink restores it without the menu being
+    // touched; the menu row is gated on it (UnitState.rdo_skip).
+    {
+        bool rs = false;
+        for (const auto &e : kv)
+            if (e.first == "rdoskip" && e.second == "1") rs = true;
+        if (rs != air_takes_rdo_skip_) {
+            air_takes_rdo_skip_ = rs;
+            model_.update_unit([&](air::UnitState &a) { a.rdo_skip = rs; });
+            if (rs) request_setting(CAM_RDO_SKIP, rdo_skip.load());
+        }
+    }
+    // Strip Shape (stripshape=1): likewise a bool of its own. The
+    // saved value (CURRENT by default) is sent when its info first
+    // says it takes it; the menu row is gated on it
+    // (UnitState.strip_shape).
+    {
+        bool ss = false;
+        for (const auto &e : kv)
+            if (e.first == "stripshape" && e.second == "1") ss = true;
+        if (ss != air_takes_strip_shape_) {
+            air_takes_strip_shape_ = ss;
+            model_.update_unit([&](air::UnitState &a) { a.strip_shape = ss; });
+            if (ss) request_setting(CAM_STRIP_SHAPE, strip_shape.load());
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1323,6 +1368,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_bitrate_share_) request_setting(CAM_BITRATE_SHARE, bitrate_share.load());
                 if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
                 if (air_takes_codec_clock_) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
+                if (air_takes_rdo_skip_) request_setting(CAM_RDO_SKIP, rdo_skip.load());
+                if (air_takes_strip_shape_) request_setting(CAM_STRIP_SHAPE, strip_shape.load());
                 if (air_takes_binned544_) request_setting(CAM_BINNED544, binned544.load());
                 if (air_takes_debug540_) request_setting(CAM_DEBUG540, debug540.load());  // TEMPORARY
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());

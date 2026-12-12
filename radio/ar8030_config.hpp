@@ -67,6 +67,8 @@ struct Ar8030Config {
     int bitrate_share = 0;           // ar8030_bitrate_share: flat share permille, sent once its info says bitrateshare=1
     int binning_filter = 0;          // ar8030_binning_filter: ISP gate on/off, sent once its info says binningfilter=1
     int codec_clock = 0;             // ar8030_codec_clock: codec MHz, local decoder + sent once its info says codecclock=1
+    int rdo_skip = 0;                // ar8030_rdo_skip: Wave5 rdo_skip on/off, sent once its info says rdoskip=1
+    int strip_shape = 0;             // ar8030_strip_shape: per-strip bitrate profile, sent once its info says stripshape=1
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1
     int debug540 = 0;                // TEMPORARY ar8030_debug540 packed variant+pokes, sent once its info says debug540=1
     int race_mode = 0;               // ar8030_race_mode: 0 OFF, 1 AUTO, 2 RACE (radio/race_mode.hpp)

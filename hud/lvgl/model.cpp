@@ -195,6 +195,26 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "and 100 C reverts that end to 300 MHz. DEFAULT restores the "
                 "bootloader rate only at next boot, so note the dmesg clock register "
                 "before raising it."));
+        if (backend.controls.count("RDO Skip"))
+            result.insert(result.begin() + at++, unavailable("RDO Skip", "RDO Skip",
+                "Skip rate-distortion optimisation in the air encoder (the Wave5 rdo_skip "
+                "bit upstream defaults on; the vendor runs it off). OFF is today's behaviour "
+                "exactly and the safe default. ON should encode faster; at the same bitrate "
+                "the rate control pays in QP, so judge picture quality on a complex scene "
+                "(foliage, fast pan), not a static room. A change recreates the encoder "
+                "channel (a brief picture break) - bench/pre-flight, not in-flight flipping. "
+                "Judge it on the air log's strip encode line (mean/min, coded KB) plus glass, "
+                "OFF-ON-OFF in one session. OFF is the rollback."));
+        if (backend.controls.count("Strip Shape"))
+            result.insert(result.begin() + at++, unavailable("Strip Shape", "Strip Shape",
+                "Per-strip bitrate shares at 4 strips. CURRENT is today's row-proportional "
+                "split exactly. MILD/STRONG move bits from the top strips to the bottom at "
+                "the same total (strip 0: 28.6% to 21.8%/17.6%): strip 0 gates the beam "
+                "race, the bottom strips have most of a frame more slack and usually the "
+                "detail. Top-band quality is what pays; looking down or indoors the detail "
+                "is at the top and shaping starves it. Live, no picture break. Judge it on "
+                "the air log's coded KB/strip (did the shares move?) plus span/margin and "
+                "glass; CURRENT is the rollback."));
         if (backend.controls.count("Binned 544"))
             result.insert(result.begin() + at++, unavailable("Binned 544", "Binned 544",
                 "Bench variant of 540p: OFF is the CVISP scaler 960x540 from the full "

@@ -18,6 +18,8 @@ struct EncoderState {
     int bitrate_share = 0;         // flat share permille (0: CURRENT, else 500/420/360)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
     int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
+    int rdo_skip = 0;              // Wave5 rdo_skip (0: vendor off, 1: on)
+    int strip_shape = 0;           // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -113,6 +115,23 @@ static const int kArCodecClockVals[]     = { 0, 300, 400, 500 };
 static const char* kArCodecClockLabels[] = { "DEFAULT", "300 MHz", "400 MHz", "500 MHz" };
 static const int kArCodecClockCount = 4;
 
+// RDO Skip (run 61): the Wave5 sequence-init rdo_skip bit
+// (ar8030_rdo_skip; OFF: the vendor value, today's behaviour).
+// ON is upstream's default: encode cheaper, more bits at the same
+// QP, RC pays in QP. A change recreates the air encoder channel.
+// Only an air unit that says rdoskip=1 takes it.
+static const int kArRdoSkipVals[]     = { 0, 1 };
+static const char* kArRdoSkipLabels[] = { "OFF", "ON" };
+static const int kArRdoSkipCount = 2;
+// Strip Shape (run 61): per-strip bitrate profile at 4 strips
+// (ar8030_strip_shape; CURRENT: row-proportional exactly, today's
+// behaviour). MILD/STRONG move bits top to bottom at constant
+// total: strip 0 (the beam-race gate) 28.6% -> 21.8%/17.6%.
+// Live. Only an air unit that says stripshape=1 takes it.
+static const int kArStripShapeVals[]     = { 0, 1, 2 };
+static const char* kArStripShapeLabels[] = { "CURRENT", "MILD", "STRONG" };
+static const int kArStripShapeCount = 3;
+
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
 // 1: ON, sensor binned at the next 540p selection). Only an air unit
@@ -161,6 +180,8 @@ public:
     virtual Ticket set_bitrate_share(int permille) = 0; // VIDEO > Bitrate Share (one that says bitrateshare=1)
     virtual Ticket set_binning_filter(int on) = 0;
     virtual Ticket set_codec_clock(int mhz) = 0;        // VIDEO > Codec Clock (one that says codecclock=1)      // VIDEO > Binning Filter (one that says binningfilter=1)
+    virtual Ticket set_rdo_skip(int on) = 0;            // VIDEO > RDO Skip (one that says rdoskip=1)
+    virtual Ticket set_strip_shape(int profile) = 0;    // VIDEO > Strip Shape (one that says stripshape=1)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)

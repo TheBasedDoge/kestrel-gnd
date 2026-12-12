@@ -241,6 +241,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.bitrate_share=settings.get(radio::setting::ar8030_bitrate_share);
         o.link.binning_filter=settings.get(radio::setting::ar8030_binning_filter);
         o.link.codec_clock=settings.get(radio::setting::ar8030_codec_clock);
+        o.link.rdo_skip=settings.get(radio::setting::ar8030_rdo_skip);
+        o.link.strip_shape=settings.get(radio::setting::ar8030_strip_shape);
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
@@ -757,6 +759,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
             else if (id=="Early Strip") receiver.screen->note_pipeline_config_change(4);
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
+            else if (id=="RDO Skip") receiver.screen->note_pipeline_config_change(6);
+            else if (id=="Strip Shape") receiver.screen->note_pipeline_config_change(7);
             return applied;
         };
         if (!o.preferences.empty())

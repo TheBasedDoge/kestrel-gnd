@@ -148,6 +148,22 @@ enum Cmd : uint8_t {
                                   // live. 0x53 is the next free command
                                   // (0x40..0x52 are taken; 0x50/0x51
                                   // are the air's INFO/FRAME messages).
+    CMD_KA_RDO_SKIP       = 0x54,  // u8 on (1) or off (0): VIDEO > RDO Skip,
+                                  // the Wave5 sequence-init rdo_skip bit
+                                  // (fpvOS 0050) - kestrel-air that says
+                                  // rdoskip=1 in its info; a change
+                                  // recreates its encoder channel. OFF
+                                  // is the vendor value, today's
+                                  // behaviour. 0x54 is the next free
+                                  // command (0x40..0x53 are taken;
+                                  // 0x50/0x51 are INFO/FRAME).
+    CMD_KA_STRIP_SHAPE    = 0x55,  // u8 profile: VIDEO > Strip Shape
+                                  // (0 CURRENT row-proportional, the
+                                  // default; 1 MILD, 2 STRONG, bits
+                                  // top to bottom at 4 strips) -
+                                  // kestrel-air that says stripshape=1
+                                  // in its info; live. 0x55 is the next
+                                  // free command after RDO Skip's 0x54.
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

@@ -58,6 +58,18 @@ inline constexpr Setting<int> ar8030_binning_filter{"ar8030_binning_filter", 0};
 // decoder locally and sent to the air encoder once its info says
 // codecclock=1. Temperature logged while raised; 100 C reverts to 300.
 inline constexpr Setting<int> ar8030_codec_clock{"ar8030_codec_clock", 0};
+// VIDEO > RDO Skip (run 61): the Wave5 sequence-init rdo_skip bit
+// (0: OFF, the default, the vendor value and today's behaviour; 1:
+// ON, upstream's default - RDO skipped, encode cheaper, RC pays in
+// QP). A change recreates the air encoder channel. Sent once its
+// info says rdoskip=1.
+inline constexpr Setting<int> ar8030_rdo_skip{"ar8030_rdo_skip", 0};
+// VIDEO > Strip Shape (run 61): per-strip bitrate profile at 4
+// strips (0: CURRENT, the default, row-proportional exactly; 1:
+// MILD, 2: STRONG - bits move top to bottom at constant total,
+// strip 0 is the beam-race gate). Live. Sent once its info says
+// stripshape=1.
+inline constexpr Setting<int> ar8030_strip_shape{"ar8030_strip_shape", 0};
 // VIDEO > Binned 544: bench variant of the 540p mode (0: OFF, the
 // default: the CVISP scaler 960x540 from 1920x1080; 1: ON, the sensor
 // binned 960x544 at the next 540p selection, encoder crops to 540 -

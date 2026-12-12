@@ -137,6 +137,12 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Codec Clock: only where the air unit takes it live (codecclock=1).
     if(linked && u.codec_clock)
         choice("Codec Clock",e.codec_clock,true,true,table(air::kArCodecClockVals,air::kArCodecClockLabels,air::kArCodecClockCount));
+    // RDO Skip: only where the air unit takes it (rdoskip=1).
+    if(linked && u.rdo_skip)
+        choice("RDO Skip",e.rdo_skip,true,true,table(air::kArRdoSkipVals,air::kArRdoSkipLabels,air::kArRdoSkipCount));
+    // Strip Shape: only where the air unit takes it live (stripshape=1).
+    if(linked && u.strip_shape)
+        choice("Strip Shape",e.strip_shape,true,true,table(air::kArStripShapeVals,air::kArStripShapeLabels,air::kArStripShapeCount));
     // Binned 544: only where the air unit takes it (binned544=1).
     if(linked && u.binned544)
         choice("Binned 544",e.binned544,true,true,table(air::kArBinned544Vals,air::kArBinned544Labels,air::kArBinned544Count));
@@ -228,6 +234,8 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Bitrate Share") encoder_.set_bitrate_share(value);
     else if(id=="Binning Filter") encoder_.set_binning_filter(value);
     else if(id=="Codec Clock") encoder_.set_codec_clock(value);
+    else if(id=="RDO Skip") encoder_.set_rdo_skip(value);
+    else if(id=="Strip Shape") encoder_.set_strip_shape(value);
     else if(id=="Binned 544") encoder_.set_binned544(value);
     // TEMPORARY debug540: merge the row's field into the packed value.
     else if(id=="540 Debug") encoder_.set_debug540((encoder_.state().debug540&~7)|(value&7));

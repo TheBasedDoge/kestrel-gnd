@@ -67,7 +67,8 @@ class PlaneScreen : public hal::FrameSink {
     virtual void set_estimator_mode(int) {}
     // Pipeline config change (Ar9311Screen only, run 39): a menu
     // toggle that steps the ready-cap pipeline delay - 1 video
-    // mode, 2 Codec Clock, 3 Strips, 4 Early Strip. The LSQ fit
+    // mode, 2 Codec Clock, 3 Strips, 4 Early Strip, 5 Bitrate
+    // Share, 6 RDO Skip, 7 Strip Shape. The LSQ fit
     // assumes that delay constant, so the screen resets it at
     // its next tick instead of reading the step as a rate.
     // Other screens ignore it.

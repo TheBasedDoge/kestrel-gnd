@@ -60,14 +60,14 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
            max_exp_us.load(), antiflicker_hz.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),
-           debug540.load(), binning_filter.load(),
+           debug540.load(), binning_filter.load(), rdo_skip.load(), strip_shape.load(),
            // Run 45: a whole-picture DVR window runs without strips
            // or beam racing - the latency lines above it must not
            // be read as a beam-racing window.

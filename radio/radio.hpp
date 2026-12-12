@@ -125,6 +125,16 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // it; live on the air unit, and applied to this
                 // unit's decoder locally at the same time.
                 CAM_CODEC_CLOCK,
+                // Ours: RDO Skip on/off, sky cmd 0x54 - a
+                // kestrel-air that says rdoskip=1. Sent when asked
+                // (VIDEO > RDO Skip) and when its info first says
+                // it takes it; a change recreates its channel.
+                CAM_RDO_SKIP,
+                // Ours: Strip Shape profile, sky cmd 0x55 - a
+                // kestrel-air that says stripshape=1. Sent when
+                // asked (VIDEO > Strip Shape) and when its info
+                // first says it takes it; live on the air unit.
+                CAM_STRIP_SHAPE,
                 // Ours: the bench binned 960x544 variant, on/off, sky
                 // cmd 0x4e - a kestrel-air that says binned544=1. Sent
                 // when asked (VIDEO > Binned 544) and when its info
@@ -177,6 +187,8 @@ struct State {
     int bitrate_share = 0;         // flat share permille (0: CURRENT, else 500/420/360)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
     int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
+    int rdo_skip = 0;              // Wave5 rdo_skip (0: vendor off, 1: on)
+    int strip_shape = 0;           // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -199,7 +211,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.bw_auto == b.bw_auto && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -223,6 +235,8 @@ struct RingCap { int ms; };             // the ring's age cap, ms (0: off, else 
 struct BitrateShare { int permille; };  // flat share (0: CURRENT, else 500/420/360)
 struct BinningFilter { int on; };       // the ISP binning_filter gate (0: off, 1: on)
 struct CodecClock { int mhz; };         // Wave521C codec clock MHz (0: bootloader rate, else 300/400/500/600)
+struct RdoSkip { int on; };             // Wave5 rdo_skip (0: vendor off, 1: on)
+struct StripShape { int profile; };     // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
 struct Binned544 { int on; };           // the bench binned 960x544 variant (0: off, 1: on)
 struct Debug540 { int packed; };        // TEMPORARY debug540 packed variant+pokes
 struct RaceMode { int mode; };          // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -245,7 +259,8 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,
                              cmd::LinkProfile, cmd::AntiFlicker, cmd::EarlyStripFrac,
                              cmd::RingCap, cmd::BitrateShare, cmd::BwAuto, cmd::RaceMode,
-                             cmd::BinningFilter, cmd::Binned544, cmd::Debug540, cmd::CodecClock>;
+                             cmd::BinningFilter, cmd::Binned544, cmd::Debug540, cmd::CodecClock,
+                             cmd::RdoSkip, cmd::StripShape>;
 
 // A command as the radio's queue holds it: numbered in the order it was
 // asked (from 1; 0 is no command).
@@ -299,6 +314,11 @@ inline void normalize(Command& c) {
         // The menu's values only: DEFAULT, 300, 400, 500, 600 MHz.
         a->mhz = a->mhz == 300 || a->mhz == 400 || a->mhz == 500 ||
                          a->mhz == 600 ? a->mhz : 0;
+    } else if (auto* a = std::get_if<cmd::RdoSkip>(&c)) {
+        a->on = a->on ? 1 : 0;
+    } else if (auto* a = std::get_if<cmd::StripShape>(&c)) {
+        // The menu's three profiles only: CURRENT, MILD, STRONG.
+        a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
     } else if (auto* a = std::get_if<cmd::Binned544>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::Debug540>(&c)) {

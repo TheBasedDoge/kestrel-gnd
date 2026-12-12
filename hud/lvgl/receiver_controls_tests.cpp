@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -210,6 +210,40 @@ int main() {
             check(encoder.calls==1 && encoder.last==500,"Bitrate Share asks the encoder for permille");
             encoder.calls=0; unit.value.bitrate_share=false; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Bitrate Share"),"Bitrate Share goes when bitrateshare does");
+            // RDO Skip / Strip Shape (run 61): listed only where
+            // the air unit takes them (rdoskip=1 / stripshape=1),
+            // after Early Strip, OFF/CURRENT first (today exactly).
+            check(!state.controls.count("RDO Skip"),"RDO Skip not listed without rdoskip=1");
+            check(!state.controls.count("Strip Shape"),"Strip Shape not listed without stripshape=1");
+            unit.value.rdo_skip=true; unit.value.strip_shape=true;
+            encoder.value.rdo_skip=1; encoder.value.strip_shape=1;
+            ++unit.revision; ++encoder.revision; controls.update(state,now);
+            const auto& rdo=state.controls.at("RDO Skip");
+            check(rdo.enabled && rdo.choices.size()==2 && rdo.choices[0].value==0 &&
+                  rdo.choices[0].label=="OFF" && rdo.choices[1].value==1 &&
+                  rdo.choices[1].label=="ON",
+                  "RDO Skip offers OFF/ON where the air unit takes it");
+            const auto& shape=state.controls.at("Strip Shape");
+            check(shape.enabled && shape.choices.size()==3 && shape.choices[0].value==0 &&
+                  shape.choices[0].label=="CURRENT" && shape.choices[1].label=="MILD" &&
+                  shape.choices[2].label=="STRONG",
+                  "Strip Shape offers CURRENT/MILD/STRONG where the air unit takes it");
+            const auto rows_rdo=model.rows(now);
+            check(rows_rdo[3].id=="Early Strip" && rows_rdo[4].id=="RDO Skip" &&
+                  rows_rdo[4].value=="ON" && rows_rdo[5].id=="Strip Shape" &&
+                  rows_rdo[5].value=="MILD" && rows_rdo[6].id=="Ring Cap" &&
+                  rows_rdo[4].editable && rows_rdo[5].editable,
+                  "RDO Skip and Strip Shape follow Early Strip and show their values");
+            encoder.calls=0;
+            controls.apply("RDO Skip",0,now);
+            check(encoder.calls==1 && encoder.last==0,"RDO Skip asks the encoder for on/off");
+            encoder.calls=0;
+            controls.apply("Strip Shape",2,now);
+            check(encoder.calls==1 && encoder.last==2,"Strip Shape asks the encoder for the profile");
+            encoder.calls=0; unit.value.rdo_skip=false; unit.value.strip_shape=false;
+            ++unit.revision; controls.update(state,now);
+            check(!state.controls.count("RDO Skip"),"RDO Skip goes when rdoskip does");
+            check(!state.controls.count("Strip Shape"),"Strip Shape goes when stripshape does");
             encoder.calls=0; unit.value.ring_cap=false; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Ring Cap"),"Ring Cap goes when ringcap does");
             encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);
