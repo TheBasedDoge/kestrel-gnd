@@ -79,6 +79,11 @@ int main() {
         CHECK(!est.add(0, 2050001), "zero cap rejected");
         CHECK(est.fit().rejected >= 4, "rejects counted: %u",
               est.fit().rejected);
+        // Reasons (run 33): duplicate/step cap, ready step, zero.
+        CHECK(est.fit().rej_zero == 1, "rej_zero: %u", est.fit().rej_zero);
+        CHECK(est.fit().rej_dcap >= 2, "rej_dcap: %u", est.fit().rej_dcap);
+        CHECK(est.fit().rej_dready >= 1, "rej_dready: %u",
+              est.fit().rej_dready);
         CHECK(!est.fit().valid, "not valid on one sample");
     }
     // Not settled before the window fills.

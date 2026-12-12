@@ -394,6 +394,15 @@ class Ar9311Screen final : public PlaneScreen {
     // Menu thread writes, run thread reads in the tick.
     std::atomic<int> estimator_mode_{0};
     bool lsq_settled_logged_ = false;  // run thread: settle line once per fit
+    // LSQ starvation watchdog (run 33): LSQ selected but fit n=0
+    // for >5 judged seconds means the sample feed is broken, not
+    // acquiring - fall back to CURRENT actuation (shadow feed
+    // continues) instead of freezing trim while margin walks off
+    // (run 32 flight: +1.8 to -7.3 ms, severe 0->114). Restores
+    // LSQ automatically once the fit is valid again. Run thread.
+    unsigned lsq_starved_s_ = 0;
+    bool lsq_fallback_ = false;
+    unsigned lsq_pairs_mismatch_ = 0;
     // Per-strip stage timing (run 30, logging only): sums over
     // whole pictures of enc (capture->encoder out), rf (out->
     // here), dec (here->decoded) per strip index, from
@@ -816,6 +825,34 @@ class Ar9311Screen final : public PlaneScreen {
         // pushed together in queue_frame.
         if (pairs.size() == ready.size())
             clock_lock_.feed_pictures(pairs, qualified_q, event_tag_q);
+        else
+            ++lsq_pairs_mismatch_;
+        // LSQ starvation watchdog (see member comment).
+        if (estimator_mode_.load() == 1) {
+            if (clock_lock_.lsq_fit().n == 0) {
+                if (++lsq_starved_s_ > 5 && !lsq_fallback_) {
+                    lsq_fallback_ = true;
+                    clock_lock_.set_estimator(display::ClockLock::Estimator::Current);
+                    printf("screen lock: LSQ STARVED - fit n 0 for %u s (zero-cap %u, unqualified %u, event resets %u, pairs mismatch %u, rejected zero/dcap/dready/resid %u/%u/%u/%u) - CURRENT estimator actuating until the fit forms\n",
+                           lsq_starved_s_, clock_lock_.lsq_zero_cap(),
+                           clock_lock_.lsq_unqualified(), clock_lock_.lsq_event_resets(),
+                           lsq_pairs_mismatch_, clock_lock_.lsq_fit().rej_zero,
+                           clock_lock_.lsq_fit().rej_dcap, clock_lock_.lsq_fit().rej_dready,
+                           clock_lock_.lsq_fit().rej_residual);
+                }
+            } else {
+                lsq_starved_s_ = 0;
+                if (lsq_fallback_ && clock_lock_.lsq_fit().valid) {
+                    lsq_fallback_ = false;
+                    clock_lock_.set_estimator(display::ClockLock::Estimator::Lsq4);
+                    printf("screen lock: LSQ fit valid again (n %u) - LSQ-4S actuating\n",
+                           clock_lock_.lsq_fit().n);
+                }
+            }
+        } else {
+            lsq_starved_s_ = 0;
+            lsq_fallback_ = false;
+        }
         if (clock_lock_.lsq_fit().settled && !lsq_settled_logged_) {
             lsq_settled_logged_ = true;
             printf("screen lock: lsq-4s settled in %.1f s (n %u, span %.1f s, rms %.0f us, rate %+.1f ppm, rejected %u)\n",
@@ -1312,7 +1349,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u, tear-fallback %s inhibit %.0f s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u mismatch %u, tear-fallback %s inhibit %.0f s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1344,13 +1381,19 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.drift_ppm(), clock_lock_.fit_clamp_hits(),
                    clock_lock_.base_clamp_hits(), clock_lock_.drift_cap_hits(),
                    r0_queue_mean, r0_queue_max,
-                   estimator_mode_.load() == 1 ? "lsq-4s" : "current",
+                   estimator_mode_.load() == 1
+                       ? (lsq_fallback_ ? "lsq-4s(fallback-current)" : "lsq-4s")
+                       : "current",
                    clock_lock_.lsq_fit().n, clock_lock_.lsq_fit().span_s,
                    clock_lock_.lsq_fit().rms_us, clock_lock_.lsq_fit().rate_ppm,
                    clock_lock_.lsq_fit().settled ? "settled"
                        : clock_lock_.lsq_fit().valid ? "acquiring" : "forming",
                    clock_lock_.lsq_fit().settle_s,
                    clock_lock_.lsq_fit().rejected,
+                   clock_lock_.lsq_fit().rej_zero, clock_lock_.lsq_fit().rej_dcap,
+                   clock_lock_.lsq_fit().rej_dready, clock_lock_.lsq_fit().rej_residual,
+                   clock_lock_.lsq_zero_cap(), clock_lock_.lsq_unqualified(),
+                   clock_lock_.lsq_event_resets(), lsq_pairs_mismatch_,
                    tear_fallback_.load() ? "on" : "off",
                    degrade_.inhibit_remaining_s(now));
             {

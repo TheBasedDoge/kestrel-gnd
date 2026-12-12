@@ -119,7 +119,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_) {
         beam_race_.store(o.beam_race_.load());
         estimator_.store(o.estimator_.load());
     }
@@ -142,6 +142,7 @@ class ClockLock {
         drift_ppm_ = o.drift_ppm_; fit_clamp_hits_ = o.fit_clamp_hits_;
         base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
         lsq_ = o.lsq_; lsq_event_ = o.lsq_event_;
+        lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_;
         estimator_.store(o.estimator_.load());
         return *this;
     }
@@ -395,14 +396,22 @@ class ClockLock {
     void feed_pictures(const std::vector<std::pair<uint64_t, uint64_t>>& pairs,
                        bool qualified, int event_racing) {
         if (event_racing >= 0 && lsq_event_ != event_racing) {
-            if (lsq_event_ >= 0) lsq_.reset();
+            if (lsq_event_ >= 0) { lsq_.reset(); ++lsq_event_resets_; }
             lsq_event_ = event_racing;
         }
-        if (!qualified) return;
-        for (const auto& pr : pairs)
-            if (pr.first) lsq_.add(int64_t(pr.first), pr.second);
+        if (!qualified) { lsq_unqualified_ += unsigned(pairs.size()); return; }
+        for (const auto& pr : pairs) {
+            // Zero capture stamps counted, not silently skipped
+            // (run 32: every stamp was zero, n stayed 0, rejected
+            // stayed 0, nothing in the log said why).
+            if (!pr.first) ++lsq_zero_cap_;
+            else lsq_.add(int64_t(pr.first), pr.second);
+        }
     }
     const LsqEstimator::Fit& lsq_fit() const { return lsq_.fit(); }
+    unsigned lsq_zero_cap() const { return lsq_zero_cap_; }
+    unsigned lsq_unqualified() const { return lsq_unqualified_; }
+    unsigned lsq_event_resets() const { return lsq_event_resets_; }
     double lsq_predicted_ready_us(int64_t cap_us) const {
         return lsq_.predicted_ready_us(cap_us);
     }
@@ -439,6 +448,7 @@ class ClockLock {
     std::atomic<Estimator> estimator_{Estimator::Current};
     LsqEstimator lsq_;
     int lsq_event_ = -1;
+    unsigned lsq_zero_cap_ = 0, lsq_unqualified_ = 0, lsq_event_resets_ = 0;
 };
 
 }  // namespace display

@@ -402,7 +402,15 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
                 // Its slices, each timed on its own - only with the capture
                 // timed and the slices' rows known.
                 au_times_.reset();
-                if (pt.frame_cap_us && ctb_size_ && ctbs_per_row_ && pt.height) {
+                // Carry the air capture stamp even when the radio-clock
+                // capture (frame_cap_us) is unmeasured or CTB geometry
+                // is unknown: LSQ-4S and the camera-lock anchor need
+                // cap_air_us alone, and gating it on frame_cap_us
+                // starved both forever (run 32 log: lsq n 0 rejected 0,
+                // camlock waiting for pictures, trim frozen) whenever
+                // the frame clock was unverified. Slice row timing
+                // still requires frame_cap_us (note_slice / joiner).
+                if ((pt.frame_cap_us || pt.cap_us) && pt.height) {
                     au_times_ = std::make_shared<SliceTimes>();
                     au_times_->height = pt.height;
                     au_times_->frame_cap_us = pt.frame_cap_us;
@@ -708,7 +716,7 @@ void VideoOut::note_slice(int addr, bool first_slice, uint64_t recv_us, SliceHea
     const bool gop_start = first_slice && ps_since_pic_;   // parameter sets came just before it
     if (first_slice) ps_since_pic_ = false;
     SliceTimes *st = au_times_.get();
-    if (!st || addr < 0 || (!first_slice && addr == 0)) return;
+    if (!st || !st->frame_cap_us || !ctb_size_ || !ctbs_per_row_ || addr < 0 || (!first_slice && addr == 0)) return;
     const int i = st->n.load();
     if (i >= SliceTimes::kMax) return;
     const uint32_t row = (uint32_t)(addr / (int)ctbs_per_row_) * ctb_size_;

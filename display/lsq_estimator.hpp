@@ -48,6 +48,12 @@ class LsqEstimator {
         double settle_s = -1;   // first sample -> settled, -1 not yet
         unsigned n = 0;         // samples in the fit
         unsigned rejected = 0;  // qualification + residual rejects, total
+        // Rejected by reason (run 33: n 0 rejected 0 hid a starved
+        // feed for a whole flight; reasons make starvation loud).
+        unsigned rej_zero = 0;      // cap/ready stamp zero
+        unsigned rej_dcap = 0;      // capture interval implausible
+        unsigned rej_dready = 0;    // ready interval implausible
+        unsigned rej_residual = 0;  // residual refit drops, cumulative
         int64_t last_cap_us = 0;
     };
 
@@ -65,19 +71,21 @@ class LsqEstimator {
         settle_s_ = -1;
         fit_ = Fit{};
         fit_.rejected = rejected_total_;
+        fit_.rej_zero = rej_zero_; fit_.rej_dcap = rej_dcap_;
+        fit_.rej_dready = rej_dready_; fit_.rej_residual = rej_residual_;
     }
 
     // One picture. Returns false when the sample is rejected.
     bool add(int64_t cap_us, uint64_t ready_us) {
-        if (cap_us <= 0 || ready_us == 0) return reject();
+        if (cap_us <= 0 || ready_us == 0) { ++rej_zero_; return reject(); }
         if (have_last_) {
             const int64_t dcap = cap_us - last_cap_us_;
             const int64_t dready = int64_t(ready_us) - int64_t(last_ready_us_);
             // A frame interval, generously: 60 fps is 16667 us,
             // 90 fps 11111, a dropped picture doubles it. Anything
             // outside is a step, a duplicate or another clock.
-            if (dcap < 6000 || dcap > 40000) return reject();
-            if (dready < 4000 || dready > 45000) return reject();
+            if (dcap < 6000 || dcap > 40000) { ++rej_dcap_; return reject(); }
+            if (dready < 4000 || dready > 45000) { ++rej_dready_; return reject(); }
         }
         if (samples_.empty()) first_ready_us_ = ready_us;
         samples_.push_back({cap_us, ready_us});
@@ -104,6 +112,8 @@ class LsqEstimator {
     bool reject() {
         ++rejected_total_;
         fit_.rejected = rejected_total_;
+        fit_.rej_zero = rej_zero_; fit_.rej_dcap = rej_dcap_;
+        fit_.rej_dready = rej_dready_; fit_.rej_residual = rej_residual_;
         return false;
     }
     // Least squares ready = intercept + slope * (cap - cap0) over
@@ -139,6 +149,8 @@ class LsqEstimator {
     void refit() {
         Fit f;
         f.rejected = rejected_total_;
+        f.rej_zero = rej_zero_; f.rej_dcap = rej_dcap_;
+        f.rej_dready = rej_dready_; f.rej_residual = rej_residual_;
         f.n = unsigned(samples_.size());
         if (!samples_.empty()) {
             f.last_cap_us = samples_.back().cap_us;
@@ -164,6 +176,8 @@ class LsqEstimator {
                 const double rms2 = fit_over(kept, s2, i2, c2);
                 if (rms2 >= 0) {
                     slope = s2; intercept = i2; cap0 = c2; rms = rms2;
+                    rej_residual_ += unsigned(samples_.size() - kept.size());
+                    f.rej_residual = rej_residual_;
                     f.rejected += unsigned(samples_.size() - kept.size());
                     f.n = unsigned(kept.size());
                 }
@@ -196,6 +210,7 @@ class LsqEstimator {
     double slope_ = 1, intercept_ = 0;
     int64_t cap0_ = 0;
     unsigned rejected_total_ = 0;
+    unsigned rej_zero_ = 0, rej_dcap_ = 0, rej_dready_ = 0, rej_residual_ = 0;
     Fit fit_;
 };
 

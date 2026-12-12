@@ -896,6 +896,7 @@ void Wave5Strips::emit_early(Slot& s, uint64_t now) {
     du->frame_ref = s.owner;
     du->buf_epoch = epoch_;
     const SliceTimes* t0 = top.slices.get();
+    if (t0) du->cap_air_us = t0->cap_air_us;  // even without frame_cap_us: LSQ/camlock anchor
     if (t0 && t0->frame_cap_us && t0->height) {
         auto st = std::make_shared<SliceTimes>();
         st->height = l.h;
@@ -976,6 +977,7 @@ void Wave5Strips::finish(Slot& s) {
     du->frame_ref = s.owner;
     du->buf_epoch = epoch_;
     const SliceTimes* t0 = top.slices.get();
+    if (t0) du->cap_air_us = t0->cap_air_us;  // even without frame_cap_us: LSQ/camlock anchor
     if (t0 && t0->frame_cap_us && t0->height) {
         auto st = std::make_shared<SliceTimes>();
         st->height = l.h;
