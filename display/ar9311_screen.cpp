@@ -323,7 +323,7 @@ class Ar9311Screen final : public PlaneScreen {
     // into the buffer being scanned (see early_safe, below). The gate's
     // margin: the last strip must be decoded this long before the scan-out
     // reaches its first row, or the picture waits for the whole one.
-    // 3 ms is ~200 rows at the VR04's 14.81 us/row.
+    // 3 ms is ~200 rows at the VR04's 14.57 us/row (1144-line raster).
     static constexpr uint64_t kBeamMarginUs = 3000;
     std::atomic<bool> beam_race_{false};
     // TEAR mode (beam_race setting 2): flip strip 0 without the gate.
@@ -394,12 +394,16 @@ class Ar9311Screen final : public PlaneScreen {
     // Menu thread writes, run thread reads in the tick.
     std::atomic<int> estimator_mode_{0};
     bool lsq_settled_logged_ = false;  // run thread: settle line once per fit
-    // LSQ starvation watchdog (run 33): LSQ selected but fit n=0
-    // for >5 judged seconds means the sample feed is broken, not
-    // acquiring - fall back to CURRENT actuation (shadow feed
-    // continues) instead of freezing trim while margin walks off
-    // (run 32 flight: +1.8 to -7.3 ms, severe 0->114). Restores
-    // LSQ automatically once the fit is valid again. Run thread.
+    // LSQ starvation watchdog (run 33, widened run 35): LSQ
+    // selected but fit not valid-and-fresh (valid_at: newest
+    // sample <=2 s old) for >5 judged seconds means the feed is
+    // broken or stuck, not acquiring - n=0, n stuck below valid,
+    // and a stale-but-valid fossil fit all count. Fall back to
+    // CURRENT actuation (shadow feed continues) instead of
+    // freezing trim while margin walks off (run 32 flight:
+    // +1.8 to -7.3 ms, severe 0->114). Restores LSQ
+    // automatically once the fit is valid and fresh again.
+    // Run thread.
     unsigned lsq_starved_s_ = 0;
     bool lsq_fallback_ = false;
     unsigned lsq_pairs_mismatch_ = 0;
@@ -573,6 +577,7 @@ class Ar9311Screen final : public PlaneScreen {
     unsigned late_flips_last_s_ = 0;
     double row_time_us_ = 0;  // the beam's row time, from the mode (ctor)
     uint64_t early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
+    bool early_boundary_valid_ = false;  // boundary from a fresh vblank (run 35: a >1 s stale vblank must not judge margin/tearing)
     uint64_t ui_defer_since_us_ = 0;  // when the current UI-only deferral window started (run thread only)
     std::atomic<uint64_t> early_shown_{0}, early_adopted_{0}, early_late_{0}, early_refused_{0};
     int64_t last_refused_pts_ = -1;  // run thread only: the refused picture, counted once
@@ -827,14 +832,21 @@ class Ar9311Screen final : public PlaneScreen {
             clock_lock_.feed_pictures(pairs, qualified_q, event_tag_q);
         else
             ++lsq_pairs_mismatch_;
-        // LSQ starvation watchdog (see member comment).
+        // LSQ starvation watchdog (see member comment): judged
+        // seconds with no valid-and-fresh fit, whatever n says.
         if (estimator_mode_.load() == 1) {
-            if (clock_lock_.lsq_fit().n == 0) {
+            if (!clock_lock_.lsq_valid_at(now)) {
                 if (++lsq_starved_s_ > 5 && !lsq_fallback_) {
                     lsq_fallback_ = true;
                     clock_lock_.set_estimator(display::ClockLock::Estimator::Current);
-                    printf("screen lock: LSQ STARVED - fit n 0 for %u s (zero-cap %u, unqualified %u, event resets %u, pairs mismatch %u, rejected zero/dcap/dready/resid %u/%u/%u/%u) - CURRENT estimator actuating until the fit forms\n",
-                           lsq_starved_s_, clock_lock_.lsq_zero_cap(),
+                    printf("screen lock: LSQ STARVED - fit not valid/fresh for %u judged s (n %u, newest age %.1f s, epoch resets %u, zero-cap %u, unqualified %u, event resets %u, pairs mismatch %u, rejected zero/dcap/dready/resid %u/%u/%u/%u) - CURRENT estimator actuating until the fit forms\n",
+                           lsq_starved_s_, clock_lock_.lsq_fit().n,
+                           clock_lock_.lsq_fit().last_ready_us &&
+                                   now >= clock_lock_.lsq_fit().last_ready_us
+                               ? double(now - clock_lock_.lsq_fit().last_ready_us) / 1e6
+                               : -1.0,
+                           clock_lock_.lsq_fit().epoch_resets,
+                           clock_lock_.lsq_zero_cap(),
                            clock_lock_.lsq_unqualified(), clock_lock_.lsq_event_resets(),
                            lsq_pairs_mismatch_, clock_lock_.lsq_fit().rej_zero,
                            clock_lock_.lsq_fit().rej_dcap, clock_lock_.lsq_fit().rej_dready,
@@ -842,7 +854,7 @@ class Ar9311Screen final : public PlaneScreen {
                 }
             } else {
                 lsq_starved_s_ = 0;
-                if (lsq_fallback_ && clock_lock_.lsq_fit().valid) {
+                if (lsq_fallback_) {
                     lsq_fallback_ = false;
                     clock_lock_.set_estimator(display::ClockLock::Estimator::Lsq4);
                     printf("screen lock: LSQ fit valid again (n %u) - LSQ-4S actuating\n",
@@ -1109,7 +1121,7 @@ class Ar9311Screen final : public PlaneScreen {
                 // capture stamp, its predicted slack) instead of
                 // one second's median pair - phase from the fit.
                 double anchor_slack = median;
-                if (estimator_mode_.load() == 1 && clock_lock_.lsq_fit().valid &&
+                if (estimator_mode_.load() == 1 && clock_lock_.lsq_valid_at(now) &&
                     clock_lock_.lsq_fit().last_cap_us > 0) {
                     pts_median = clock_lock_.lsq_fit().last_cap_us;
                     const double pred = clock_lock_.lsq_predicted_ready_us(pts_median);
@@ -1242,7 +1254,7 @@ class Ar9311Screen final : public PlaneScreen {
             const unsigned diverged_before = clock_lock_.diverged();
             // LSQ-4S phase: fitted slack of the newest picture.
             double fitted_slack = -1;
-            if (clock_lock_.lsq_fit().valid &&
+            if (clock_lock_.lsq_valid_at(now) &&
                 clock_lock_.lsq_fit().last_cap_us > 0) {
                 const double pred = clock_lock_.lsq_predicted_ready_us(
                     clock_lock_.lsq_fit().last_cap_us);
@@ -1372,7 +1384,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u mismatch %u, tear-fallback %s inhibit %.0f s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms, genlock %s, n3 %s, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1416,7 +1428,11 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_fit().rej_zero, clock_lock_.lsq_fit().rej_dcap,
                    clock_lock_.lsq_fit().rej_dready, clock_lock_.lsq_fit().rej_residual,
                    clock_lock_.lsq_zero_cap(), clock_lock_.lsq_unqualified(),
-                   clock_lock_.lsq_event_resets(), lsq_pairs_mismatch_,
+                   clock_lock_.lsq_event_resets(),
+                   clock_lock_.lsq_fit().epoch_resets, lsq_pairs_mismatch_,
+                   last_vblank_us_ && now >= last_vblank_us_
+                       ? double(now - last_vblank_us_) / 1000.0 : -1.0,
+                   row_time_us_,
                    tear_fallback_.load() ? "on" : "off",
                    degrade_.inhibit_remaining_s(now));
             {
@@ -1631,6 +1647,7 @@ class Ar9311Screen final : public PlaneScreen {
         // early_late_.
         if (int64_t(eta) + int64_t(kBeamMarginUs) < int64_t(reach)) {
             early_boundary_us_ = reach;
+            early_boundary_valid_ = true;
             return true;
         }
         return false;
@@ -1694,13 +1711,21 @@ class Ar9311Screen final : public PlaneScreen {
             if (!AscentMode{height,hz}.valid() || AscentMode{height,hz}.width()!=width)
                 throw std::invalid_argument("Unsupported Ascent screen mode");
             frame_us_ = hz > 0 ? uint64_t(1000000 / hz) : 16667;
-            // The beam's row time: the active raster's line time, not the
-            // frame period over the height (the blanking lines are not
-            // scanned). 1080p60: Htotal 2200 at 148.5 MHz = 14.81 us/row,
-            // Vtotal 1125; 720p60: Htotal 1650 at 74.25 MHz = 22.22 us/row,
-            // Vtotal 750 (display/ascent_kms_mode.hpp). Another mode: 0,
-            // and the gate refuses every early picture.
-            const int vtotal = height == 1080 ? 1125 : height == 720 ? 750 : 0;
+            // The beam's row time: frame period over the driven
+            // raster's line count. The P1 panel advertises CEA
+            // 1080p60 (Vtotal 1125) but is driven 2091x1144
+            // (fpvOS patch 0029: VO Vtotal 1144, DSI VSA 1 + VBP 31
+            // + 1080 + VFP 32), so row time is 16667/1144 =
+            // 14.57 us, not 14.81 (run 35, round9 panel audit;
+            // reach at row 810 moves -0.20 ms, the early gate's
+            // safe direction). The vblank-timestamp-to-row-0
+            // offset (0 if the VO IRQ is at active start, ~+0.47 ms
+            // if at vsync start) is NOT applied: unmeasured, and
+            // margins carry it as a systematic until a photodiode/
+            // tear-line bench settles it. 720p60: Vtotal 750.
+            // Another mode: 0, and the gate refuses every early
+            // picture.
+            const int vtotal = height == 1080 ? 1144 : height == 720 ? 750 : 0;
             row_time_us_ = vtotal ? double(frame_us_) / double(vtotal) : 0;
             fd_ = open(device.c_str(), O_RDWR | O_CLOEXEC);
             if (fd_ < 0)
@@ -2335,10 +2360,15 @@ class Ar9311Screen final : public PlaneScreen {
                     if (frame && !frame->early && showing.frame && showing.frame->early &&
                         frame->pts == showing.frame->pts) {
                         ++early_adopted_;
+                        // No fresh boundary (vblank stale >1 s in
+                        // front mode, run 35): margin/tearing are
+                        // unjudged, never read off a fossil boundary.
                         const double margin_us = double(int64_t(early_boundary_us_) -
                                                         int64_t(frame->dec_end_ts));
-                        pic_margin_us_.push_back(margin_us);
-                        if (frame->dec_end_ts > early_boundary_us_) {
+                        if (early_boundary_valid_)
+                            pic_margin_us_.push_back(margin_us);
+                        if (early_boundary_valid_ &&
+                            frame->dec_end_ts > early_boundary_us_) {
                             ++early_late_;
                             ++degrade_torn_all_;
                             ++torn_all_win_;
@@ -2371,6 +2401,7 @@ class Ar9311Screen final : public PlaneScreen {
                         ++early_shown_;
                         ++front_shown_;
                         const uint64_t v = vblank_for(frame->dec_end_ts);
+                        early_boundary_valid_ = v != 0;
                         if (v) {
                             early_boundary_us_ = v;
                             if (frame->slices && frame->slices->expected >= 2 &&
@@ -2481,7 +2512,7 @@ class Ar9311Screen final : public PlaneScreen {
                     ++early_shown_;
                     // TEAR mode: the gate never ran, so set the torn
                     // boundary the gate would have: beam reach of the
-                    // last strip's first row (V + 12.33 ms at 1080p),
+                    // last strip's first row (V + 11.80 ms at 1080p,
                     // as gated mode and the VRX Pro renderer judge it.
                     // The flip's own vblank (the old boundary) called
                     // nearly every raced picture torn at span 8-11 ms
@@ -2490,6 +2521,7 @@ class Ar9311Screen final : public PlaneScreen {
                     // fixes ship together or degraded trips constantly.
                     if (beam_tear_) {
                         const uint64_t v = vblank_for(clock_us());
+                        early_boundary_valid_ = v != 0;
                         if (v) {
                             early_boundary_us_ = v;
                             if (frame->slices && frame->slices->expected >= 2 &&

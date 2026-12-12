@@ -99,6 +99,106 @@ int main() {
         est.reset();
         CHECK(!est.fit().valid && est.fit().n == 0, "reset clears");
     }
+
+    // Gap then resume (run 35): one 100 ms gap used to lock the
+    // fit out forever (0/240 accepted, stale fit still valid).
+    // Now the first post-gap sample re-anchors a new epoch.
+    {
+        auto est = feed(-160, 4, 0, 6);
+        CHECK(est.fit().valid, "pre-gap fit valid");
+        int64_t cap = int64_t(1000000000.0 + 239 * 16667.0) + 100000;
+        double ready = 2000000000.0 + 239 * 16667.0 * (1 - 160e-6) +
+                       30000 + 100000;
+        int accepted = 0;
+        for (int k = 0; k < 240; ++k) {
+            if (est.add(cap, uint64_t(ready))) ++accepted;
+            cap += 16667;
+            ready += 16667.0 * (1 - 160e-6);
+        }
+        std::printf("lsq gap-resume: accepted %d/240 epoch %u n %u rate %.1f\n",
+                    accepted, est.fit().epoch_resets, est.fit().n,
+                    est.fit().rate_ppm);
+        CHECK(accepted == 240, "all post-gap samples accepted: %d", accepted);
+        CHECK(est.fit().epoch_resets == 1, "one epoch reset: %u",
+              est.fit().epoch_resets);
+        CHECK(est.fit().valid && std::fabs(est.fit().rate_ppm + 160) < 60,
+              "fit re-formed after gap: rate %.1f", est.fit().rate_ppm);
+    }
+    // Air restart epoch change (run 35): capture clock restarts
+    // near zero while ready times continue.
+    {
+        auto est = feed(-160, 4, 0, 7);
+        int64_t cap = 5000000;
+        double ready = 2000000000.0 + 240 * 16667.0 * (1 - 160e-6) + 30000;
+        int accepted = 0;
+        for (int k = 0; k < 240; ++k) {
+            if (est.add(cap, uint64_t(ready))) ++accepted;
+            cap += 16667;
+            ready += 16667.0 * (1 - 160e-6);
+        }
+        CHECK(accepted == 240, "restart epoch accepted: %d", accepted);
+        CHECK(est.fit().epoch_resets == 1 && est.fit().valid,
+              "restart re-anchored and valid (epoch %u)",
+              est.fit().epoch_resets);
+    }
+    // N-stuck / staleness (run 35): a fit that never reaches
+    // valid, and a valid fit whose newest sample ages past 2 s,
+    // both read invalid to an actuating caller.
+    {
+        auto stuck = feed(-160, 0.5, 0, 8);
+        CHECK(stuck.fit().n > 0 && !stuck.fit().valid,
+              "n-stuck fit not valid (n %u)", stuck.fit().n);
+        CHECK(!stuck.valid_at(stuck.fit().last_ready_us),
+              "n-stuck not valid_at newest sample");
+        auto est = feed(-160, 4, 0, 9);
+        const uint64_t last = est.fit().last_ready_us;
+        CHECK(est.valid_at(last + 1900000), "fresh at +1.9 s");
+        CHECK(!est.valid_at(last + 2100000), "stale at +2.1 s");
+        CHECK(est.fit().valid, "fit().valid alone does not age");
+    }
+    // Residual counter counts each sample once, and rejected is
+    // the sum of reasons (run 35: was ~1983 for 12 outliers).
+    {
+        auto est = feed(-160, 6, 500, 3, 20);
+        const auto& f = est.fit();
+        std::printf("lsq residual-once: resid %u rejected %u\n",
+                    f.rej_residual, f.rejected);
+        CHECK(f.rej_residual > 0 && f.rej_residual < 60,
+              "residual counted once: %u", f.rej_residual);
+        CHECK(f.rejected == f.rej_zero + f.rej_dcap + f.rej_dready +
+                                f.rej_residual,
+              "rejected is sum of reasons: %u", f.rejected);
+    }
+    // Delay step (run 35): +2 ms pipeline step mid-window reads
+    // as ~+750 ppm and must not report settled; the settle latch
+    // clears when a settled fit unsettles.
+    {
+        display::LsqEstimator est;
+        for (int k = 0; k < 240; ++k) {
+            const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+            double ready = 2000000000.0 + k * 16667.0 + 30000 +
+                           (k >= 120 ? 2000 : 0);
+            est.add(cap, uint64_t(ready));
+        }
+        std::printf("lsq delay-step: rate %.1f settled %d\n",
+                    est.fit().rate_ppm, int(est.fit().settled));
+        CHECK(std::fabs(est.fit().rate_ppm) >= 300,
+              "delay step reads implausible: %.1f", est.fit().rate_ppm);
+        CHECK(!est.fit().settled, "implausible rate not settled");
+        auto latched = feed(0, 4, 0, 10);
+        CHECK(latched.fit().settled && latched.fit().settle_s > 0,
+              "settled with a settle time");
+        int64_t cap = int64_t(1000000000.0 + 240 * 16667.0);
+        double ready = 2000000000.0 + 240 * 16667.0 + 30000 + 3000;
+        for (int k = 0; k < 120; ++k) {
+            latched.add(cap, uint64_t(ready));
+            cap += 16667;
+            ready += 16667.0;
+        }
+        CHECK(!latched.fit().settled && latched.fit().settle_s < 0,
+              "unsettling clears settle latch (settle %.2f)",
+              latched.fit().settle_s);
+    }
     std::printf(failures ? "lsq_estimator_test: %d FAILURES\n"
                          : "lsq_estimator_test: all pass\n", failures);
     return failures ? 1 : 0;

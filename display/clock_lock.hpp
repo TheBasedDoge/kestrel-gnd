@@ -66,8 +66,8 @@ class ClockLock {
         // misses its deadline under beam racing costs the same as a repeat
         // today: the whole picture flips at the next vblank instead.
         // On the VR04 HD the panel is a fixed 60.00 Hz DSI raster
-        // (148.5 MHz, Htotal 2200, Vtotal 1125), so the same knee applies;
-        // the row time the gate uses (14.81 us) is exact for this panel.
+        // (driven 2091x1144, run 35), so the same knee applies;
+        // the row time the gate uses is 14.57 us for this panel.
         // Nothing here is VRX Pro tuning - the VRX Pro never uses this
         // lock (its phase lock is VOP2 frame length,
         // display/display_lock.cpp).
@@ -255,15 +255,23 @@ class ClockLock {
             ++diverged_;
         }
         if (!qualified) return trim_;
-        if (estimator_.load() == Estimator::Lsq4 && lsq_.fit().valid) {
-            // Rate straight from the 4 s regression, sanity-clamped
-            // like today's fit; no 5% blend and no 10 ppm/s base
-            // rate limit - the trim slew below still bounds how
-            // fast the panel clock itself moves, and the fit is
-            // over ~240 pictures, not 5 medians.
+        if (estimator_.load() == Estimator::Lsq4 &&
+            lsq_.valid_at(uint64_t(t * 1e6))) {
+            // Rate from the 4 s regression, sanity-clamped like
+            // today's fit, but base movement rate-limited to
+            // 50 ppm/s (run 35): the fit is over ~240 pictures,
+            // so jitter needs no blend, yet a pipeline-delay step
+            // (range excursion, resend queue, Race rung change)
+            // reads as a huge rate for up to a window and used
+            // to drive base straight to the clamp. A crystal
+            // offset never moves 50 ppm in a second; a step
+            // artefact now costs a bounded, brief trim error.
+            // Staleness judged too: a fit whose newest sample is
+            // over 2 s old never actuates (valid_at).
             const double raw = lsq_.fit().rate_ppm;
             if (raw > 300.0 || raw < -300.0) ++fit_clamp_hits_;
-            base_ = std::clamp(raw, -300.0, 300.0);
+            const double want = std::clamp(raw, -300.0, 300.0);
+            base_ += std::clamp(want - base_, -50.0 * dt, 50.0 * dt);
             estimated_ = true;
         } else if (estimator_.load() == Estimator::Lsq4) {
             // Fit not valid yet (first ~1.5 s, or after a reset):
@@ -463,6 +471,11 @@ class ClockLock {
         }
     }
     const LsqEstimator::Fit& lsq_fit() const { return lsq_.fit(); }
+    // Fit valid and newest sample <=2 s old at now_us (run 35):
+    // every actuation/anchor use judges this, not fit().valid.
+    bool lsq_valid_at(uint64_t now_us) const {
+        return lsq_.valid_at(now_us);
+    }
     unsigned lsq_zero_cap() const { return lsq_zero_cap_; }
     unsigned lsq_unqualified() const { return lsq_unqualified_; }
     unsigned lsq_event_resets() const { return lsq_event_resets_; }

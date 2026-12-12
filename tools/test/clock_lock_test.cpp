@@ -279,6 +279,35 @@ int main() {
               "clamp watchdog fires under off-target suppression");
     }
 
+
+    // LSQ actuation (run 35): base movement rate-limited to
+    // 50 ppm/s toward the fit, and a fit stale by >2 s stops
+    // actuating instead of holding a fossil rate.
+    {
+        using display::ClockLock;
+        ClockLock k12(0);
+        k12.set_estimator(ClockLock::Estimator::Lsq4);
+        std::vector<std::pair<uint64_t, uint64_t>> pairs;
+        for (int k = 0; k < 240; ++k) {
+            const uint64_t cap = uint64_t(1000000000.0 + k * 16667.0);
+            const uint64_t ready = uint64_t(
+                10000000.0 + k * 16667.0 * (1 - 160e-6) + 30000);
+            pairs.push_back({cap, ready});
+        }
+        k12.feed_pictures(pairs, true, 2);
+        CHECK(k12.lsq_fit().valid, "lsq shadow fit valid");
+        k12.update(14.1, 4000, 16667, true, 2);
+        CHECK(std::fabs(k12.base_ppm() + 50) < 1,
+              "base rate-limited to -50 after 1 s (%.1f)", k12.base_ppm());
+        k12.update(15.1, 4000, 16667, true, 2);
+        CHECK(std::fabs(k12.base_ppm() + 100) < 1,
+              "base rate-limited to -100 after 2 s (%.1f)", k12.base_ppm());
+        k12.update(17.1, 4000, 16667, true, 2);
+        CHECK(std::fabs(k12.base_ppm() + 100) < 1,
+              "stale fit does not actuate (base %.1f)", k12.base_ppm());
+        CHECK(!k12.lsq_valid_at(17000000), "fit stale at t=17 s");
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

@@ -25,11 +25,27 @@
 // offset, not thousands) and counts clamp hits, as today.
 //
 // Settle state: settled once the window spans >= 3.5 s with
-// >= 180 samples and residual rms <= 2.5 ms; settle_s is the time
-// from the first sample after a reset to that moment, so a bench
-// log can compare settle time against the current estimator
-// directly. Pure logic, tested without a display
+// >= 180 samples, residual rms <= 2.5 ms and a plausible rate
+// (|rate| < 300 ppm unclamped - a delay step reads as hundreds of
+// ppm and must not report settled, run 35); settle_s is the time
+// from the first sample after a reset to that moment, cleared
+// whenever the fit unsettles so a re-settle never logs the
+// original time. Pure logic, tested without a display
 // (tools/test/lsq_estimator_test.cpp).
+//
+// Gap/epoch handling (run 35, round9 lsq-robustness audit): a
+// reject used to leave the qualification anchor stale, so one
+// gap over 40 ms (3+ dropped pictures, a fade, an air restart)
+// rejected every later sample forever while the pre-gap fit
+// still reported valid and actuated. Now a sample that is
+// plausibly a new epoch - both stamps advanced past the frame
+// interval bounds (a gap), or the capture clock went backwards
+// by over a second (an air restart's new epoch) - re-anchors:
+// the window clears, the sample is accepted as the first of a
+// new fit, and epoch_resets counts it. Staleness is the second
+// guard: valid_at(now) is false once the newest sample is over
+// 2 s old, so no caller can actuate a fossil fit however the
+// feed starves.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -53,8 +69,10 @@ class LsqEstimator {
         unsigned rej_zero = 0;      // cap/ready stamp zero
         unsigned rej_dcap = 0;      // capture interval implausible
         unsigned rej_dready = 0;    // ready interval implausible
-        unsigned rej_residual = 0;  // residual refit drops, cumulative
+        unsigned rej_residual = 0;  // residual drops, each sample once
+        unsigned epoch_resets = 0;  // gap/restart re-anchors (run 35)
         int64_t last_cap_us = 0;
+        uint64_t last_ready_us = 0;  // newest sample, ground clock
     };
 
     static constexpr double kWindowUs = 4000000;   // last 4 s
@@ -63,6 +81,8 @@ class LsqEstimator {
     static constexpr double kSettleSpanUs = 3500000;
     static constexpr unsigned kSettleSamples = 180;
     static constexpr double kSettleRmsUs = 2500;
+    static constexpr uint64_t kStaleUs = 2000000;  // valid_at horizon
+    static constexpr double kPlausibleRatePpm = 300;  // settled gate
 
     void reset() {
         samples_.clear();
@@ -70,9 +90,7 @@ class LsqEstimator {
         first_ready_us_ = 0;
         settle_s_ = -1;
         fit_ = Fit{};
-        fit_.rejected = rejected_total_;
-        fit_.rej_zero = rej_zero_; fit_.rej_dcap = rej_dcap_;
-        fit_.rej_dready = rej_dready_; fit_.rej_residual = rej_residual_;
+        stamp_counters(fit_);
     }
 
     // One picture. Returns false when the sample is rejected.
@@ -81,11 +99,26 @@ class LsqEstimator {
         if (have_last_) {
             const int64_t dcap = cap_us - last_cap_us_;
             const int64_t dready = int64_t(ready_us) - int64_t(last_ready_us_);
-            // A frame interval, generously: 60 fps is 16667 us,
-            // 90 fps 11111, a dropped picture doubles it. Anything
-            // outside is a step, a duplicate or another clock.
-            if (dcap < 6000 || dcap > 40000) { ++rej_dcap_; return reject(); }
-            if (dready < 4000 || dready > 45000) { ++rej_dready_; return reject(); }
+            // New epoch, not a bad sample (run 35): both stamps
+            // jumped past a frame interval (a gap - the old anchor
+            // would reject everything after it forever), or the
+            // capture clock restarted far behind (air restart).
+            // Re-anchor on this sample instead of rejecting it.
+            // A lone cap step with ready still frame-paced, and a
+            // one-frame out-of-order cap, stay rejects below.
+            if ((dcap > 40000 && dready > 45000) || dcap < -1000000) {
+                ++epoch_resets_;
+                samples_.clear();
+                first_ready_us_ = 0;
+                settle_s_ = -1;
+                have_last_ = false;
+            } else {
+                // A frame interval, generously: 60 fps is 16667 us,
+                // 90 fps 11111, a dropped picture doubles it. Anything
+                // outside is a step, a duplicate or another clock.
+                if (dcap < 6000 || dcap > 40000) { ++rej_dcap_; return reject(); }
+                if (dready < 4000 || dready > 45000) { ++rej_dready_; return reject(); }
+            }
         }
         if (samples_.empty()) first_ready_us_ = ready_us;
         samples_.push_back({cap_us, ready_us});
@@ -101,6 +134,16 @@ class LsqEstimator {
 
     const Fit& fit() const { return fit_; }
 
+    // Valid and fresh at `now_us` (ground clock): the newest
+    // sample no older than kStaleUs. fit().valid alone is the
+    // state at the last accepted sample and never ages on its
+    // own - callers that actuate must judge staleness (run 35).
+    bool valid_at(uint64_t now_us) const {
+        return fit_.valid && fit_.last_ready_us &&
+               now_us >= fit_.last_ready_us &&
+               now_us - fit_.last_ready_us <= kStaleUs;
+    }
+
     // Fitted ready time (ground clock us) for a capture stamp.
     // Only meaningful when fit().valid.
     double predicted_ready_us(int64_t cap_us) const {
@@ -108,12 +151,21 @@ class LsqEstimator {
     }
 
   private:
-    struct Sample { int64_t cap_us; uint64_t ready_us; };
+    struct Sample {
+        int64_t cap_us; uint64_t ready_us;
+        bool residual_counted = false;  // counted once (run 35)
+    };
+    // rejected is always the sum of its reasons (run 35: the
+    // residual term used to accumulate per refit, so the total
+    // and the reasons disagreed by orders of magnitude).
+    void stamp_counters(Fit& f) const {
+        f.rej_zero = rej_zero_; f.rej_dcap = rej_dcap_;
+        f.rej_dready = rej_dready_; f.rej_residual = rej_residual_;
+        f.rejected = rej_zero_ + rej_dcap_ + rej_dready_ + rej_residual_;
+        f.epoch_resets = epoch_resets_;
+    }
     bool reject() {
-        ++rejected_total_;
-        fit_.rejected = rejected_total_;
-        fit_.rej_zero = rej_zero_; fit_.rej_dcap = rej_dcap_;
-        fit_.rej_dready = rej_dready_; fit_.rej_residual = rej_residual_;
+        stamp_counters(fit_);
         return false;
     }
     // Least squares ready = intercept + slope * (cap - cap0) over
@@ -148,12 +200,11 @@ class LsqEstimator {
     }
     void refit() {
         Fit f;
-        f.rejected = rejected_total_;
-        f.rej_zero = rej_zero_; f.rej_dcap = rej_dcap_;
-        f.rej_dready = rej_dready_; f.rej_residual = rej_residual_;
+        stamp_counters(f);
         f.n = unsigned(samples_.size());
         if (!samples_.empty()) {
             f.last_cap_us = samples_.back().cap_us;
+            f.last_ready_us = samples_.back().ready_us;
             f.span_s = double(samples_.back().ready_us -
                               samples_.front().ready_us) / 1e6;
         }
@@ -165,20 +216,24 @@ class LsqEstimator {
             // resend burst sit ms off the line and tilt the slope.
             std::deque<Sample> kept;
             const double gate = 3 * rms + 500;
-            for (const auto& x : samples_) {
+            for (auto& x : samples_) {
                 const double r = double(x.ready_us) -
                                  (intercept + slope * double(x.cap_us - cap0));
                 if (std::fabs(r) <= gate) kept.push_back(x);
+                // Count each dropped sample once, however many
+                // refits re-drop it (run 35).
+                else if (!x.residual_counted) {
+                    x.residual_counted = true;
+                    ++rej_residual_;
+                }
             }
+            stamp_counters(f);
             if (kept.size() >= kMinSamples && kept.size() < samples_.size()) {
                 double s2, i2;
                 int64_t c2;
                 const double rms2 = fit_over(kept, s2, i2, c2);
                 if (rms2 >= 0) {
                     slope = s2; intercept = i2; cap0 = c2; rms = rms2;
-                    rej_residual_ += unsigned(samples_.size() - kept.size());
-                    f.rej_residual = rej_residual_;
-                    f.rejected += unsigned(samples_.size() - kept.size());
                     f.n = unsigned(kept.size());
                 }
             }
@@ -192,10 +247,17 @@ class LsqEstimator {
             f.valid = f.n >= kMinSamples &&
                       f.span_s * 1e6 >= kMinSpanUs;
             f.settled = f.valid && f.span_s * 1e6 >= kSettleSpanUs &&
-                        f.n >= kSettleSamples && rms <= kSettleRmsUs;
+                        f.n >= kSettleSamples && rms <= kSettleRmsUs &&
+                        std::fabs(f.rate_ppm) < kPlausibleRatePpm;
             if (f.settled && settle_s_ < 0 && first_ready_us_)
                 settle_s_ = double(samples_.back().ready_us -
                                    first_ready_us_) / 1e6;
+            // Settle latch honesty (run 35): unsettling clears
+            // the latched time, so a re-settle is timed fresh
+            // from the first sample, not reported as the original.
+            if (!f.settled) settle_s_ = -1;
+        } else {
+            settle_s_ = -1;
         }
         f.settle_s = settle_s_;
         fit_ = f;
@@ -209,8 +271,8 @@ class LsqEstimator {
     double settle_s_ = -1;
     double slope_ = 1, intercept_ = 0;
     int64_t cap0_ = 0;
-    unsigned rejected_total_ = 0;
     unsigned rej_zero_ = 0, rej_dcap_ = 0, rej_dready_ = 0, rej_residual_ = 0;
+    unsigned epoch_resets_ = 0;
     Fit fit_;
 };
 
