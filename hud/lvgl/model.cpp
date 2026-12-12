@@ -140,10 +140,26 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         std::vector<MenuRow> result;
         // Scene where receiver_controls lists it (not on an air unit without it).
         const bool scene = !backend.controls.count("Rotate") || backend.controls.count("Scene");
-        for (const char* name : {"Video Mode", "Max Bitrate", "Rotate", "Scene", "EV", "White Balance",
-                                 "Saturation", "Contrast", "Sharpness", "3D DNR", "Focus Mode"})
+        // Run 47: per-row help naming the default and the latency-relevant
+        // fact; the generic line hid which rows are temporal (3D DNR),
+        // which are tuning-relative (Auto = the tuning's value) and that
+        // there is no WDR/HDR mode on the P1 Air to turn off.
+        const std::pair<const char*, const char*> cam_rows[] = {
+            {"Video Mode", "The air unit's capture format."},
+            {"Max Bitrate", "Cap on the video bitrate. AUTO follows the link."},
+            {"Rotate", "Turns the sensor image 180 degrees at the next pipeline restart."},
+            {"Scene", "The camera tuning set (Race/Standard) where the air unit has more than one; the P1 Air has one and no WDR/HDR mode."},
+            {"EV", "Auto-exposure target, in stops. Default 0. It moves the exposure/gain operating point, so it can lengthen exposure in the dark - Max Exposure still caps it."},
+            {"White Balance", "Auto, Lock current, or a kelvin preset from the tuning. Default Auto."},
+            {"Saturation", "Auto is the tuning's colour; 5 is the tuning's value, 1-10 scale it. Default Auto."},
+            {"Contrast", "Auto is the tuning's gamma; 5 is the tuning's value, 1-10 scale it. Default Auto."},
+            {"Sharpness", "Auto is the tuning's detail strength; 5 is the tuning's value. Default Auto. More sharpness is more detail for the encoder to spend bits on."},
+            {"3D DNR", "Temporal noise reduction in the air ISP. Auto (the default) is the tuning's strength; Off removes the temporal filtering - cleaner motion edges, more grain for the encoder. Its latency cost is unmeasured; A/B it on span/glass, not on feel alone."},
+            {"Focus Mode", "Encoder side QP: detail kept in the centre at the edges' expense."},
+        };
+        for (const auto& [name, help] : cam_rows)
             if (scene || strcmp(name, "Scene"))
-                result.push_back(unavailable(name, name, "Changes the air unit's camera."));
+                result.push_back(unavailable(name, name, help));
         // After Max Bitrate, each only where it can be had (receiver_controls
         // lists it then): Strips where both ends can, Early Strip where the
         // air unit takes it live, Max Exposure where the air unit takes it
@@ -220,9 +236,13 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             "Signal-score ladder: AUTO steps share, resend cap, Ring Cap and focus QP between R0 Race (50% share, cap 2), R1 Cruise (42%, cap 3) and R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades and recovers; RACE locks R0. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says race=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings and your Slack Floor permission still bind (R1/R2 raise the effective floor to 4.0 ms)."));
         if (backend.controls.count("Max Exposure"))
             result.insert(result.begin() + at++, unavailable("Max Exposure", "Max Exposure",
-                "Longest exposure the camera's auto exposure may use. Shorter: less motion blur and a "
-                "fresher picture, the gain making up the light, so more grain when dark. OFF: the "
-                "camera's own (the P1 Air: 10 ms indoors)."));
+                "Longest exposure the camera's auto exposure may use. It only binds when the "
+                "camera would expose longer (indoors/dark; no effect in bright light): the gain "
+                "makes up the light until it runs out, then the picture darkens instead. Shorter: "
+                "less motion blur and half the exposure less glass latency (the HUD lat number "
+                "excludes exposure), more grain when dark. OFF, the default: the tuning table's "
+                "own - 10 ms before any gain, up to 16.5 ms in the dark. Saved here and resent "
+                "at link-up; the air unit does not store it."));
         if (backend.controls.count("Anti-Flicker"))
             result.insert(result.begin() + at, unavailable("Anti-Flicker", "Anti-Flicker",
                 "Stops mains lighting from flickering or banding in the picture by holding the camera's "

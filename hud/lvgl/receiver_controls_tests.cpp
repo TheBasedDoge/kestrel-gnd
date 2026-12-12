@@ -70,6 +70,17 @@ int main() {
               "HUD consumes calibrated native units and actual standby without fabricating temperature");
         check(!state.controls.at("EV").enabled,"P1 settings echoes must not enable missing ISP controls");
         {
+            // 3D DNR (run 47): the air default 1 is the tuning's own,
+            // shown Auto (5), not a bare "1"; Off/Low/... pass through.
+            camera.value.dnr3d=1; camera.value.dnr_n=1; ++camera.revision;
+            controls.update(state,now);
+            check(state.controls.at("3D DNR").value==5,"3D DNR 1 (tuning's) reads Auto");
+            camera.value.dnr3d=0; ++camera.revision; controls.update(state,now);
+            check(state.controls.at("3D DNR").value==0,"3D DNR 0 reads Off");
+            camera.value.dnr3d=5; ++camera.revision; controls.update(state,now);
+            check(state.controls.at("3D DNR").value==5,"3D DNR 5 reads Auto");
+        }
+        {
             // Video Mode: the modes any air unit has, those its feature bits
             // add, and always the one it runs (the bits arrive after it).
             auto offered=[&]{ std::string s; for(const auto& m:state.controls.at("Video Mode").choices) s+=m.label+" "; return s; };

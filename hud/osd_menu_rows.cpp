@@ -522,9 +522,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             // A camera row the air unit does not apply (not in its info's
             // cam_ctrl=), greyed - but Scene, not listed at all then (the P1
             // Air has no other tuning to switch to; video_row skips it).
-            auto cam_item = [this](const char *label, int row) {
+            auto cam_item = [this](const char *label, int row, const char *help = nullptr) {
                 return cam_row_ok(row)
-                    ? MenuItem{label, 1}
+                    ? MenuItem{label, 1, help}
                     : MenuItem{label, 0, "Not on this air unit: its camera has no such setting.",
                                nullptr, true};
             };
@@ -559,7 +559,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                 cam_item("Scene", 2),
                 cam_item("EV", 3), cam_item("White Balance", 4),
                 cam_item("Saturation", 5), cam_item("Contrast", 6), cam_item("Sharpness", 7),
-                cam_item("3D DNR", 8),
+                cam_item("3D DNR", 8, "Temporal noise reduction in the air ISP. Auto, the "
+                                      "default, is the tuning's strength; Off removes the "
+                                      "temporal filtering - cleaner motion edges, more grain "
+                                      "for the encoder. Latency cost unmeasured: A/B on "
+                                      "span/glass. There is no WDR/HDR mode on the P1 Air."),
                 // Stock's own Display tab (photo-confirmed), not Camera - but
                 // it is still a sky-wire command to the air unit (cmd 0x0E,
                 // CMD_SET_CHN_FOCUS), so it lives with the other AR8030
@@ -586,9 +590,13 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             if (feat & kAirMaxExpFeat)
                 items.insert(items.begin() + at++,
                              MenuItem{"Max Exposure", 1, "Longest exposure the camera's auto exposure may use. "
-                                                         "Shorter: less motion blur and a fresher picture, the "
-                                                         "gain making up the light, so more grain when dark. "
-                                                         "OFF: the camera's own (the P1 Air: 10 ms indoors)."});
+                                                         "Only binds indoors/in the dark, where the camera "
+                                                         "would expose longer: the gain makes up the light "
+                                                         "until it runs out, then the picture darkens. "
+                                                         "Shorter: less motion blur, half the exposure less "
+                                                         "glass latency, more grain when dark. OFF, the "
+                                                         "default: the tuning table's own - 10 ms before "
+                                                         "any gain, up to 16.5 ms in the dark."});
             if (feat & kAirAntiFlickerFeat)
                 items.insert(items.begin() + at,
                              MenuItem{"Anti-Flicker", 1, "Stops mains lighting from flickering or banding in the "
