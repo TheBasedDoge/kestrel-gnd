@@ -13,8 +13,10 @@
 // does not down-step, and interference (high SNR, high loss) still
 // does. Two timescales: a fast score over the last ~200 ms of counter
 // deltas drives down-steps (a fade must move the ladder before the
-// ring fills); a 3 s EWMA drives up-steps, one rung per dwell, with
-// the dwell doubling after an up-step that fails within 15 s.
+// ring fills; R2 needs 3 confirming windows and any rung change
+// inhibits the next for 5 s, run 34); a 3 s EWMA drives up-steps,
+// one rung per dwell, with the dwell doubling after an up-step
+// that fails within 15 s.
 //
 // Rungs (steps 1-2 of the design; R3/R4 are later batches):
 //   R0 Race:   share 50%, resend cap 2/off 4, Ring Cap 8 ms, focus
@@ -74,10 +76,29 @@ inline constexpr double kUpToR1 = 25.0;
 // A stall rate above this is R2 whatever the weighted score says.
 inline constexpr double kStallR2 = 0.02;
 // Up-step dwell: at least this between up-steps, doubling after a
-// failed up-step, capped. Down-steps are immediate (skip allowed).
+// failed up-step, capped. Down-steps skip allowed; R2 confirms
+// over kR2ConfirmTicks windows (run 34).
 inline constexpr uint64_t kUpDwellMs = 10000;
 inline constexpr uint64_t kUpDwellMaxMs = 60000;
 inline constexpr uint64_t kUpFailWindowMs = 15000;
+// R2 down-step confirmation (run 34): want==R2 must hold this
+// many consecutive 100 ms windows before the ladder steps to
+// R2. R2 actuates width/MCS caps that re-form the link and
+// disturb phase; a single 200 ms fast window crossing on a
+// transient (range excursion, interference burst) must not
+// pay that. 3 windows = 300 ms sustained collapse, still well
+// inside ring-fill time. While confirming from R0 the ladder
+// holds (stepping to R1 first would start the rung-change
+// inhibit and block the confirmed R2 for 5 s).
+inline constexpr unsigned kR2ConfirmTicks = 3;
+// Rung-change inhibit (run 34): no tick-driven rung change
+// within this long of the last one. Every transition shifts
+// arrival phase and the estimator re-settles around it;
+// churn at a range boundary was costing more than the caps
+// saved. Confirmation still counts during the inhibit, so a
+// sustained fade steps the moment it lifts. Mode/link-up
+// changes are not inhibited (they set the clock).
+inline constexpr uint64_t kRungChangeInhibitMs = 5000;
 // Score absent this long while linked: fall to R2.
 inline constexpr uint64_t kScoreAbsentMs = 1000;
 // Absence this long: move toward R1 (release R2 caps / leave blind R0).
@@ -125,6 +146,7 @@ class Ladder {
     double slow_score() const { return slow_; }
     bool score_valid() const { return have_score_; }
     double resent_rate() const { return resent_rate_; }
+    unsigned r2_confirm() const { return r2_confirm_; }  // run 34 confirmation count
     double stall_rate() const { return stall_rate_; }
 
     // Mode change (menu/startup). OFF clears to no rung; AUTO starts
@@ -180,25 +202,35 @@ class Ladder {
         }
         if (mode_ == Mode::Race) return e;  // locked; score logs only
         if (!linked) return e;              // outage: hold, move nothing
+        const bool inhibited =
+            now_ms - last_change_ms_ < kRungChangeInhibitMs;
         if (!have_score_ || now_ms - last_valid_ms_ > kScoreAbsentMs) {
+            r2_confirm_ = 0;
             // Absent != bad: hold; persistent absence moves toward R1
             // (releases R2 width/MCS caps, leaves blind R0), never R0.
             if (rung_ != 1 && now_ms - last_valid_ms_ > kScoreAbsentReleaseMs &&
-                now_ms - last_change_ms_ > kScoreAbsentMs) {
+                !inhibited) {
                 e = {true, rung_, 1, "score absent release"};
                 rung_ = 1;
                 last_change_ms_ = now_ms;
             }
             return e;
         }
-        // Down-steps: immediate, skipping allowed.
+        // Down-steps: skipping allowed, R2 confirmed over
+        // kR2ConfirmTicks consecutive windows, any change
+        // inhibited for kRungChangeInhibitMs after the last
+        // (run 34). Confirmation counts during the inhibit.
         int want = fast_ >= kDownToR2 || stall_rate_ > kStallR2 ? 2
                  : fast_ >= kDownToR1 ? 1 : 0;
-        if (want > rung_) {
+        if (want == 2 && rung_ < 2) ++r2_confirm_;
+        else r2_confirm_ = 0;
+        if (want == 2 && rung_ < 2 && r2_confirm_ < kR2ConfirmTicks)
+            return e;  // confirming: hold, do not R1-step into the inhibit
+        if (want > rung_ && !inhibited) {
             // An up-step that fails inside the window doubles the dwell.
             if (last_up_ms_ && now_ms - last_up_ms_ < kUpFailWindowMs)
                 dwell_ms_ = std::min(kUpDwellMaxMs, dwell_ms_ * 2);
-            e = {true, rung_, want, want == 2 ? "score/stall" : "score"};
+            e = {true, rung_, want, want == 2 ? "score/stall confirmed" : "score"};  // confirm count kept for the transition log; next tick resets it
             rung_ = want;
             last_change_ms_ = now_ms;
             last_up_ms_ = 0;
@@ -206,7 +238,7 @@ class Ladder {
         }
         // Up-steps: one rung per dwell, slow score under the
         // hysteresis threshold, no recent stalls.
-        if (rung_ > 0 && now_ms - last_change_ms_ >= dwell_ms_ &&
+        if (rung_ > 0 && !inhibited && now_ms - last_change_ms_ >= dwell_ms_ &&
             now_ms - last_up_ms_ >= dwell_ms_) {
             const double gate = rung_ == 2 ? kUpToR1 : kUpToR0;
             if (slow_ < gate && stall_rate_ == 0) {
@@ -229,6 +261,7 @@ class Ladder {
         dwell_ms_ = kUpDwellMs;
         prev_resent_ = prev_known_ = prev_stall_ = 0;
         resent_rate_ = stall_rate_ = 0;
+        r2_confirm_ = 0;
     }
     Mode mode_ = Mode::Off;
     int rung_ = 2;
@@ -238,6 +271,7 @@ class Ladder {
     uint64_t last_valid_ms_ = 0, last_change_ms_ = 0, last_up_ms_ = 0;
     uint64_t dwell_ms_ = kUpDwellMs;
     uint32_t prev_resent_ = 0, prev_known_ = 0, prev_stall_ = 0;
+    unsigned r2_confirm_ = 0;
 };
 
 // SNR margin: the MCS rows' down thresholds in dB (system/gnd/

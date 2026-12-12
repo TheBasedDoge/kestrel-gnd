@@ -1599,9 +1599,16 @@ void Ar8030Link::race_housekeeping() {
         if (race_ladder_.rung() == 2 && !race_r2_since_ms_) race_r2_since_ms_ = t;
         if (race_ladder_.rung() != 2) race_r2_since_ms_ = 0;
         if (e.changed)
-            printf("ar8030: race R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%)%s\n",
+            // Transition log carries the SNR margin (run 34):
+            // margin at the step is what tells a predictive
+            // thin-margin step from a loss-driven one in the
+            // range-walk log. 99 = absent/bogus inputs.
+            printf("ar8030: race R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %u)%s\n",
                    e.from, e.to, e.why, race_ladder_.fast_score(), race_ladder_.slow_score(),
                    race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
+                   race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
+                       ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
+                   race_ladder_.r2_confirm(),
                    air_takes_race_ ? "" : " [air unit does not take race: not actuated]");
         if (air_takes_race_ && race_ladder_.rung() >= 0) race_send_ = race_ladder_.rung();
         caps_now(true);

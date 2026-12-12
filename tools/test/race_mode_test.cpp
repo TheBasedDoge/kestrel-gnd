@@ -60,8 +60,15 @@ int main() {
         CHECK(l.rung() == 1);               // next dwell
         t = run_clean(l, t, 200);
         CHECK(l.rung() == 0);
-        // A fade: heavy loss down-steps at once, skipping R1.
+        t = run_clean(l, t, 5100);          // rung-change inhibit served
+        // A fade: heavy loss down-steps skipping R1, but R2
+        // confirms over 3 windows first (run 34) - the first
+        // two windows hold R0, the third steps.
         e = l.tick(lossy(15), true, t);
+        CHECK(!e.changed && l.rung() == 0 && l.r2_confirm() == 1);
+        e = l.tick(lossy(15), true, t + 100);
+        CHECK(!e.changed && l.rung() == 0 && l.r2_confirm() == 2);
+        e = l.tick(lossy(15), true, t + 200);
         CHECK(e.changed && l.rung() == 2);
     }
     // Stall rate alone forces R2; moderate loss only R1.
@@ -75,14 +82,21 @@ int main() {
         l.set_mode(Mode::Auto, 2000);
         uint64_t t = run_clean(l, 2100, 20200);
         CHECK(l.rung() == 0);
+        t = run_clean(l, t, 5100);          // rung-change inhibit served
         // 3 resent / 30 known = 10%: score 22 -> R1, not R2.
         l.tick(lossy(3), true, t);
         l.tick(lossy(3), true, t + 100);
         CHECK(l.rung() == 1);
-        // 1 stall / 30 = 3.3% > 2%: R2.
-        l.tick(lossy(0, 1), true, t + 200);
-        l.tick(lossy(0, 1), true, t + 300);
-        CHECK(l.rung() == 2);
+        // 1 stall / 30 = 3.3% > 2%: R2 after 3 confirming
+        // windows (run 34); R1 holds while confirming. The R1
+        // step above also starts the 5 s rung-change inhibit,
+        // so confirmation completes inside it and the step
+        // lands when the inhibit lifts.
+        for (int i = 0; i < 3; i++) l.tick(lossy(0, 1), true, t + 200 + i * 100);
+        CHECK(l.rung() == 1);               // confirmed but inhibited
+        for (uint64_t tt = t + 500; tt <= t + 5100; tt += 100)
+            l.tick(lossy(0, 1), true, tt);
+        CHECK(l.rung() == 2);               // inhibit lifted, sustained fade steps
     }
     // Failed up-step doubles the dwell.
     {
@@ -90,9 +104,12 @@ int main() {
         l.set_mode(Mode::Auto, 0);
         uint64_t t = run_clean(l, 100, 10100);
         CHECK(l.rung() == 1);
-        l.tick(lossy(15), true, t);         // fail within 15 s
+        // Fail within 15 s: confirmation + 5 s inhibit (run 34)
+        // delay the down-step, sustained loss still lands it.
+        for (uint64_t tt = t; tt <= t + 5100; tt += 100)
+            l.tick(lossy(15), true, tt);
         CHECK(l.rung() == 2);
-        t = run_clean(l, t + 100, 10100);
+        t = run_clean(l, t + 5200, 10100);
         CHECK(l.rung() == 2);               // doubled dwell (20 s)
         t = run_clean(l, t, 10100);
         CHECK(l.rung() == 1);
@@ -127,6 +144,23 @@ int main() {
     {
         Ladder l; l.set_mode(Mode::Auto, 0); Sample bad;
         for (uint64_t t = 100; t <= 6000; t += 100) l.tick(bad, true, t);
+        CHECK(l.rung() == 1);
+    }
+    // Transient R2 want that clears inside the confirmation
+    // window never steps; confirm count resets (run 34).
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        CHECK(l.rung() == 0);
+        l.tick(lossy(15), true, t);
+        l.tick(lossy(15), true, t + 100);
+        CHECK(l.rung() == 0 && l.r2_confirm() == 2);
+        t = run_clean(l, t + 200, 5100);    // inhibit served
+        CHECK(l.rung() == 0 && l.r2_confirm() == 0);
+        // Moderate loss still steps to R1 without confirmation.
+        l.tick(lossy(3), true, t);
+        l.tick(lossy(3), true, t + 100);
         CHECK(l.rung() == 1);
     }
     // Actuation table is the design's R0-R2.

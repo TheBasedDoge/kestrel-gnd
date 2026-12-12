@@ -33,6 +33,23 @@ class ClockLock {
     // LSQ fit runs in shadow in both modes so the log compares
     // settle/rate either way; it only actuates in Lsq4.
     enum class Estimator { Current = 0, Lsq4 = 1 };
+    // Which divergence watchdog fired last (run 34): the log names
+    // it with the error and drift at the fire, instead of one
+    // undifferentiated DIVERGED line for two different faults.
+    enum class Watchdog { None = 0, Clamp = 1, OffTarget = 2 };
+    // Off-target deadline scaled by drift authority (run 34): the
+    // drift term can move slack at most max_drift ppm = us/s, so
+    // correcting |err| takes at least |err|/max_drift seconds; the
+    // old fixed 20 s fired while correction was still physically
+    // in flight (Phase -6 bench: median slack 12.7 ms vs 0.5 ms
+    // target, err -12.2 ms, Standard drift cap 200 ppm needs
+    // ~61 s, watchdog reset twice mid-correction and the rate
+    // re-formed from scratch each time). 1.5x headroom over the
+    // authority bound, 20 s floor for small errors.
+    static double off_target_deadline_s(double err_us, double max_drift_ppm) {
+        if (max_drift_ppm <= 0) return 20.0;
+        return std::max(20.0, std::fabs(err_us) / max_drift_ppm * 1.5);
+    }
     struct Config {
         // Pictures ready this long before the deadline. The SteadyDigital's
         // arrivals spread about +-2 ms with a tail past 4 ms (decoder waits up
@@ -119,7 +136,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
         beam_race_.store(o.beam_race_.load());
         estimator_.store(o.estimator_.load());
     }
@@ -143,6 +160,10 @@ class ClockLock {
         base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
         lsq_ = o.lsq_; lsq_event_ = o.lsq_event_;
         lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_;
+        last_watchdog_ = o.last_watchdog_; last_watchdog_err_us_ = o.last_watchdog_err_us_;
+        last_watchdog_drift_ppm_ = o.last_watchdog_drift_ppm_;
+        last_watchdog_deadline_s_ = o.last_watchdog_deadline_s_;
+        last_watchdog_count_s_ = o.last_watchdog_count_s_;
         estimator_.store(o.estimator_.load());
         return *this;
     }
@@ -161,9 +182,20 @@ class ClockLock {
     // newest picture (caller computes it against the deadline
     // grid), -1 unknown. In Lsq4 mode with a valid fit it is the
     // phase the drift term judges, instead of the median.
+    // suppress_off_target (run 34): the caller holds the
+    // off-target watchdog while Phase Target != 0 (the dial
+    // deliberately parks slack far from the walk target, so
+    // off-target is the requested state, not divergence) or
+    // Camera Lock is engaged but not yet settled (phase is
+    // still acquiring; the panel lock is not the loop moving
+    // it). Suppressed seconds do not accumulate, so lifting
+    // suppression needs a fresh deadline of bad seconds. The
+    // clamp watchdog is never suppressed: base pinned at
+    // +-300 is a broken estimate whatever the phase request.
     double update(double t, double slack_us, double refresh_us,
                   bool qualified = true, int event_racing = -1,
-                  double fitted_slack_us = -1) {
+                  double fitted_slack_us = -1,
+                  bool suppress_off_target = false) {
         if (have_ && (t - last_t_ > 3 || t <= last_t_)) reset();
         double dt = 1;
         if (have_) {
@@ -192,15 +224,30 @@ class ClockLock {
             if (event_ >= 0) history_.clear();
             event_ = event_racing;
         }
-        // Divergence watchdog: base_ pinned at the clamp, or the
-        // median outside target +-3 ms for >20 s while estimated,
-        // means the estimator is not describing this link. Reset to
-        // the current trim (bounded), clear the window, and flag it
-        // for the caller to log loudly - never silently.
+        // Divergence watchdog: base_ pinned at the clamp >20 s,
+        // or the median outside target +-3 ms past the
+        // authority-scaled deadline (off_target_deadline_s)
+        // while estimated, means the estimator is not describing
+        // this link. Reset to the current trim (bounded), clear
+        // the window, and record which watchdog fired with the
+        // error/drift/deadline for the caller to log loudly -
+        // never silently.
+        const double wd_err = target_us() - slack_us;
         if (estimated_ && std::fabs(base_) >= 299) ++clamp_s_; else clamp_s_ = 0;
-        if (estimated_ && std::fabs(target_us() - slack_us) > 3000) ++off_target_s_;
+        if (estimated_ && !suppress_off_target && std::fabs(wd_err) > 3000)
+            ++off_target_s_;
         else off_target_s_ = 0;
-        if (clamp_s_ > 20 || off_target_s_ > 20) {
+        const double off_deadline =
+            off_target_deadline_s(wd_err, c_.max_drift_ppm.load());
+        if (clamp_s_ > 20 || off_target_s_ > off_deadline) {
+            last_watchdog_ = clamp_s_ > 20 ? Watchdog::Clamp
+                                           : Watchdog::OffTarget;
+            last_watchdog_err_us_ = wd_err;
+            last_watchdog_drift_ppm_ = drift_ppm_;
+            last_watchdog_deadline_s_ =
+                last_watchdog_ == Watchdog::Clamp ? 20.0 : off_deadline;
+            last_watchdog_count_s_ =
+                last_watchdog_ == Watchdog::Clamp ? clamp_s_ : off_target_s_;
             estimated_ = false;
             history_.clear();
             base_ = std::clamp(trim_, -300.0, 300.0);
@@ -384,6 +431,13 @@ class ClockLock {
     // worth keeping after a couple of minutes.
     unsigned updates() const { return updates_; }
     unsigned diverged() const { return diverged_; }  // watchdog resets so far
+    // Last watchdog fire (run 34), for the caller's log line.
+    Watchdog last_watchdog() const { return last_watchdog_; }
+    double last_watchdog_err_us() const { return last_watchdog_err_us_; }
+    double last_watchdog_drift_ppm() const { return last_watchdog_drift_ppm_; }
+    double last_watchdog_deadline_s() const { return last_watchdog_deadline_s_; }
+    unsigned last_watchdog_count_s() const { return last_watchdog_count_s_; }
+    unsigned off_target_s() const { return off_target_s_; }
     // Estimator mode, live from the menu thread. Switching to
     // Lsq4 does not reset the shadow fit (it has been running);
     // switching back resumes the current stack where it was.
@@ -449,6 +503,10 @@ class ClockLock {
     LsqEstimator lsq_;
     int lsq_event_ = -1;
     unsigned lsq_zero_cap_ = 0, lsq_unqualified_ = 0, lsq_event_resets_ = 0;
+    Watchdog last_watchdog_ = Watchdog::None;
+    double last_watchdog_err_us_ = 0, last_watchdog_drift_ppm_ = 0;
+    double last_watchdog_deadline_s_ = 0;
+    unsigned last_watchdog_count_s_ = 0;
 };
 
 }  // namespace display

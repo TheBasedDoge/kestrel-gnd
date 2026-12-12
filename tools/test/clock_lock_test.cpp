@@ -233,6 +233,52 @@ int main() {
               "base clamped under wild medians (%.0f ppm)", k8.base_ppm());
     }
 
+    // Watchdog authority (run 34): off-target deadline scales
+    // with drift authority, suppression holds it without
+    // accumulating, and the fire records which watchdog/err.
+    {
+        using display::ClockLock;
+        CHECK(ClockLock::off_target_deadline_s(3000, 200) == 22.5,
+              "deadline scales: 3 ms at 200 ppm = 22.5 s");
+        CHECK(ClockLock::off_target_deadline_s(1000, 500) == 20.0,
+              "deadline floor 20 s");
+        CHECK(ClockLock::off_target_deadline_s(-12248, 200) > 90,
+              "Phase -6 bench err needs >90 s at Standard authority (%.0f)",
+              ClockLock::off_target_deadline_s(-12248, 200));
+        // Slack pinned 5.7 ms over target, estimated: deadline
+        // ~43 s, so no reset at the old fixed 20 s, reset after.
+        ClockLock k9(0);
+        k9.expect_rate(0);
+        for (int s = 0; s < 30; ++s) k9.update(s, 12748, 16667, true, 0);
+        CHECK(k9.diverged() == 0,
+              "off-target does not fire inside authority deadline");
+        for (int s = 30; s < 60; ++s) k9.update(s, 12748, 16667, true, 0);
+        CHECK(k9.diverged() >= 1 &&
+              k9.last_watchdog() == ClockLock::Watchdog::OffTarget,
+              "off-target fires past scaled deadline");
+        CHECK(std::fabs(k9.last_watchdog_err_us() + 5748) < 1,
+              "fire records err (%.0f us)", k9.last_watchdog_err_us());
+        CHECK(k9.last_watchdog_deadline_s() > 40,
+              "fire records deadline (%.0f s)", k9.last_watchdog_deadline_s());
+        // Suppressed (Phase != 0 / camlock acquiring): never
+        // fires, never accumulates.
+        ClockLock k10(0);
+        k10.expect_rate(0);
+        for (int s = 0; s < 120; ++s)
+            k10.update(s, 12748, 16667, true, 0, -1, true);
+        CHECK(k10.diverged() == 0 && k10.off_target_s() == 0,
+              "suppressed off-target neither fires nor accumulates");
+        // Clamp watchdog still fires under suppression, and
+        // names itself.
+        ClockLock k11(0);
+        k11.expect_rate(300);
+        for (int s = 0; s < 30; ++s)
+            k11.update(s, 15000 - 300.0 * s, 16667, true, 0, -1, true);
+        CHECK(k11.diverged() >= 1 &&
+              k11.last_watchdog() == ClockLock::Watchdog::Clamp,
+              "clamp watchdog fires under off-target suppression");
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

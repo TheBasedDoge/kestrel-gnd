@@ -1250,12 +1250,35 @@ class Ar9311Screen final : public PlaneScreen {
                     fitted_slack = display::commit_slack_us(
                         uint64_t(pred), V, P, lead_us);
             }
+            // Off-target watchdog suppression (run 34): Phase
+            // Target != 0 deliberately parks slack off the walk
+            // target, and Camera Lock acquiring means this loop
+            // is not the one moving phase - neither is estimator
+            // divergence. Clamp watchdog stays armed either way.
+            const bool suppress_off_target =
+                phase_target_ms_.load() != 0 ||
+                (cam_want && !cam_sender_.settled());
             ppm = clock_lock_.update(double(now) / 1e6, median, P,
-                                     qualified_q, event_tag_q, fitted_slack);
+                                     qualified_q, event_tag_q, fitted_slack,
+                                     suppress_off_target);
             if (clock_lock_.diverged() != diverged_before)
-                printf("screen lock: ESTIMATOR DIVERGED - watchdog reset to trim %+.1f ppm "
-                       "(median slack %.0f us, target %.0f us); rate re-forms from qualified seconds\n",
-                       clock_lock_.trim_ppm(), median, clock_lock_.target_us());
+                printf("screen lock: ESTIMATOR DIVERGED - %s watchdog reset to trim %+.1f ppm "
+                       "(median slack %.0f us, target %.0f us, err %+.0f us, drift %+.0f ppm, "
+                       "%u s past %.0f s deadline, phase-target %+d ms, camlock %s); "
+                       "rate re-forms from qualified seconds\n",
+                       clock_lock_.last_watchdog() ==
+                               display::ClockLock::Watchdog::Clamp
+                           ? "clamp"
+                           : "off-target",
+                       clock_lock_.trim_ppm(), median, clock_lock_.target_us(),
+                       clock_lock_.last_watchdog_err_us(),
+                       clock_lock_.last_watchdog_drift_ppm(),
+                       clock_lock_.last_watchdog_count_s(),
+                       clock_lock_.last_watchdog_deadline_s(),
+                       phase_target_ms_.load(),
+                       cam_sender_.engaged()
+                           ? (cam_sender_.settled() ? "settled" : "acquiring")
+                           : "off");
             ramp_trim(ppm, now);
         }
         if (now >= lock_log_us_) {
