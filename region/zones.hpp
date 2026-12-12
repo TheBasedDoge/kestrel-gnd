@@ -117,5 +117,9 @@ uint32_t generation();           // bumped by every select(), for anyone mirrori
 // Apply the zone's TZ string to this process if it changed. Call from one
 // thread only (the OSD's). True when it did.
 bool apply_pending_tz();
+// Whether a wall-clock year can be the real date (run 57): before 2024
+// the battery clock was never set (or its battery died) - the updater's
+// SET_TIME refuses earlier than that too. Pure; host-pinned.
+inline bool clock_plausible(int year) { return year >= 2024; }
 
 }  // namespace zones

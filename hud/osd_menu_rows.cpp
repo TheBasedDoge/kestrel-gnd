@@ -831,9 +831,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                                                "AUTO may pick a channel there; without it AUTO stays in the "
                                                "licence-exempt ranges. A channel you pick yourself and the TX "
                                                "power caps shown are not enforced either way."});
-        items.push_back({"Area", 1, "Where you fly, starting with the part of the world. Sets the clock and "
-                                    "which channels the channel page allows. Or set it from a phone, on the "
-                                    "VRX's web page."});
+        items.push_back({"Area", 1, "Where you fly, starting with the part of the world. Sets the time "
+                                    "zone the clock and recording filenames use, and which channels the "
+                                    "channel page allows. The zone only offsets the clock - the clock "
+                                    "itself comes from the battery clock, set by the Flasher's Sync "
+                                    "time. Or set the zone from a phone, on the VRX's web page."});
         items.push_back({"Country", 1, "The country you fly in: its rules for the radio's channels."});
         // Only where the country has more than one time zone (in this area):
         // which one the clock shows. The channel rules are per country and do

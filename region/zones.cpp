@@ -227,6 +227,29 @@ void load(Settings& settings, const char* location_file) {
         tzset();
         printf("time zone: %s (%s, %s)\n", data::kZones[z].name,
                data::kCountries[data::kZones[z].country].code, data::kZones[z].posix);
+    } else {
+        // Run 57: NOT SET was silent, and on the P1 receivers (no TZ
+        // exported, no /etc/localtime) it means UTC filenames - which
+        // read as a clock hours out, not as a zone never picked.
+        printf("time zone: not set (clock and filenames in %s)\n",
+               g_tz_initial == kNoTz ? "UTC" : g_tz_initial.c_str());
+    }
+    // Run 57: the wall clock itself was never said at boot. A battery
+    // clock never set (or dead) dates every recording and SD log years
+    // wrong and nothing named it; the zone only offsets a clock that
+    // has to be right first (battery RTC, or the Flasher's Sync time).
+    {
+        const time_t now = time(nullptr);
+        struct tm lt;
+        localtime_r(&now, &lt);
+        char stamp[32];
+        strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S %Z", &lt);
+        if (clock_plausible(lt.tm_year + 1900))
+            printf("clock: %s\n", stamp);
+        else
+            printf("clock: WARNING %s - the clock is not set, recording and log "
+                   "names will be wrong; sync the time from the fpvOS Flasher\n", stamp);
+        fflush(stdout);
     }
 }
 

@@ -324,7 +324,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         reading("decoder", "Decoder", decoder, "The Ascent hardware video decoder."),
         heading("WHERE YOU FLY"),
         unavailable("licence", "Amateur Licence", "Whether you hold an amateur radio licence. With it, the amateur band of your country's ITU region reads OK on the channel page and AUTO may pick a channel there; without it AUTO stays in the licence-exempt ranges. A channel you pick yourself and the TX power caps shown are not enforced either way."),
-        unavailable("area", "Area", "Where you fly, starting with the part of the world. Sets the clock and which channels the channel page allows. Or set it from a phone, on the VRX's web page."),
+        unavailable("area", "Area", "Where you fly, starting with the part of the world. Sets the time zone the clock and recording filenames use, and which channels the channel page allows. The zone only offsets the clock - the clock itself comes from the battery clock, set by the Flasher's Sync time. Or set the zone from a phone, on the VRX's web page."),
         unavailable("country", "Country", "The country you fly in: its rules for the radio's channels."),
         unavailable("timezone", "Timezone", "Which of the country's time zones the clock and recording filenames use. The channel rules are the country's either way.")};
     if (tab == 6) {

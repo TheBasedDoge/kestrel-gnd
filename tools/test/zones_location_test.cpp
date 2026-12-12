@@ -57,6 +57,11 @@ int main() {
         check(zones::selected() == -1, "No file: still not set");
         settings.flush();
     }
+    // Run 57: the boot clock line's plausibility bar.
+    check(!zones::clock_plausible(1970) && !zones::clock_plausible(2017) &&
+          !zones::clock_plausible(2023), "pre-2024 clock is not set");
+    check(zones::clock_plausible(2024) && zones::clock_plausible(2026),
+          "2024 on is plausible");
     std::string cmd = std::string("rm -rf ") + dir;
     return system(cmd.c_str());
 }

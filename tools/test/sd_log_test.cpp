@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "base/frame_log.hpp"
 #include "base/sd_log.hpp"
 
 static int fails;
@@ -163,6 +164,11 @@ static void test_prune_by_number(const std::string &dir) {
 }
 
 int main() {
+    // Run 57: an idle frame-log pass must not fsync the card.
+    CHECK(!frame_log::should_sync(0, 0));
+    CHECK(frame_log::should_sync(1, 0));
+    CHECK(frame_log::should_sync(0, 1));
+
     // One at a time on this machine: the logs of two runs (two build trees'
     // ctest) in the same folder would be pruned and counted by each other.
     const int lock = open("/tmp/kestrel_sd_log_test.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0666);
