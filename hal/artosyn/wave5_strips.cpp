@@ -1019,6 +1019,7 @@ void Wave5Strips::finish(Slot& s) {
     newest_ = pic;
     s.pic = -1;
     joined_++;
+    stall_streak_ = 0;   // a picture joined: the stall streak is over
     retire_before(pic);
     out_->queue_frame(std::move(du));
 }
@@ -1169,7 +1170,8 @@ void Wave5Strips::run() {
             // after the buffers (strips coming all along).
             if ((d.cap_on && d.flight >= 0 && t > d.flight_us + 1000000) ||
                 (d.cap_on && !d.registered && t > d.boot_us + 1000000)) {
-                fprintf(stderr, "strips: strip %d's decoder stalled - set up again (", k);
+                fprintf(stderr, "strips: strip %d's decoder stalled - set up again "
+                                "(stall %u in a row, no picture joined since; ", k, ++stall_streak_);
                 for (int j = 0; j < n_; j++)
                     fprintf(stderr, "%sstrip %d: %u in, %u out, input %s, %s", j ? "; " : "", j, dev_[j].boot_fed,
                             dev_[j].boot_out, dev_[j].out_busy ? "busy" : "free",

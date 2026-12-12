@@ -195,6 +195,13 @@ private:
     int64_t newest_ = -1;          // the newest picture shown
     std::atomic<uint64_t> last_frame_us_{0};
     unsigned long joined_ = 0, incomplete_ = 0, waits_ = 0, decodes_ = 0, errors_ = 0;
+    // Consecutive stall teardowns with no joined picture between
+    // (run 54): strips re-set-up after a 1 s stall with no backoff
+    // and no bound, unlike the whole decoder (10 s, one retry) and
+    // the air encoder (5 s, 5 faults a minute then exit). The streak
+    // rides the stall log line so a thrash loop is readable as one;
+    // a backoff is gated on seeing it in a real log.
+    unsigned stall_streak_ = 0;
     // Given-up reasons (incomplete_ split): slot reused for a newer
     // picture, decode error, retired by a shown newer picture,
     // packets dropped upstream.

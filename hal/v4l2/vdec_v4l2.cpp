@@ -487,10 +487,21 @@ void VdecV4l2::decode() {
                    (unsigned long long)held_.load(), (unsigned long long)copied_.load());
         }
         // Silence on RF is normal; a decoder with outstanding work must make progress.
+        // (Run 54: the stall line names the outstanding work and what
+        // did decode, so a stall after pictures - which earns the
+        // source's one restart - reads differently from a decoder
+        // that never produced one, which does not.)
         if(paused_)last_progress=now_us();
         if (now_us() - last_progress > 10000000 &&
-            std::any_of(busy.begin(), busy.begin() + nout, [](bool b) { return b; }))
-            throw std::runtime_error("decoder stalled for ten seconds");
+            std::any_of(busy.begin(), busy.begin() + nout, [](bool b) { return b; })) {
+            unsigned outstanding = 0;
+            for (unsigned i = 0; i < nout; i++) outstanding += busy[i] ? 1 : 0;
+            throw std::runtime_error(
+                "decoder stalled for ten seconds (" + std::to_string(outstanding) +
+                " compressed buffers outstanding, " +
+                std::to_string((unsigned long long)frames_.load()) +
+                " pictures decoded this session)");
+        }
     }
     sink_->request_flush();
 }

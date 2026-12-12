@@ -115,10 +115,21 @@ void SourceDecoder::run_frame() {
                      // RF, the recorder, UI or HDMI. Bound failures that never
                      // produce a frame; device-open failures remain terminal.
                      if(!quit_ && !*stop_ && live_retries++==0)
-                         fprintf(stderr,"decoder source: restarting failed live decoder\n");
-                     else failed_=true;
+                         fprintf(stderr,"decoder source: restarting failed live decoder "
+                                        "(one restart; a decoder that shows pictures earns it back)\n");
+                     else {
+                         // Run 54: terminal was silent - failed_ set, the
+                         // worker broke out, and the log's last word was
+                         // the decoder's own error with no verdict.
+                         fprintf(stderr,"decoder source: live decoder failed again with no "
+                                        "picture shown - no more restarts, restart the receiver\n");
+                         failed_=true;
+                     }
                  }
-                 else {playback_failed_=true;wanted_=false;++generation_;}
+                 else {
+                     fprintf(stderr,"decoder source: playback decoder failed - playback stopped, live video unaffected\n");
+                     playback_failed_=true;wanted_=false;++generation_;
+                 }
              }
              active_.reset();}
             if(failed_)break;

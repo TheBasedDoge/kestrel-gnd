@@ -56,6 +56,7 @@
 #include <sys/time.h>
 
 #include "base/restart.hpp"
+#include "radio/park_watch.hpp"
 #include "base/shell.hpp"
 #include "base/sd_log.hpp"
 
@@ -295,8 +296,34 @@ void *watchdog_main(void *) {
     // thread started it (run 53; started from main today).
     { sched_param sp{}; pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp); }
     if (deadline_s() <= 0) {
-        fprintf(stderr, "[bb-watchdog] disabled; arm with --bbwatchdog=1 "
-                        "or bb_watchdog: 1 in kestrel-gnd.yaml\n");
+        // Observing only (run 54): the intervention stays off, but a
+        // parked radio loop is named once per episode at the armed
+        // deadline, with its recovery - before, this thread exited
+        // here and the symptom that would justify arming it (a hang
+        // only a power cycle clears) left nothing in the log.
+        fprintf(stderr, "[bb-watchdog] disabled (observing only: a park of %ds "
+                        "or more is logged, not acted on); arm with --bbwatchdog=1 "
+                        "or bb_watchdog: 1 in kestrel-gnd.yaml\n",
+                kOpenDeadlineArmed);
+        ParkWatch watch;
+        while (!g_stop.load()) {
+            sleep(1);
+            const uint64_t now = now_s(), last = g_alive.load();
+            switch (watch.tick(now, last, kOpenDeadlineArmed)) {
+            case ParkWatch::Event::Parked:
+                fprintf(stderr, "[bb-watchdog] radio loop parked %llus with the "
+                                "watchdog disabled - if this hang needs a power "
+                                "cycle, arm it (--bbwatchdog=1)\n",
+                        (unsigned long long)(now - last));
+                break;
+            case ParkWatch::Event::Recovered:
+                fprintf(stderr, "[bb-watchdog] radio loop back after a %llus park\n",
+                        (unsigned long long)watch.last_park_s());
+                break;
+            case ParkWatch::Event::None:
+                break;
+            }
+        }
         return nullptr;
     }
 
