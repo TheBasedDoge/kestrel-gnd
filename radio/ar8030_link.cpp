@@ -55,6 +55,10 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
     }
     // A saved Codec Clock applies to this unit's decoder at start too
     // (the air half goes when its info says codecclock=1).
+    if (codec_clock.load() > 300) {  // run 33 gate: raised rates crash
+        printf("ar8030: codec clock %d MHz saved, raised rates disabled - clamped to 300 MHz\n", codec_clock.load());
+        codec_clock = 300;
+    }
     if (codec_clock.load() > 0) {
         if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
             fprintf(f, "%d\n", codec_clock.load());
@@ -130,17 +134,19 @@ void Ar8030Link::apply(const radio::Command& c) {
         // absent on a unit without the patch, logged, not fatal), the
         // air encoder when its info says codecclock=1, and again when
         // its kestrel-air starts again.
-        codec_clock = a->mhz;
+        codec_clock = a->mhz > 300 ? 300 : a->mhz;  // run 33 gate
+        if (a->mhz > 300)
+            printf("ar8030: codec clock %d MHz requested, raised rates disabled - clamped to 300 MHz\n", a->mhz);
         if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
-            fprintf(f, "%d\n", a->mhz);
+            fprintf(f, "%d\n", codec_clock.load());
             if (fclose(f) != 0)
-                printf("ar8030: codec clock %d MHz: local decoder write refused\n", a->mhz);
+                printf("ar8030: codec clock %d MHz: local decoder write refused\n", codec_clock.load());
             else
-                printf("ar8030: codec clock %d MHz applied to local decoder\n", a->mhz);
+                printf("ar8030: codec clock %d MHz applied to local decoder\n", codec_clock.load());
         } else {
-            printf("ar8030: codec clock %d MHz: no local wave5 parameter\n", a->mhz);
+            printf("ar8030: codec clock %d MHz: no local wave5 parameter\n", codec_clock.load());
         }
-        request_setting(CAM_CODEC_CLOCK, a->mhz);
+        request_setting(CAM_CODEC_CLOCK, codec_clock.load());
     } else if (const auto* a = std::get_if<cmd::Binned544>(&c)) {
         // Asked now of an air unit that takes it (the switch in
         // ar8030_link_air.cpp keeps it otherwise); the saved value is

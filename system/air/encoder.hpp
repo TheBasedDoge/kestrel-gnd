@@ -91,13 +91,16 @@ static const char* kArBinningLabels[] = { "OFF", "ON" };
 static const int kArBinningCount = 2;
 
 // Codec Clock: Wave521C clock both ends (ar8030_codec_clock; DEFAULT:
-// bootloader rate, today's behaviour). Vendor change_clock caps at
-// 300 MHz; 400/500/600 are direct sel/div writes (fpvOS wave5
-// codec_clock_mhz). A kestrel-air that says codecclock=1 takes the
-// air half live; this unit's decoder is set locally either way.
-static const int kArCodecClockVals[]     = { 0, 300, 400, 500, 600 };
-static const char* kArCodecClockLabels[] = { "DEFAULT", "300 MHz", "400 MHz", "500 MHz", "600 MHz" };
-static const int kArCodecClockCount = 5;
+// bootloader rate, today's behaviour). Raised rates DISABLED run 33:
+// 400/500/600 crashed a board (rate/end unknown); the write is a live
+// mux/divider RMW on an active codec at up to 2x the vendor 300 MHz
+// signoff cap, no gate cycling, no voltage sequencing. Menu offers
+// DEFAULT/300 only; saved raised values clamp to 300 in the link and
+// air paths, and the kernel parameter refuses >300. Re-enable only
+// with gate/voltage sequencing proven on bench.
+static const int kArCodecClockVals[]     = { 0, 300 };
+static const char* kArCodecClockLabels[] = { "DEFAULT", "300 MHz" };
+static const int kArCodecClockCount = 2;
 
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
