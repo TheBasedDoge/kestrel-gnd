@@ -34,9 +34,8 @@ void input_set_radio(gnd::Radio* r) { g_radio = r; }
 //   left/right 'a'/'d'  change the selected value
 //   ok         Enter    apply; on the live picture, open the menu
 //   esc        Back     on the live picture, open the gallery; in the menu, close it
-//   rec        'r'      currently unbound in OSD::handle_key - the app has no
-//                       runtime record toggle yet, so this is a hook, not a
-//                       working record button.
+//   rec        toggles recording directly (DvrRecorder::toggle below),
+//              not through OSD::handle_key.
 void* vrx_button_thread_func(void* arg) {
 	OSD* osd = (OSD*)arg;
 	SchedulingHelper::set_thread_params_max_realtime("VRX_BTN", 10);

@@ -313,9 +313,9 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),
         unavailable("dvr_mode", "Stream Mode", "Whole picture: REC asks the air unit for whole pictures while it runs, so beam racing goes off. Strip tracks: the strips stay on (beam racing stays on) and each strip is recorded to its own track in the one .mp4, for joining on a PC. Needs VIDEO > Strips at 2 or more. Takes effect at the next recording."),
-        unavailable("record", "Recording", "Start or stop recording; the REC button does the same."),
+        unavailable("record", "Recording", "Start or stop recording; the REC button does the same. Video only: no audio is recorded (there is no microphone path or audio track)."),
         unavailable("gallery", "Gallery", "Browse and play recordings."),
-        unavailable("folder", "Folder", "Where recordings are written. The SD log (Debug Info) sits beside them on the same card, so a format erases both."),
+        unavailable("folder", "Folder", "Where recordings are written, as fpvOS_YYYYMMDD_HHMMSS.mp4 by the local clock (SYSTEM > Timezone); a _1, _2... suffix keeps a same-second name from overwriting, and a .mp4.telemetry.jsonl sidecar sits beside each. Exports land in exports/ as -hud-/-combined- files. The SD log (Debug Info) sits beside them on the same card, so a format erases both."),
         unavailable("space", "Space Left", "Room remaining where recordings are written, in binary GB as df reads it. -- means no card is mounted there."),
         unavailable("format_card", "Format SD Card", "Erases the WHOLE SD card and formats it as one exFAT DVR partition. Settings and pairing are carried across; recordings, SD logs and anything else on the card are erased. Enter, then Enter again within 5 s (not a double press); leaving the row disarms it. Refused while recording or armed.")};
     if (tab == 5) return {
@@ -359,9 +359,12 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         return rows;
     }
     return {heading("FLIGHT CONTROLLER"),
-        reading("receiving", "Receiving", serial.fresh(now) ? "YES" : "NO", "Whether MSP frames from the flight controller are coming in now."),
-        reading("frames", "Frames", std::to_string(serial.frames), "MSP frames received and understood."),
-        reading("data", "Data", std::to_string(serial.bytes) + " B", "Total flight controller bytes received.")};
+        // Run 51: run 50 defined these on the OSD menu only; this menu
+        // still said "now"/"total" without the 3 s window or the
+        // cumulative-since-start scope.
+        reading("receiving", "Receiving", serial.fresh(now) ? "YES" : "NO", "YES means an MSP frame from the flight controller arrived within the last 3 s; NO means none has, or the link is down."),
+        reading("frames", "Frames", std::to_string(serial.frames), "MSP frames received and understood since this receiver started."),
+        reading("data", "Data", std::to_string(serial.bytes) + " B", "Flight controller bytes received since this receiver started, header and checksum included.")};
 }
 int Model::setting(const std::string& id) const {
     if (const auto c = backend.controls.find(id); c != backend.controls.end()) {

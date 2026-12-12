@@ -413,10 +413,13 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
     }
     if (tab == kTabDvr && i == 0) {
         switch (menu_dvr_source) {
+        // Run 51: no audio anywhere in the chain (no microphone path, no
+        // audio track) - the help never said a recording is video only.
         case 1:  return "Records the screen - video and HUD, as you see them - 60 times a second.\n"
-                        "Adds about 1 ms to the FPV feed's latency while recording.";
+                        "Adds about 1 ms to the FPV feed's latency while recording. Video only: "
+                        "no audio is recorded.";
         default: return "Records the FPV stream as the air unit sends it: full quality, no HUD.\n"
-                        "No impact on the FPV feed's latency.";
+                        "No impact on the FPV feed's latency. Video only: no audio is recorded.";
         }
     }
     if (tab == 3 && disp_row(i) == kDispScreenMode) {
@@ -435,7 +438,8 @@ const char* OSD::menu_help_text(int tab, int i, const char* fallback) {
         static std::string zone_help;
         const zones::Zone& z = zones::zone(menu_zone_);
         const zones::Country& c = zones::country(z.country);
-        zone_help = std::string(z.name) + ". Only the clock follows this; the channel rules are " +
+        zone_help = std::string(z.name) + ". The clock and recording filenames follow this; "
+                    "the channel rules are " +
                     c.name + "'s either way" +
                     (zones::has_rules(z.country) ? "." : std::string(", and none are known for it yet."));
         return zone_help.c_str();
@@ -725,8 +729,13 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         items = {
             // A reading where the screen cannot be recorded: FPV is all there is.
             {"Source", platform::caps().screen_enc ? 1 : 0, "What REC captures: the FPV stream, or the screen."},  // see menu_help_text
-            {"Folder", 0, "Where recordings are written. The SD log (Debug Info) sits beside "
-                           "them on the same card, so a format erases both."},
+            // Run 51: the name is the local clock at REC start; a _1, _2...
+            // suffix keeps a same-second (or clock-reset) name from
+            // overwriting an earlier clip - never named in the help.
+            {"Folder", 0, "Where recordings are written, as fpvOS_YYYYMMDD_HHMMSS.mp4 by the "
+                           "local clock (SYSTEM > Timezone); a _1, _2... suffix keeps a "
+                           "same-second name from overwriting. The SD log (Debug Info) sits "
+                           "beside them on the same card, so a format erases both."},
             {"Space Left", 0, "Room remaining where recordings are written, in binary GB as df "
                                "reads it. -- means no card is mounted there."},
             // Run 50: the helper erases the whole removable card on the

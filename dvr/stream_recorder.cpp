@@ -261,7 +261,18 @@ void StreamRecorder::run() {
         if(fd>=0) {::close(fd);fd=-1;}
         // A strip recording counts only its track 0 in frames; the other
         // tracks' samples keep the file too.
-        if(!frames && !strip_other_written && !file.empty()) unlink(file.c_str());
+        const bool empty=!frames && !strip_other_written && !file.empty();
+        if(empty) unlink(file.c_str());
+        // Run 51: the close was silent too - frames/dropped and whether
+        // the file was kept (an empty one is removed) now land with the
+        // name the start line gave.
+        if(!file.empty()) {
+            uint64_t dropped=0;{std::lock_guard<std::mutex> lock(mutex_);dropped=state_.dropped;}
+            printf("DVR: recording %s %s - %llu pictures, %llu dropped\n",file.c_str(),
+                   empty?"removed (empty)":"closed",
+                   (unsigned long long)frames,(unsigned long long)dropped);
+            file.clear();  // close() runs again at the next Start: log once
+        }
         {std::lock_guard<std::mutex> lock(mutex_);state_.finishing=false;}
         strip_latched=false;strip_other_written=0;any_sample=false;strip_late_warned=false;
         strip_drop_warned=false;
@@ -354,6 +365,10 @@ void StreamRecorder::run() {
                     int w=0,h=0;stream_size(w,h);
                     if(mp4_h26x_write_init(&video,mux,w,h,codec_==VideoCodec::H265)!=MP4E_STATUS_OK) throw std::runtime_error("Cannot initialize MP4 track");
                     header();
+                    // Run 51: a whole-picture recording never named its file
+                    // in the log (strip-tracks did), so a bench could not
+                    // tie a clip on the card to the window that made it.
+                    printf("DVR: recording to %s - whole picture, video only (no audio track)\n",file.c_str());
                 }
                 {std::lock_guard<std::mutex> lock(mutex_);state_.recording=true;state_.file=file;}
                 continue;

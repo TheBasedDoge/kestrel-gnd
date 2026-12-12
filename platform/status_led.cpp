@@ -19,7 +19,12 @@ bool write_value(const std::string& path, const std::string& value) {
 StatusLed::StatusLed(const std::string& path) : path_(path) {
     std::ifstream index(path_ + "/multi_index");
     std::string r,g,b,extra;
-    if (!(index >> r >> g >> b) || index >> extra || r != "red" || g != "green" || b != "blue") return;
+    if (!(index >> r >> g >> b) || index >> extra || r != "red" || g != "green" || b != "blue") {
+        // Run 51: absent hardware was silent, so a dark LED read as a
+        // state instead of no LED at all.
+        fprintf(stderr, "status LED: none at %s - continuing without LEDs\n", path_.c_str());
+        return;
+    }
     // Only the board's explicitly named status LED is used. Never pick an
     // arbitrary LED or probe GPIO/SPI when this interface is absent.
     if (access((path_ + "/brightness").c_str(), W_OK) ||
@@ -42,11 +47,18 @@ void StatusLed::run() {
     using namespace std::chrono;
     auto epoch = steady_clock::now();
     StatusColor previous{999,999,999};
+    ReceiverStatus shown = ReceiverStatus::Fault;  // != Starting: first state logs
+    bool first = true;
     bool enabled = false;
     for (;;) {
         { std::lock_guard<std::mutex> lock(mutex_); if (stop_) break; }
         auto ms = duration_cast<milliseconds>(steady_clock::now()-epoch).count();
-        auto color = status_color(state_.load(std::memory_order_relaxed), ms);
+        const auto state = state_.load(std::memory_order_relaxed);
+        if (first || state != shown) {
+            printf("status LED: %s\n", status_name(state));
+            shown = state; first = false;
+        }
+        auto color = status_color(state, ms);
         if (color != previous) {
             if (!write_color(color) || (!enabled && !write_value(path_+"/brightness", "255\n"))) {
                 fprintf(stderr, "status LED unavailable; disabling status output\n");

@@ -22,6 +22,20 @@ inline StatusColor status_color(ReceiverStatus state, uint64_t ms) {
     }
     return off;
 }
+// Run 51: the LED's state was screen-only knowledge - a bench log could
+// not say what the LED showed in a window. The worker logs each change
+// by this name; the colours above are unchanged.
+inline const char* status_name(ReceiverStatus state) {
+    switch (state) {
+    case ReceiverStatus::Starting: return "starting (green blink)";
+    case ReceiverStatus::NoVideo: return "no video (red)";
+    case ReceiverStatus::Pairing: return "pairing (blue blink)";
+    case ReceiverStatus::Video: return "video (green)";
+    case ReceiverStatus::Recording: return "recording (green, blue flash)";
+    case ReceiverStatus::Fault: return "fault (red blink)";
+    }
+    return "unknown";
+}
 inline ReceiverStatus receiver_status(bool fault, bool pairing, bool fresh, bool recording) {
     if (fault) return ReceiverStatus::Fault;
     if (pairing) return ReceiverStatus::Pairing;

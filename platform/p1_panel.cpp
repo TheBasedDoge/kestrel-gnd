@@ -44,7 +44,11 @@ class P1Panel final : public NativePanel {
             }
             break;
         }
-        printf("panel: P1 evdev=%s\n", fd_ >= 0 ? path_.c_str() : "unavailable");
+        // Run 51: beep() below is a no-op (no validated beeper), so every
+        // bind/record tone the UI asks for is silent here - say so in the
+        // log instead of leaving a bench to wonder.
+        printf("panel: P1 evdev=%s, no beeper (panel tones silent)\n",
+               fd_ >= 0 ? path_.c_str() : "unavailable");
     }
     ~P1Panel() override { if (fd_ >= 0) close(fd_); }
     std::vector<PanelEvent> take() override {
