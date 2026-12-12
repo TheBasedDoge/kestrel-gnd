@@ -370,6 +370,66 @@ int main() {
               "config reset keeps base (%.1f)", kd.base_ppm());
     }
 
+
+    // Sigma-gated rate, phase early (run 42): a valid but
+    // noisy 2 s fit (sigma hundreds of ppm) must not move
+    // base, yet fitted-slack drift still actuates trim that
+    // second; a clean early fit blends by (span/3.5)^2; a
+    // settled noisy fit actuates at weight 1 (50 ppm/s cap).
+    {
+        using display::ClockLock;
+        auto feed_alt = [](ClockLock& lock, int seconds, double rate,
+                           double jitter) {
+            std::vector<std::pair<uint64_t, uint64_t>> pairs;
+            for (int k = 0; k < seconds * 60; ++k) {
+                const uint64_t cap = uint64_t(1000000000.0 + k * 16667.0);
+                const uint64_t ready = uint64_t(
+                    10030000.0 + k * 16667.0 * (1 + rate / 1e6) +
+                    (k % 2 ? jitter : -jitter));
+                pairs.push_back({cap, ready});
+            }
+            lock.feed_pictures(pairs, true, 2);
+        };
+        ClockLock kg(0);
+        kg.set_beam_race(true);
+        kg.set_estimator(ClockLock::Estimator::Lsq4);
+        feed_alt(kg, 2, -160, 2500);
+        CHECK(kg.lsq_fit().valid && !kg.lsq_rate_gate_open(),
+              "noisy 2 s fit valid, rate gated (sigma %.0f)",
+              kg.lsq_fit().sigma_ppm);
+        // Fitted slack 3000 vs beam target 4000: drift +20 ppm
+        // asked, trim slews +4 this second - phase actuates
+        // while base holds at 0 and stays not-yet-estimated.
+        const double trim_gated = kg.update(12.1, 4000, 16667, true, 2, 3000);
+        CHECK(kg.base_ppm() == 0 && !kg.estimated(),
+              "gated second holds base (%.1f)", kg.base_ppm());
+        CHECK(kg.lsq_rate_gated_s() == 1, "gated second counted");
+        CHECK(std::fabs(trim_gated - 4) < 0.01 && kg.drift_ppm() > 0,
+              "phase drift actuates while rate gated (trim %.2f drift %.1f)",
+              trim_gated, kg.drift_ppm());
+        ClockLock kb2(0);
+        kb2.set_estimator(ClockLock::Estimator::Lsq4);
+        feed_alt(kb2, 2, -100, 0);
+        CHECK(kb2.lsq_rate_gate_open(), "clean 2 s fit gate open");
+        kb2.update(12.1, 4000, 16667, true, 2, 4000);
+        const double w = display::LsqEstimator::rate_blend_weight(
+            kb2.lsq_fit());
+        CHECK(std::fabs(kb2.base_ppm() - w * -100) < 1,
+              "early base blends by span^2 (base %.1f w %.3f)",
+              kb2.base_ppm(), w);
+        CHECK(kb2.base_ppm() > -50, "blend under the 50 ppm/s cap");
+        ClockLock ks(0);
+        ks.set_estimator(ClockLock::Estimator::Lsq4);
+        feed_alt(ks, 6, -160, 2000);
+        CHECK(ks.lsq_fit().settled && ks.lsq_fit().sigma_ppm >= 100 &&
+                  ks.lsq_rate_gate_open(),
+              "settled noisy fit gate open (sigma %.0f)",
+              ks.lsq_fit().sigma_ppm);
+        ks.update(16.1, 4000, 16667, true, 2, 4000);
+        CHECK(std::fabs(ks.base_ppm() + 50) < 1,
+              "settled base moves at 50 ppm/s cap (%.1f)", ks.base_ppm());
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

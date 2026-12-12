@@ -63,6 +63,20 @@
 // step_resets counts it, and the fit re-forms from post-step
 // samples only. step_stat_us rides the log either way, so the
 // bench can prove the threshold against real toggles.
+//
+// Sigma-gated rate actuation (run 42, round9 P1): `valid` at
+// 1.5 s is enough for phase - the fitted line's intercept is
+// averaged over ~90 pictures - but not for rate: slope noise
+// sigma_ppm = rms / sqrt(Sxx) is ~240 ppm at 1.5 s with 1 ms
+// jitter and ~600 ppm at the 2.5 ms settle rms bar, so taking
+// the raw rate from first valid actuates noise (the 50 ppm/s
+// base rate limit, run 35, only bounds how fast). Now the fit
+// reports sigma_ppm and the caller actuates rate only when
+// settled or sigma < 100 ppm, blending base toward the fit by
+// (span/settle_span)^2 until the window fills (weight 1
+// settled). Phase (fitted slack, CamLock anchor) still
+// actuates from first valid; a gated second holds base at the
+// saved/seeded rate and is counted, never silent.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -77,6 +91,7 @@ class LsqEstimator {
         bool settled = false;   // full window, tight residuals
         double rate_ppm = 0;    // (slope - 1) * 1e6, unclamped
         double rms_us = 0;      // residual rms of the fit
+        double sigma_ppm = 9999;  // slope noise rms/sqrt(Sxx), ppm
         double span_s = 0;      // window span, seconds
         double settle_s = -1;   // first sample -> settled, -1 not yet
         unsigned n = 0;         // samples in the fit
@@ -103,6 +118,20 @@ class LsqEstimator {
     static constexpr double kSettleRmsUs = 2500;
     static constexpr uint64_t kStaleUs = 2000000;  // valid_at horizon
     static constexpr double kPlausibleRatePpm = 300;  // settled gate
+    // Rate actuation gate (run 42): settled, or slope noise
+    // under this many ppm. Blend weight grows with span^2 to
+    // the settle span (sigma falls ~span^-1.5, so early fits
+    // move base least exactly when they know least).
+    static constexpr double kRateSigmaGatePpm = 100;
+    static bool rate_gate_open(const Fit& f) {
+        return f.valid && (f.settled || f.sigma_ppm < kRateSigmaGatePpm);
+    }
+    static double rate_blend_weight(const Fit& f) {
+        if (!rate_gate_open(f)) return 0;
+        if (f.settled) return 1;
+        const double x = f.span_s * 1e6 / kSettleSpanUs;
+        return std::min(1.0, x * x);
+    }
     // Step detector (run 39): newest kStepNewSamples against the
     // rest, |mean residual| past kStepThresholdUs for
     // kStepSustainSamples consecutive samples segments the window.
@@ -237,7 +266,8 @@ class LsqEstimator {
     // Least squares ready = intercept + slope * (cap - cap0) over
     // the kept samples; returns residual rms, or -1 if degenerate.
     double fit_over(const std::deque<Sample>& s, double& slope,
-                    double& intercept, int64_t& cap0) const {
+                    double& intercept, int64_t& cap0,
+                    double& sxx) const {
         if (s.size() < 2) return -1;
         cap0 = s.front().cap_us;
         double mx = 0, my = 0;
@@ -254,6 +284,7 @@ class LsqEstimator {
             den += dx * dx;
         }
         if (den <= 0) return -1;
+        sxx = den;
         slope = num / den;
         intercept = my - slope * mx;
         double ss = 0;
@@ -274,9 +305,9 @@ class LsqEstimator {
             f.span_s = double(samples_.back().ready_us -
                               samples_.front().ready_us) / 1e6;
         }
-        double slope = 1, intercept = 0;
+        double slope = 1, intercept = 0, sxx = 0;
         int64_t cap0 = 0;
-        double rms = fit_over(samples_, slope, intercept, cap0);
+        double rms = fit_over(samples_, slope, intercept, cap0, sxx);
         if (rms >= 0 && samples_.size() >= kMinSamples) {
             // One residual-rejection refit: late arrivals from a
             // resend burst sit ms off the line and tilt the slope.
@@ -295,11 +326,12 @@ class LsqEstimator {
             }
             stamp_counters(f);
             if (kept.size() >= kMinSamples && kept.size() < samples_.size()) {
-                double s2, i2;
+                double s2, i2, sxx2;
                 int64_t c2;
-                const double rms2 = fit_over(kept, s2, i2, c2);
+                const double rms2 = fit_over(kept, s2, i2, c2, sxx2);
                 if (rms2 >= 0) {
                     slope = s2; intercept = i2; cap0 = c2; rms = rms2;
+                    sxx = sxx2;
                     f.n = unsigned(kept.size());
                 }
             }
@@ -310,6 +342,9 @@ class LsqEstimator {
             cap0_ = cap0;
             f.rate_ppm = (slope - 1) * 1e6;
             f.rms_us = rms;
+            // Slope standard error: rms (us) over sqrt(Sxx)
+            // (us) is dimensionless; x1e6 is ppm.
+            f.sigma_ppm = sxx > 0 ? rms / std::sqrt(sxx) * 1e6 : 9999;
             f.valid = f.n >= kMinSamples &&
                       f.span_s * 1e6 >= kMinSpanUs;
             f.settled = f.valid && f.span_s * 1e6 >= kSettleSpanUs &&

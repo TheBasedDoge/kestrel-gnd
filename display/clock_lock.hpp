@@ -136,7 +136,7 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), lsq_rate_gated_s_(o.lsq_rate_gated_s_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
         beam_race_.store(o.beam_race_.load());
         estimator_.store(o.estimator_.load());
     }
@@ -159,7 +159,7 @@ class ClockLock {
         drift_ppm_ = o.drift_ppm_; fit_clamp_hits_ = o.fit_clamp_hits_;
         base_clamp_hits_ = o.base_clamp_hits_; drift_cap_hits_ = o.drift_cap_hits_;
         lsq_ = o.lsq_; lsq_event_ = o.lsq_event_;
-        lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_; lsq_watchdog_resets_ = o.lsq_watchdog_resets_;
+        lsq_zero_cap_ = o.lsq_zero_cap_; lsq_unqualified_ = o.lsq_unqualified_; lsq_event_resets_ = o.lsq_event_resets_; lsq_watchdog_resets_ = o.lsq_watchdog_resets_; lsq_rate_gated_s_ = o.lsq_rate_gated_s_;
         last_watchdog_ = o.last_watchdog_; last_watchdog_err_us_ = o.last_watchdog_err_us_;
         last_watchdog_drift_ppm_ = o.last_watchdog_drift_ppm_;
         last_watchdog_deadline_s_ = o.last_watchdog_deadline_s_;
@@ -284,22 +284,36 @@ class ClockLock {
         if (!qualified) return trim_;
         if (estimator_.load() == Estimator::Lsq4 &&
             lsq_.valid_at(uint64_t(t * 1e6))) {
-            // Rate from the 4 s regression, sanity-clamped like
-            // today's fit, but base movement rate-limited to
-            // 50 ppm/s (run 35): the fit is over ~240 pictures,
-            // so jitter needs no blend, yet a pipeline-delay step
-            // (range excursion, resend queue, Race rung change)
-            // reads as a huge rate for up to a window and used
-            // to drive base straight to the clamp. A crystal
-            // offset never moves 50 ppm in a second; a step
-            // artefact now costs a bounded, brief trim error.
-            // Staleness judged too: a fit whose newest sample is
-            // over 2 s old never actuates (valid_at).
-            const double raw = lsq_.fit().rate_ppm;
-            if (raw > 300.0 || raw < -300.0) ++fit_clamp_hits_;
-            const double want = std::clamp(raw, -300.0, 300.0);
-            base_ += std::clamp(want - base_, -50.0 * dt, 50.0 * dt);
-            estimated_ = true;
+            // Phase early, rate sigma-gated (run 42, round9
+            // P1): from first valid (1.5 s) the fitted slack
+            // below drives the drift term, but base_ moves
+            // toward the fit rate only when settled or slope
+            // noise sigma < 100 ppm - at 1.5 s sigma is
+            // hundreds of ppm on a jittery link, so the raw
+            // rate is noise the 50 ppm/s limit (run 35) only
+            // bounds. The move blends by (span/settle_span)^2
+            // until settled (weight 1), still capped at
+            // 50 ppm/s: a pipeline-delay step reads as a huge
+            // rate for up to a window and must cost a bounded,
+            // brief trim error, never a drive to the clamp.
+            // A gated second holds base at the saved/seeded
+            // rate (estimated_ unchanged: a cold lock stays
+            // not-yet-estimated, so drift rides the trim) and
+            // counts itself for the log. Staleness judged
+            // too: a fit whose newest sample is over 2 s old
+            // never actuates (valid_at).
+            const auto& fit = lsq_.fit();
+            if (LsqEstimator::rate_gate_open(fit)) {
+                const double raw = fit.rate_ppm;
+                if (raw > 300.0 || raw < -300.0) ++fit_clamp_hits_;
+                const double want = std::clamp(raw, -300.0, 300.0);
+                const double w = LsqEstimator::rate_blend_weight(fit);
+                base_ += std::clamp(w * (want - base_),
+                                    -50.0 * dt, 50.0 * dt);
+                estimated_ = true;
+            } else {
+                ++lsq_rate_gated_s_;
+            }
         } else if (estimator_.load() == Estimator::Lsq4) {
             // Fit not valid yet (first ~1.5 s, or after a reset):
             // hold trim, no drift on an unformed estimate. Settle
@@ -501,6 +515,12 @@ class ClockLock {
     unsigned lsq_unqualified() const { return lsq_unqualified_; }
     unsigned lsq_event_resets() const { return lsq_event_resets_; }
     unsigned lsq_watchdog_resets() const { return lsq_watchdog_resets_; }
+    // Sigma gate state for the log (run 42): whether this
+    // second's fit may move base_, and judged seconds it held.
+    bool lsq_rate_gate_open() const {
+        return LsqEstimator::rate_gate_open(lsq_.fit());
+    }
+    unsigned lsq_rate_gated_s() const { return lsq_rate_gated_s_; }
     // Known pipeline config change (run 39: video mode, Codec
     // Clock, Strips/Early Strip - the screen is told by the menu
     // path): the ready-cap delay is about to step, so both fits
@@ -549,6 +569,7 @@ class ClockLock {
     int lsq_event_ = -1;
     unsigned lsq_zero_cap_ = 0, lsq_unqualified_ = 0, lsq_event_resets_ = 0;
     unsigned lsq_watchdog_resets_ = 0;
+    unsigned lsq_rate_gated_s_ = 0;
     Watchdog last_watchdog_ = Watchdog::None;
     double last_watchdog_err_us_ = 0, last_watchdog_drift_ppm_ = 0;
     double last_watchdog_deadline_s_ = 0;

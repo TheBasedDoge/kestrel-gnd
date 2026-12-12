@@ -257,6 +257,67 @@ int main() {
         CHECK(negative.fit().step_resets == 1,
               "-2 ms step segments: %u", negative.fit().step_resets);
     }
+
+    // Sigma gate (run 42): slope noise sigma = rms/sqrt(Sxx).
+    // Clean 2 s fit is tens of ppm (gate open before settled);
+    // alternating +-2.5 ms jitter at 2 s is hundreds (gated);
+    // the same jitter settled at full window opens on settled
+    // alone even with sigma still over 100. Blend weight is
+    // (span/settle_span)^2, 1 settled, 0 gated/invalid.
+    {
+        auto clean = feed(-160, 2, 300, 17);
+        std::printf("lsq sigma clean2s: sigma %.1f settled %d\n",
+                    clean.fit().sigma_ppm, int(clean.fit().settled));
+        CHECK(clean.fit().valid && !clean.fit().settled,
+              "clean 2 s valid, not settled");
+        CHECK(clean.fit().sigma_ppm > 0 && clean.fit().sigma_ppm < 100,
+              "clean sigma under gate: %.1f", clean.fit().sigma_ppm);
+        CHECK(display::LsqEstimator::rate_gate_open(clean.fit()),
+              "clean early fit actuates rate");
+        auto alt = [](int seconds, double jitter) {
+            display::LsqEstimator est;
+            for (int k = 0; k < seconds * 60; ++k) {
+                const int64_t cap = int64_t(1000000000.0 + k * 16667.0);
+                const double ready = 2000000000.0 +
+                    k * 16667.0 * (1 - 160e-6) + 30000 +
+                    (k % 2 ? jitter : -jitter);
+                est.add(cap, uint64_t(ready));
+            }
+            return est;
+        };
+        auto noisy = alt(2, 2500);
+        std::printf("lsq sigma noisy2s: sigma %.1f rms %.0f\n",
+                    noisy.fit().sigma_ppm, noisy.fit().rms_us);
+        CHECK(noisy.fit().valid && noisy.fit().sigma_ppm >= 100,
+              "noisy early sigma over gate: %.1f", noisy.fit().sigma_ppm);
+        CHECK(!display::LsqEstimator::rate_gate_open(noisy.fit()),
+              "noisy early fit rate gated");
+        CHECK(display::LsqEstimator::rate_blend_weight(noisy.fit()) == 0,
+              "gated blend weight 0");
+        auto settled_noisy = alt(6, 2000);
+        std::printf("lsq sigma settled: sigma %.1f settled %d\n",
+                    settled_noisy.fit().sigma_ppm,
+                    int(settled_noisy.fit().settled));
+        CHECK(settled_noisy.fit().settled &&
+                  settled_noisy.fit().sigma_ppm >= 100,
+              "settled with sigma over gate (%.1f)",
+              settled_noisy.fit().sigma_ppm);
+        CHECK(display::LsqEstimator::rate_gate_open(settled_noisy.fit()) &&
+                  display::LsqEstimator::rate_blend_weight(
+                      settled_noisy.fit()) == 1,
+              "settled opens gate at weight 1");
+        display::LsqEstimator::Fit f;
+        f.valid = true; f.span_s = 1.75; f.sigma_ppm = 50;
+        CHECK(std::fabs(display::LsqEstimator::rate_blend_weight(f) -
+                        0.25) < 1e-9,
+              "blend weight (1.75/3.5)^2 = 0.25");
+        f.sigma_ppm = 100;
+        CHECK(!display::LsqEstimator::rate_gate_open(f),
+              "sigma == 100 gated (gate is <100)");
+        f.valid = false; f.sigma_ppm = 0;
+        CHECK(!display::LsqEstimator::rate_gate_open(f),
+              "invalid fit never actuates rate");
+    }
     std::printf(failures ? "lsq_estimator_test: %d FAILURES\n"
                          : "lsq_estimator_test: all pass\n", failures);
     return failures ? 1 : 0;
