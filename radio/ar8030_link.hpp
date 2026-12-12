@@ -574,6 +574,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int> stat_mcs_{-1}, stat_dist_{-1};
         std::atomic<int> stat_snr_x10_{0};   // BB_GET_1V1_INFO self SNR, dB x 10 (stats thread)
         std::atomic<int> stat_gains_{0};     // BB_GET_1V1_INFO gain_a | gain_b << 8 (per-antenna AGC)
+        // Run 46 antenna/diversity logging, packed for the 3 s line:
+        // peer gain a/b, LFS lo/hi gain a/b, LNA bypass bits, rf_1tx;
+        // and the LFS lo/hi chan_snr raw values.
+        std::atomic<uint64_t> stat_ant_{0};
+        std::atomic<uint32_t> stat_lfs_snr_{0};
         std::atomic<bool> stats_soon_{false};      // refresh the link figures early
         // The link figures as last published (publish_link_stats): what a
         // call that fails keeps, for a few passes of failing in a row.

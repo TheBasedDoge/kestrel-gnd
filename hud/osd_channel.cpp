@@ -22,7 +22,8 @@
 // link to the quietest of them when it connects and leaves it there; AUTO HOP
 // only has the air unit hop by itself on them, wherever it steers. Both are offered only
 // then: with no time zone, or nothing allowed, they are greyed out and OK on
-// one says why. A channel picked here holds for the session.
+// one says why. A channel picked here is FIXED and saved: the link returns
+// to it at every link-up.
 //
 // Cheap to draw and smooth: its shapes go to the GPU in one batch
 // (osd_screen.cpp), each channel is judged once a frame, and the printed

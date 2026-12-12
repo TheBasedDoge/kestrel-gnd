@@ -1555,12 +1555,17 @@ void Ar8030Link::send_caps() {
             auto rc = [](int r) { return r == 1 ? std::string("not sent") : std::to_string(r); };
             static const char* const kProfile[] = { "low latency", "balanced", "quality" };
             if (rc_bw != 1 || rc_mcs != 1 || rc_st != 1 || rc_lp != 1 || rc_bwa != 1)
-            printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use), auto bandwidth %s (-> %s, in use %u)\n",
+            // Run 46: a cap not sent (bw_auto/steady off at link-up)
+            // has no reply - "in use" is unknown, not the zeroed
+            // reply byte. The radio may still run its config's.
+            printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use), auto bandwidth %s (-> %s, in use %s)\n",
                    mhz ? ("up to " + std::to_string(mhz) + " MHz").c_str() : "AUTO", rc(rc_bw).c_str(),
                    race_eff_max_mcs() < 0 ? "AUTO" : std::to_string(race_eff_max_mcs()).c_str(), rc(rc_mcs).c_str(),
                    steady ? "on" : "off", rc(rc_st).c_str(), kProfile[race_eff_profile() % 3], rc(rc_lp).c_str(),
                    (unsigned)lp_reply[0], (unsigned)lp_reply[1],
-                   bw_auto ? "AUTO" : "off", rc(rc_bwa).c_str(), (unsigned)bwa_reply[0]);
+                   bw_auto ? "AUTO" : "off", rc(rc_bwa).c_str(),
+                   rc_bwa == 1 ? "unknown (not sent; radio config stands)"
+                               : std::to_string((unsigned)bwa_reply[0]).c_str());
             auto taken = [](int r) { return r == 0 || r == 1 || r == -95; };
             // Taken as of req: a change made meanwhile is still due (the count
             // moved on), and the menu's bit goes only if none came.

@@ -47,9 +47,15 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // the same cadence as the latency lines it calibrates. Display
     // settings (phase/estimator/fallback/camlock) ride the
     // screen-lock line; these are the air-facing ones.
+    // Run 46: chan/bandwidth/power too - a hop, a width step or an
+    // AUTO power move inside the window must not read as a latency
+    // change. tx-power is want/fitted (stock encoding, N+1 = AUTO
+    // capped at N) and the live dBm each radio announced (0: silent,
+    // the P1 Air's Open8030 - fitted is then a cap, not a reading).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d dvr-stream %s\n",
+           "debug540 %d binning-filter %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
+           "bw-auto %s link-profile %d tx-power want %d fitted %d live %d gnd-live %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
            max_exp_us.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
@@ -58,7 +64,12 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            // Run 45: a whole-picture DVR window runs without strips
            // or beam racing - the latency lines above it must not
            // be read as a beam-racing window.
-           rec_stream_.load() ? "whole" : "off");
+           rec_stream_.load() ? "whole" : "off",
+           chan_fixed_mhz.load() ? "fixed" : chan_hop.load() ? "auto-hop" : "auto",
+           link_freq_mhz.load(), chan_fixed_mhz.load(), max_bw_mhz.load(),
+           bw_auto.load() ? "AUTO" : "off", link_profile.load(),
+           tx_power_want_mw.load(), tx_power_mw.load(),
+           air_live_dbm_.load(), gnd_live_dbm_.load());
     ap_enc_.clear(); ap_first_.clear(); ap_all_.clear(); ap_link_.clear(); ap_enc_last_.clear();
     for (auto &v : ap_link_pos_) v.clear();
     ap_log_ms_ = t;

@@ -136,8 +136,25 @@ void Ar8030Link::publish_link_stats() {
         // of the ground uplink readback above. tx_power_mw carries the
         // kArPwrLevels encoding (N, or N+1 for auto-capped-at-N).
         st.air_pwr_mw = tx_power_mw;
-        st.gains_cur  = info.self.gain_a;
-        st.gains_max  = info.self.gain_b;
+        st.gain_a = info.self.gain_a;
+        st.gain_b = info.self.gain_b;
+        // Run 46: the rest of BB_GET_1V1_INFO, kept raw for the log -
+        // the peer's chains, low/high-band quality, LNA/rf_1tx bits.
+        st.peer_gain_a = info.peer.gain_a;
+        st.peer_gain_b = info.peer.gain_b;
+        st.lfs_lo_snr = info.self.lfs_low_band.chan_snr;
+        st.lfs_lo_gain_a = info.self.lfs_low_band.gain_a;
+        st.lfs_lo_gain_b = info.self.lfs_low_band.gain_b;
+        st.lfs_hi_snr = info.self.lfs_high_band.chan_snr;
+        st.lfs_hi_gain_a = info.self.lfs_high_band.gain_a;
+        st.lfs_hi_gain_b = info.self.lfs_high_band.gain_b;
+        st.lna_bypass = info.self.lna_inner_bypass | info.self.lna_fem_bypass << 1;
+        st.rf_1tx = info.self.rf_1tx;
+        stat_ant_.store((uint64_t)st.peer_gain_a | (uint64_t)st.peer_gain_b << 8 |
+                        (uint64_t)st.lfs_lo_gain_a << 16 | (uint64_t)st.lfs_lo_gain_b << 24 |
+                        (uint64_t)st.lfs_hi_gain_a << 32 | (uint64_t)st.lfs_hi_gain_b << 40 |
+                        (uint64_t)st.lna_bypass << 48 | (uint64_t)st.rf_1tx << 56);
+        stat_lfs_snr_.store((uint32_t)st.lfs_lo_snr | (uint32_t)st.lfs_hi_snr << 16);
         st.fec_error = info.self.ldpc_num_err_ratio / 10000.0f;
         race_fec_x10000_.store(info.self.ldpc_num_err_ratio);
         st.fec_total = info.self.ldpc_tlv_err_ratio / 10000.0f;
@@ -145,7 +162,12 @@ void Ar8030Link::publish_link_stats() {
     } else if (keep(0)) {
         st.snr = last.snr; st.snr_raw = last.snr_raw; st.mcs = last.mcs; st.power = last.power;
         st.air_pwr_mw = tx_power_mw;
-        st.gains_cur = last.gains_cur; st.gains_max = last.gains_max;
+        st.gain_a = last.gain_a; st.gain_b = last.gain_b;
+        st.peer_gain_a = last.peer_gain_a; st.peer_gain_b = last.peer_gain_b;
+        st.lfs_lo_snr = last.lfs_lo_snr; st.lfs_lo_gain_a = last.lfs_lo_gain_a;
+        st.lfs_lo_gain_b = last.lfs_lo_gain_b; st.lfs_hi_snr = last.lfs_hi_snr;
+        st.lfs_hi_gain_a = last.lfs_hi_gain_a; st.lfs_hi_gain_b = last.lfs_hi_gain_b;
+        st.lna_bypass = last.lna_bypass; st.rf_1tx = last.rf_1tx;
         st.fec_error = last.fec_error; st.fec_total = last.fec_total;
         st.active = last.active;
     }
@@ -486,7 +508,8 @@ void Ar8030Link::update_stats(size_t frame_size) {
             rs_b0 = rs_b; rs_k0 = rs_k; rs_s0 = rs_s;
             printf("ar8030: rx=%llu bytes nals=%llu frames=%llu lost=%llu telemetry_drained=%llu"
                    " msp=%llu mcs=%d bw=%s MHz bwauto=%s link=%.2f Mbps video=%.2f Mbps dist=%d"
-                   " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d gains=%d/%d"
+                   " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d ant-gain=%d/%d"
+                   " peer-gain=%d/%d lfs-lo=%u,%d/%d lfs-hi=%u,%d/%d lna=%d rf1tx=%d"
                    " damaged=%llu/%llu resent=%ld/%ld stalled=%ld\n",
                    total_bytes, nal_count, (unsigned long long)video_.frames_seen(), frames_lost,
                    ctrl_bytes,
@@ -496,6 +519,12 @@ void Ar8030Link::update_stats(size_t frame_size) {
                    air_delay_ms < 0.0f ? 0.0f : air_delay_ms, stale_pics, video_.foreign_slices(),
                    stat_snr_x10_.load() / 10.0, link_freq_mhz.load(),
                    stat_gains_.load() & 255, stat_gains_.load() >> 8,
+                   (int)(stat_ant_.load() & 255), (int)(stat_ant_.load() >> 8 & 255),
+                   stat_lfs_snr_.load() & 0xffff, (int)(stat_ant_.load() >> 16 & 255),
+                   (int)(stat_ant_.load() >> 24 & 255),
+                   stat_lfs_snr_.load() >> 16, (int)(stat_ant_.load() >> 32 & 255),
+                   (int)(stat_ant_.load() >> 40 & 255),
+                   (int)(stat_ant_.load() >> 48 & 255), (int)(stat_ant_.load() >> 56 & 255),
                    (unsigned long long)xor_bad_, (unsigned long long)xor_checked_, rs_db, rs_dk, rs_ds);
         }
         bytes_received = 0;

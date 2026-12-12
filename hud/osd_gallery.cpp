@@ -447,7 +447,7 @@ void OSD::gallery_prewarm() {
         "PAUSED", "ENDED - ENTER TO REPLAY", "1 / 1", "0:00",
         "LEFT / RIGHT  BROWSE      ENTER  PLAY      DOWN  DELETE      BACK  LIVE",
         "CANCEL", "DELETE",
-        "STATS", "Latency, frame pacing and link, live", "LATENCY", "SMOOTH", "SHOWN/DECODED", "fps", "LOST",
+        "STATS", "Per-slice latency to its row lit, pacing and link, live", "LATENCY", "SMOOTH", "SHOWN/DECODED", "fps", "LOST",
         "MCS / SNR", "VIDEO", "LINK USE", "VTX TEMP", "VRX TEMP", "worst", "latency distribution",
         "Exp", "Read", "Enc", "RF", "Dec", "Disp", "ms", "I", "Mb", "link", "p50", "p99", "now", "air power", "bandwidth", "channel", "frame spacing", "a frame late",
         "0", "20", "40", "60", "80", "100", "-10 s", "-1 min", "-3 min", "WAITING FOR VIDEO",
@@ -1677,7 +1677,7 @@ bool OSD::render_gallery(int W, int H) {
             l2 = live_fresh ? "Receiving video" : (live_pic ? "Video stopped" : "No video yet");
         } else if (it.stats) {
             l1 = "STATS";
-            l2 = "Latency, frame pacing and link, live";
+            l2 = "Per-slice latency to its row lit, pacing and link, live";
         } else {
             l1 = Gallery::stamp_label(it.name);
             if (l1.empty()) l1 = it.name;

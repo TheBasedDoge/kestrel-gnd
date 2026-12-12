@@ -70,7 +70,10 @@ struct LinkDetails {
 struct VideoDetails {
     uint64_t stamp_us = 0;
     int width = 0, height = 0, fps = 0;
-    float latency_ms = -1; // capture to completed scanout; -1 if air clock unknown
+    // Capture to strip-0 decode end (TEAR front) or flip completion
+    // (back-buffer), median of 1 s; excludes scanout down the panel,
+    // panel response and exposure. -1 if air clock unknown.
+    float latency_ms = -1;
 };
 struct ReceiverState {
     Telemetry vrx;

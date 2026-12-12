@@ -548,7 +548,7 @@ int main(int argc, char** argv) {
             check(h.panels[1].state=="STANDBY" && h.panels[1].detail1.find("5839@20MHz")!=std::string::npos &&
                   h.panels[1].detail1.find("100mW AUTO")!=std::string::npos,"Native link details populated");
             check(h.panels[1].detail1_alert==2 && h.panels[1].lower_alert==1,"Temperature and link alerts independent");
-            check(h.panels[1].detail2.find("4.4/9.7Mbps")!=std::string::npos && h.panels[1].detail2.find("42ms • 1080p60")!=std::string::npos,"Measured stream statistics and snapped camera mode");
+            check(h.panels[1].detail2.find("4.4/9.7Mbps")!=std::string::npos && h.panels[1].detail2.find("lat 42ms • 1080p60")!=std::string::npos,"Measured stream statistics and snapped camera mode");
             m.show_hud=false; m.show_details=false;
             c.tick(now+65000000);
             check(!c.hud_data(now+65000000).enabled && c.recording_text(now+65000000)=="REC 1:05","Recording timer survives hidden HUD/details and stale RF");

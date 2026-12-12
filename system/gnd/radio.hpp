@@ -21,8 +21,14 @@ struct LinkStats {
     // "auto capped at N" (kArPwrLevels encoding): what the HUD shows as
     // power - the video link's, not our own uplink's.
     int air_pwr_mw = 0;
-    int gains_cur = 0;          // receive gain, its step and its top
-    int gains_max = 0;
+    int gain_a = 0;             // the two receive chains' AGC steps (per
+    int gain_b = 0;             // antenna, not current/max - run 46)
+    int peer_gain_a = 0;        // the air unit's chains, as BB_GET_1V1_INFO
+    int peer_gain_b = 0;        // reports them (raw; 0: not read)
+    int lfs_lo_snr = 0, lfs_lo_gain_a = 0, lfs_lo_gain_b = 0;  // low/high
+    int lfs_hi_snr = 0, lfs_hi_gain_a = 0, lfs_hi_gain_b = 0;  // band quality
+    int lna_bypass = 0;         // inner | fem<<1, as reported
+    int rf_1tx = 0;             // single-TX-path bit, as reported
     float fec_error = 0;        // forward error correction: blocks it failed, of those it tried
     float fec_total = 0;
     int role = 0;               // 0: access point, 1: client

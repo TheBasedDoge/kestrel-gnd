@@ -614,23 +614,35 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                 case 5: items.push_back({it.first, 3,
                     "Where the link sits, what is on every channel and what your "
                     "country allows. With SYSTEM > Time Zone set: AUTO takes the quietest "
-                    "allowed channel when the link connects, AUTO HOP lets the air unit hop by itself.",
+                    "allowed channel when the link connects and stays there, AUTO HOP lets "
+                    "the air unit hop by itself. A channel you pick is saved and the link "
+                    "returns to it at every link-up. The country caps shown are not enforced.",
                     "ENTER: OPEN"}); break;
                 case 1: items.push_back({it.first, 1,
-                    "Radio output. More reaches further and runs hotter. In AUTO, the most "
-                    "it may use: the air unit asks for no more than this."}); break;
+                    "The air unit's video TX power; this VRX's uplink follows the same "
+                    "level. More reaches further and runs hotter. In AUTO, the most it may "
+                    "use. Standby and a hot air unit sit below it; the HUD shows the level "
+                    "asked for, not a live reading."}); break;
                 case 16: items.push_back({it.first, 1,
                     "FIXED holds the TX Power level. AUTO lets the link ask the air unit for "
                     "what it needs, up to that level."}); break;
                 case 8: items.push_back({it.first, 1,
                     "Force the air unit's low-power standby on or off for now."}); break;
                 case 11: items.push_back({it.first, 1, link_->radio_fw == 1
-                    ? "How wide the video link may go; below it the link picks its width from "
-                      "the signal. 40 on a strong link: more bitrate, a shorter radio frame, "
-                      "less range. Narrower reaches further. Enter applies it, no restart."
+                    ? "How wide the video link may go. AUTO sends no cap here (the radio "
+                      "config's range is the limit) and caps the air unit at 40. 5 and 10 "
+                      "cap this radio only; the air unit's cap is 20. Whether the width "
+                      "follows the signal under the cap is Auto Bandwidth; OFF runs manual "
+                      "to the cap. Enter applies it, no restart."
                     : "How wide the video link may go. 40 widens it on a strong link: more "
                       "bitrate, a shorter radio frame, less range. 20 reaches further. "
                       "Enter applies it: the radio restarts, the picture is back in ~10 s."}); break;
+                case 18: items.push_back({it.first, 1,
+                    "AUTO: the link width follows the signal under the Max Bandwidth cap, "
+                    "narrowing at range, widening close in; each step re-forms the link "
+                    "briefly. OFF: manual to the cap. OFF is sent only from here, not at "
+                    "link-up, so a radio whose config enables it (VRX Pro) keeps following "
+                    "the signal until this row is toggled."}); break;
                 case 12: items.push_back({it.first, 1,
                     "How long the radio's frame is. SHORT gets each slice out sooner; "
                     "STANDARD is stock's, with a longer, sturdier uplink, and what a stock "
