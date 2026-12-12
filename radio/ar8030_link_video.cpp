@@ -1,6 +1,7 @@
 // The AR8030 link's video: the stream from the baseband (or a replay) split
 // into slices for VideoOut, the pictures' timing and keyframes.
 #include "radio/ar8030_link_detail.hpp"
+#include "hal/wifi_ap.hpp"
 
 using namespace radio;
 
@@ -61,7 +62,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
            "debug540 %d binning-filter %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
-           "tx-power want %d fitted %d live %d gnd-live %d\n",
+           "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
            max_exp_us.load(), antiflicker_hz.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
@@ -77,7 +78,12 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            max_mcs.load(), race_eff_max_mcs(), race_mcs_label_.load(),
            race_fec_x10000_.load() / 100.0, steady.load(),
            tx_power_want_mw.load(), tx_power_mw.load(),
-           air_live_dbm_.load(), gnd_live_dbm_.load());
+           air_live_dbm_.load(), gnd_live_dbm_.load(),
+           // Run 50: a spectator AP is RF noise beside the link, and the
+           // licence/country decide which channels AUTO may pick - a window
+           // under either must not read as a plain latency window.
+           wifi_ap_on() ? 1 : 0, zones::licensed() ? 1 : 0,
+           zones::selected_country());
     ap_enc_.clear(); ap_first_.clear(); ap_all_.clear(); ap_link_.clear(); ap_enc_last_.clear();
     for (auto &v : ap_link_pos_) v.clear();
     ap_log_ms_ = t;

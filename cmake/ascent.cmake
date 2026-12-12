@@ -16,7 +16,7 @@ add_library(kg_base STATIC utils/Queue.cpp utils/Msg.cpp base/settings.cpp base/
     base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/ltrace.cpp base/restart.cpp base/frame_mode.cpp)
 target_link_libraries(kg_base PUBLIC pthread m)
 add_library(kg_bsp STATIC bsp/board.cpp ${KESTREL_BOARD_SRC})
-add_library(kg_hal STATIC hal/v4l2/vdec_v4l2.cpp hal/source_decoder.cpp
+add_library(kg_hal STATIC hal/v4l2/vdec_v4l2.cpp hal/source_decoder.cpp hal/wifi_ap.cpp
     hal/artosyn/ge2d_compositor.cpp hal/artosyn/wave5_strips.cpp)
 target_include_directories(kg_hal PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
 target_link_libraries(kg_hal PUBLIC kg_base)

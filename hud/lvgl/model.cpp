@@ -256,7 +256,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
     if (tab == 1) {
         std::vector<MenuRow> result;
         if (!backend.vrx.link_valid(now))
-            result.push_back(unavailable("bind", "Bind", "Pairs this VRX with an air unit."));
+            result.push_back(unavailable("bind", "Bind", "Pairs this VRX with an air unit; shown only while unlinked. Enter opens a 120 s window: hold the air unit's bind button until its LED turns red. Enter again cancels. A bound unit is saved and rejoined at boot."));
         else {
             result.push_back(unavailable("channel", "Channel", "Where the link sits, what is on every channel and what your country allows."));
             result.push_back(unavailable("power_mode", "TX Power Mode", "FIXED holds the selected power; AUTO uses it as the upper limit. Available levels depend on the air unit."));
@@ -315,18 +315,18 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         unavailable("dvr_mode", "Stream Mode", "Whole picture: REC asks the air unit for whole pictures while it runs, so beam racing goes off. Strip tracks: the strips stay on (beam racing stays on) and each strip is recorded to its own track in the one .mp4, for joining on a PC. Needs VIDEO > Strips at 2 or more. Takes effect at the next recording."),
         unavailable("record", "Recording", "Start or stop recording; the REC button does the same."),
         unavailable("gallery", "Gallery", "Browse and play recordings."),
-        unavailable("folder", "Folder", "Where recordings are written."),
-        unavailable("space", "Space Left", "Room remaining on the recordings partition."),
-        unavailable("format_card", "Format SD Card", "Erases the whole SD card and formats it for recordings (exFAT).")};
+        unavailable("folder", "Folder", "Where recordings are written. The SD log (Debug Info) sits beside them on the same card, so a format erases both."),
+        unavailable("space", "Space Left", "Room remaining where recordings are written, in binary GB as df reads it. -- means no card is mounted there."),
+        unavailable("format_card", "Format SD Card", "Erases the WHOLE SD card and formats it as one exFAT DVR partition. Settings and pairing are carried across; recordings, SD logs and anything else on the card are erased. Enter, then Enter again within 5 s (not a double press); leaving the row disarms it. Refused while recording or armed.")};
     if (tab == 5) return {
         reading("build", "Build", build, "When this receiver application was built."),
         reading("version", "Version", version, "The receiver application version and source revision."),
         reading("decoder", "Decoder", decoder, "The Ascent hardware video decoder."),
         heading("WHERE YOU FLY"),
-        unavailable("licence", "Amateur Licence", "Whether you hold an amateur radio licence."),
-        unavailable("area", "Area", "Where you fly, starting with the part of the world."),
+        unavailable("licence", "Amateur Licence", "Whether you hold an amateur radio licence. With it, the amateur band of your country's ITU region reads OK on the channel page and AUTO may pick a channel there; without it AUTO stays in the licence-exempt ranges. A channel you pick yourself and the TX power caps shown are not enforced either way."),
+        unavailable("area", "Area", "Where you fly, starting with the part of the world. Sets the clock and which channels the channel page allows. Or set it from a phone, on the VRX's web page."),
         unavailable("country", "Country", "The country you fly in: its rules for the radio's channels."),
-        unavailable("timezone", "Timezone", "Which local time the clock and recording filenames use.")};
+        unavailable("timezone", "Timezone", "Which of the country's time zones the clock and recording filenames use. The channel rules are the country's either way.")};
     if (tab == 6) {
         auto info = [&](const char* key) { auto it=backend.air_info.find(key); return it==backend.air_info.end()?std::string("--"):it->second; };
         std::vector<MenuRow> rows{heading("AIR UNIT"),

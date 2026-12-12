@@ -42,9 +42,15 @@ void wifi_ap_set(bool on) {
             char cmd[128];
             snprintf(cmd, sizeof(cmd), "%s %s >>/var/log/fpvos-wifi.log 2>&1",
                      kScript, on ? "start" : "stop");
+            // Run 50: success was silent in the main log, so a spectator AP
+            // left on (RF noise beside the RC link) left no trace beside the
+            // latency lines it could disturb.
+            printf("wifi-ap: %s requested\n", on ? "start" : "stop");
             if (run_shell(cmd) != 0)
                 printf("wifi-ap: '%s %s' failed, see /var/log/fpvos-wifi.log\n",
                        kScript, on ? "start" : "stop");
+            else
+                printf("wifi-ap: %s done\n", on ? "start" : "stop");
         }
         s_busy--;
     }).detach();
@@ -97,5 +103,7 @@ std::string wifi_ap_describe() {
                "). Watch the video at http://192.168.4.1";
     if (s_want)
         return "Could not start - see /var/log/fpvos-wifi.log.";
-    return "Wifi access point for spectators";
+    return "Wifi access point for spectators (video at http://192.168.4.1). "
+           "This session only: off again after a restart. While on, this row "
+           "shows the network name and password.";
 }

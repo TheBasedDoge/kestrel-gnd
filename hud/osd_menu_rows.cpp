@@ -617,8 +617,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         for (auto& it : ar_rf_items()) {
             switch (it.second) {
                 case 9: items.push_back({it.first, 3,
-                    "Pairs this VRX with an air unit. Put the air unit in its "
-                    "pairing mode first: hold its bind button until the LED turns red.",
+                    "Pairs this VRX with an air unit; shown only while unlinked. Enter opens a "
+                    "120 s window: hold the air unit's bind button until its LED turns red. "
+                    "Enter again cancels. A bound unit is saved and rejoined at boot.",
                     "ENTER: BIND"}); break;
                 case 5: items.push_back({it.first, 3,
                     "Where the link sits, what is on every channel and what your "
@@ -724,11 +725,26 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         items = {
             // A reading where the screen cannot be recorded: FPV is all there is.
             {"Source", platform::caps().screen_enc ? 1 : 0, "What REC captures: the FPV stream, or the screen."},  // see menu_help_text
-            {"Folder", 0, "Where recordings are written."},
-            {"Space Left", 0, "Room remaining on the recordings partition."},
-            {"Format DVR", 3, "Erases the recordings partition and formats it again (exFAT). The system, "
-                               "settings and pairing on the card are not touched. Enter, then Enter again "
-                               "within 5 s. The VRX restarts when it is done.", "ENTER: FORMAT"}
+            {"Folder", 0, "Where recordings are written. The SD log (Debug Info) sits beside "
+                           "them on the same card, so a format erases both."},
+            {"Space Left", 0, "Room remaining where recordings are written, in binary GB as df "
+                               "reads it. -- means no card is mounted there."},
+            // Run 50: the helper erases the whole removable card on the
+            // AR9311 receivers (one exFAT DVR partition) and only the
+            // recordings partition on the VRX Pro's boot card; settings and
+            // pairing are carried across, everything else (SD logs too) is
+            // erased. The old help said partition/not-touched on both.
+            {"Format DVR", 3, !strcmp(platform::name(), "vrxpro")
+                               ? "Erases the recordings partition and formats it again (exFAT). The system, "
+                                 "settings and pairing are not touched; recordings and SD logs are erased. "
+                                 "Enter, then Enter again within 5 s (not a double press); leaving the row "
+                                 "disarms it. Refused while recording or armed."
+                               : "Erases the WHOLE SD card and formats it as one exFAT DVR partition. "
+                                 "Settings and pairing are carried across; recordings, SD logs and anything "
+                                 "else on the card are erased. Enter, then Enter again within 5 s (not a "
+                                 "double press); leaving the row disarms it. Refused while recording or "
+                                 "armed. The receiver restarts around it where its settings live on the card.",
+                               "ENTER: FORMAT"}
         };
     } else if (tab == kTabAirInfo) { // AIR UNIT > INFO - what the linked air unit says it is
         // The first rows are stock's Device Info for the air unit (TX HW / SN / SW
@@ -769,9 +785,12 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         // unit relays (nothing extra is sent for it). Values go by label (menu_value_text).
         items = {
             {"FLIGHT CONTROLLER", 2},
-            {"Receiving", 0, "Whether MSP frames from the flight controller are coming in now."},
-            {"Frames", 0, "MSP frames received and understood, with the rate."},
-            {"Data", 0, "Flight controller frames arriving, in bytes a second. Measured while this tab is open."},
+            {"Receiving", 0, "MSP means a flight-controller frame arrived within the last 3 s; "
+                              "NOTHING means none has, or the link is down (--)."},
+            {"Frames", 0, "MSP frames received and understood since this receiver started, with "
+                           "the rate while this tab is open."},
+            {"Data", 0, "Flight controller frames arriving, header and checksum included, in "
+                         "bytes a second. Measured only while this tab is open."},
         };
     } else { // SYSTEM
         items = {
@@ -785,8 +804,10 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
         // channel page shows. Order matches SysRow in osd.hpp.
         items.push_back({"WHERE YOU FLY", 2});
         items.push_back({"Amateur Licence", 1, "Whether you hold an amateur radio licence. With it, the amateur "
-                                               "band of your country's ITU region reads OK on the channel page; "
-                                               "your licence sets the power."});
+                                               "band of your country's ITU region reads OK on the channel page and "
+                                               "AUTO may pick a channel there; without it AUTO stays in the "
+                                               "licence-exempt ranges. A channel you pick yourself and the TX "
+                                               "power caps shown are not enforced either way."});
         items.push_back({"Area", 1, "Where you fly, starting with the part of the world. Sets the clock and "
                                     "which channels the channel page allows. Or set it from a phone, on the "
                                     "VRX's web page."});
