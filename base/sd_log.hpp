@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <string>
 
 // The log on the recordings partition: everything kestrel-gnd prints (stdout
@@ -15,6 +16,11 @@
 // Only while HUD > Debug Info is on: each time it is turned on, a new log
 // from then on.
 namespace sd_log {
+// How many of `logs` existing logs prune() deletes so the new one is the
+// keep-th: the newest keep-1 stay. Pure; host-pinned (run 49).
+inline std::size_t prune_count(std::size_t logs, std::size_t keep) {
+    return keep == 0 ? logs : logs > keep - 1 ? logs - (keep - 1) : 0;
+}
 // Where the logs go; nothing is written before set_enabled(true).
 void init(const std::string& dir);
 // On: a new log, if dir is a mounted partition (not the plain mount point;

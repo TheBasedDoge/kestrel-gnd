@@ -267,7 +267,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         if (backend.vrx.link_valid(now) && backend.controls.count("max_bw")) result.push_back(unavailable("max_bw", "Max Bandwidth", "Limit the video link width. AUTO sends no cap here (the radio config's range is the limit) and caps the air unit at 40 MHz. 5 and 10 cap this radio only; the air unit's cap is 20. Whether the width follows the signal under the cap is Auto Bandwidth."));
         if (backend.vrx.link_valid(now) && backend.controls.count("bw_auto")) result.push_back(unavailable("bw_auto", "Auto Bandwidth", "AUTO: the link width follows the signal under the Max Bandwidth cap, narrowing at range instead of erroring at 40 MHz, widening again close in. Each step re-forms the link briefly. OFF, the default: manual to the cap. OFF is sent only from the menu, not at link-up, so a radio whose config enables it (VRX Pro) keeps following the signal until toggled. Applied at once, no restart."));
         result.push_back(unavailable("radio_firmware", "VRX Radio Firmware", "This VRX's own radio firmware. The air unit's is not changed."));
-        if (backend.vrx.link_valid(now)) result.push_back(unavailable("standby", "Auto Standby", "The air unit's low-power standby."));
+        if (backend.vrx.link_valid(now)) result.push_back(unavailable("standby", "Auto Standby", "The air unit parks itself at standby power (13 dBm, one TX path) while idle. This is that setting, saved on the air unit - not its state now, which the HUD STANDBY label shows. Arming always leaves standby; a hot air unit on the bench parks anyway, even with this OFF."));
         return result;
     }
     if (tab == 2) {
@@ -279,8 +279,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             "The canopy's headline voltage: per cell reads the same on any pack size."));
         result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written."));
         result.push_back(choice("dynamic", "Dynamic HUD", dynamic, {"OFF","SMALL","MEDIUM","EXTREME"}, "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while keeping them level."));
-        result.push_back(choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel."));
-        result.push_back(choice("link_edge_warning", "Link Edge Warning", link_edge_warning, {"OFF","ON"}, "Amber for a weak link, red for a very weak link or stalled video."));
+        result.push_back(choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel. Also starts the SD log (fpvOS_*.log on the recordings card, newest 30 kept); OFF closes it. No card mounted: RAM only."));
+        result.push_back(choice("link_edge_warning", "Link Edge Warning", link_edge_warning, {"OFF","ON"}, "Screen-edge glow only; the canopy VIDEO track keeps its colours either way. Amber at 5-7 of 12 range blocks left, red at 4 or fewer, or no new picture for 400 ms on a link that was delivering."));
         result.push_back(choice("fps_counter", "FPS Counter", fps_counter, {"OFF","ON"}, "Show the screen's frame rate and its slowest frame of the last second in the top right corner, menu open or not."));
         return result;
     }

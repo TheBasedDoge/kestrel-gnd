@@ -626,11 +626,26 @@ void OSD::measure_link(Frame& f) {
         // never disagree): amber at 5-7 of 12, red at 4 or fewer; or no
         // frame for 400 ms on a link that was delivering them - frozen.
         int warn = 0;
+        bool frozen = false;
         if (connected) {
             warn = range.warning();
             const uint64_t t = get_time_us(), last = last_fpv_frame_us_;
-            if (seen_this_link && t > last && t - last > 400000ULL)   // a newer stamp is no freeze
+            if (seen_this_link && t > last && t - last > 400000ULL) {  // a newer stamp is no freeze
                 warn = 2;
+                frozen = true;
+            }
+        }
+        // Run 49: warning transitions were screen-only, so a bench/flight log
+        // could not prove the amber/red ever fired or why. Change-only.
+        {
+            static int warn_prev = 0;
+            if (warn != warn_prev) {
+                printf("link warning: %s -> %s (range blocks %d/12%s)\n",
+                       warn_prev == 2 ? "red" : warn_prev == 1 ? "amber" : "none",
+                       warn == 2 ? "red" : warn == 1 ? "amber" : "none",
+                       range.blocks, frozen ? ", frozen 400ms" : "");
+                warn_prev = warn;
+            }
         }
         // The canopy reads the same measurements the arena panels draw rather
         // than re-deriving them, so the two layouts can never disagree.

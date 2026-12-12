@@ -43,6 +43,8 @@ struct State {
     std::string path;    // ... and its name
     std::string pending;
     size_t dropped = 0;
+    std::atomic<size_t> written{0};   // bytes onto the card, this log
+    std::atomic<bool> write_warned{false};
     std::mutex write_m;  // one writer on the card at a time (the thread, or turning off)
 };
 State& state = *new State();   // never deleted, on purpose
@@ -57,6 +59,8 @@ std::atomic<int>& file_fd = state.file_fd;
 std::string& pending = state.pending;
 std::string& path_now = state.path;
 size_t& dropped = state.dropped;
+std::atomic<size_t>& written = state.written;
+std::atomic<bool>& write_warned = state.write_warned;
 std::mutex& write_m = state.write_m;
 
 // A log's number, from the line it starts with (0: a log from before they
@@ -78,7 +82,8 @@ unsigned log_number(const std::string& path) {
 
 // Oldest first by number (unnumbered ones first, by name); the newest
 // kKeep - 1 stay, the one about to be made is the kKeep-th. Its number.
-unsigned prune(const std::string& dir) {
+unsigned prune(const std::string& dir, size_t* gone_out) {
+    *gone_out = 0;
     DIR* d = opendir(dir.c_str());
     if (!d) return 1;
     std::vector<std::pair<unsigned, std::string>> logs;
@@ -90,7 +95,11 @@ unsigned prune(const std::string& dir) {
     closedir(d);
     std::sort(logs.begin(), logs.end());
     const unsigned next = logs.empty() ? 1 : logs.back().first + 1;
-    for (size_t i = 0; i + (kKeep - 1) < logs.size(); i++) {
+    // Run 49: rotation was silent - a missing old log read as never written.
+    // Said in the new log's head + the enable line (printf here would not
+    // reach the card: the pipe is not redirected / file_fd not set yet).
+    *gone_out = prune_count(logs.size(), kKeep);
+    for (size_t i = 0; i < prune_count(logs.size(), kKeep); i++) {
         const std::string& n = logs[i].second;
         unlink((dir + "/" + n).c_str());
         // its per-frame radio log with it
@@ -107,8 +116,18 @@ void write_out(int fd, const std::string& chunk, size_t lost) {
     }
     for (size_t w = 0; w < chunk.size();) {
         const ssize_t r = write(fd, chunk.data() + w, chunk.size() - w);
-        if (r <= 0) { if (r < 0 && errno == EINTR) continue; break; }
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            // Run 49: a full/failed card was silent (only the 1 MB pending
+            // overflow ever said so). Once per log, straight to the service
+            // log - printf here would queue into the log that just failed.
+            if (!write_warned.exchange(true) && out_fd >= 0)
+                dprintf(out_fd, "sd-log: WARNING card write failed (%s) - log truncated, "
+                                "check card space\n", r < 0 ? strerror(errno) : "short write");
+            break;
+        }
         w += (size_t)r;
+        written += (size_t)r;
     }
     if (!chunk.empty() || lost) fsync(fd);
 }
@@ -192,7 +211,9 @@ void set_enabled(bool on) {
             chunk.swap(pending);
             lost = dropped; dropped = 0;
         }
-        static const char kOff[] = "sd-log: off (HUD > Debug Info)\n";
+        char kOff[128];
+        snprintf(kOff, sizeof kOff, "sd-log: off (HUD > Debug Info), %zu bytes this log\n",
+                 written.load());
         chunk += kOff;
         write_out(fd, chunk, lost);
         close(fd);
@@ -212,7 +233,8 @@ void set_enabled(bool on) {
         printf("sd-log: %s is not a mounted recordings partition - the log stays in RAM only\n", log_dir.c_str());
         return;
     }
-    const unsigned number = prune(log_dir);
+    size_t rotated = 0;
+    const unsigned number = prune(log_dir, &rotated);
     // Named as the recordings are (DVR::format_timestamped_filename: local
     // time, fpvOS_YYYYMMDD_HHMMSS), so a flight's log sorts with its videos.
     // A name already there gets _1, _2...: with the clock reset (see
@@ -231,17 +253,22 @@ void set_enabled(bool on) {
     }
     if (fd < 0) { printf("sd-log: cannot open %s: %s\n", path.c_str(), strerror(errno)); return; }
     {
-        char head[64];
-        const int k = snprintf(head, sizeof head, "sd-log: log #%u on this card\n", number);
+        char head[128];
+        const int k = snprintf(head, sizeof head,
+                               "sd-log: log #%u on this card (rotation deleted %zu old, newest %zu kept)\n",
+                               number, rotated, kKeep);
         if (k > 0 && write(fd, head, (size_t)k) < 0) {}
     }
     if (!redirect()) { close(fd); return; }
+    written = 0;
+    write_warned = false;
     {
         std::lock_guard<std::mutex> lk(m);
         file_fd = fd;
         path_now = path;
     }
-    printf("sd-log: this log is also in %s (HUD > Debug Info is on)\n", path.c_str());
+    printf("sd-log: this log is also in %s (HUD > Debug Info is on, rotation deleted %zu old)\n",
+           path.c_str(), rotated);
 }
 
 std::string current_path() {

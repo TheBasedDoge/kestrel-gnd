@@ -153,7 +153,7 @@ static void test_prune_by_number(const std::string &dir) {
         if (!before.count(n) && n.rfind("fpvOS_2099", 0) != 0) first.insert(n);
     CHECK(first.size() == 1);
     for (const std::string &n : first)
-        CHECK(read_file(dir + "/" + n).rfind("sd-log: log #31 on this card\n", 0) == 0);
+        CHECK(read_file(dir + "/" + n).rfind("sd-log: log #31 on this card (rotation deleted 1 old, newest 30 kept)\n", 0) == 0);
     CHECK(start() == 0);   // most likely the same second: the name gets _1
     const std::set<std::string> now = logs_in(dir);
     for (const std::string &n : first) CHECK(now.count(n) == 1);   // the newer one stayed
@@ -172,6 +172,13 @@ int main() {
         printf("sd_log_test: no tmpfs mount to stand in for the card - skipped\n");
         return 0;
     }
+    // Run 49: rotation arithmetic (newest keep-1 stay, new log is keep-th).
+    CHECK(sd_log::prune_count(0, 30) == 0);
+    CHECK(sd_log::prune_count(29, 30) == 0);
+    CHECK(sd_log::prune_count(30, 30) == 1);
+    CHECK(sd_log::prune_count(31, 30) == 2);
+    CHECK(sd_log::prune_count(5, 1) == 5);
+    CHECK(sd_log::prune_count(5, 0) == 5);
     test_log_reaches_card(dir);
     test_clean_exit_with_writer_running(dir);
     test_prune_by_number(dir);

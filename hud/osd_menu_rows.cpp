@@ -636,7 +636,10 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     "FIXED holds the TX Power level. AUTO lets the link ask the air unit for "
                     "what it needs, up to that level."}); break;
                 case 8: items.push_back({it.first, 1,
-                    "Force the air unit's low-power standby on or off for now."}); break;
+                    "The air unit parks itself at standby power (13 dBm, one TX path) while idle. "
+                    "This is that setting, saved on the air unit - not its state now, which the "
+                    "HUD's STANDBY label shows. Arming always leaves standby; a hot air unit on "
+                    "the bench parks anyway, even with this OFF. Enter applies it."}); break;
                 case 11: items.push_back({it.first, 1, link_->radio_fw == 1
                     ? "How wide the video link may go. AUTO sends no cap here (the radio "
                       "config's range is the limit) and caps the air unit at 40. 5 and 10 "
@@ -683,7 +686,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
             {"Clock", 1, "When the time is shown at the top of the screen, and how it is written."},
             {"Dynamic HUD", 1, "Let the panels move with the aircraft."},
             {"Debug Info", 1, "A line of radio details under the right panel, for field "
-                              "tests: the radio's frame, and the mode it means."}
+                              "tests: the radio's frame, and the mode it means. Also starts the "
+                              "SD log (fpvOS_*.log on the recordings card, newest 30 kept); "
+                              "OFF closes it. No card mounted: RAM only."}
         };
         // Only the canopy has a headline voltage to set; the rows after it close up (hud_row()).
         if (menu_hud_style != kHudCanopy) items.erase(items.begin() + kHudRowVoltage);

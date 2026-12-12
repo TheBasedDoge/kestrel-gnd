@@ -1,6 +1,7 @@
 #include "controller.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <cstdio>
 #include <vector>
 
 namespace kestrel_ui {
@@ -18,6 +19,20 @@ void Controller::tick(uint64_t now) {
     const auto& media = m.backend.media;
     warning_.update(now, m.backend.vrx.link_valid(now), m.link_range(now).warning(),
                     media.video_monitored, media.video_stamp_us, m.backend.playback_busy);
+    // Run 49: warning transitions were screen-only (see osd_frame.cpp for
+    // the vector HUD's). Change-only; recovery already holds 2 s in
+    // LinkWarning, so this cannot flap faster than that.
+    {
+        static int warn_prev = 0;
+        const int warn = warning_.level();
+        if (warn != warn_prev) {
+            std::printf("link warning: %s -> %s (range blocks %d/12)\n",
+                        warn_prev == 2 ? "red" : warn_prev == 1 ? "amber" : "none",
+                        warn == 2 ? "red" : warn == 1 ? "amber" : "none",
+                        m.link_range(now).blocks);
+            warn_prev = warn;
+        }
+    }
     if (media.recording && (!was_recording_ || media.recording_id != recording_id_)) recording_since_ = now;
     was_recording_ = media.recording; recording_id_ = media.recording_id;
     const int arm = arm_state(now);
