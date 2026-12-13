@@ -1668,7 +1668,7 @@ class Ar9311Screen final : public PlaneScreen {
                         std::string(lout.hold_reason) != "window-invalid")
                         late_.segment_reset(display::LateFraction::ResetReason::Config);
                     late_prev_state_ = int(lout.state);
-                    // Late slew <=50us: no note_target_step, no ACQUIRE.
+                    if (lout.delta_us != 0) clock_lock_.note_target_step(lout.delta_us);  // known delta, no reacquire
                     late_offset_us_.store(late_target_.offset_us());
                     if (lout.disarm) {
                         late_mode_pct_.store(0);

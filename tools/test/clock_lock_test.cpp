@@ -534,8 +534,9 @@ int main() {
         CHECK(l3.settle_track(), "1 ms target step does not re-enter");
         l3.note_target_step(2000);
         l3.update(31, 4000, 16667, true, 2);
-        CHECK(!l3.settle_track() && l3.reacquire_count() == 1,
-              "2 ms target step re-enters at once");
+        CHECK(l3.settle_track() && l3.reacquire_count() == 0 &&
+              l3.last_target_delta_us() == 2000,
+              "known 2ms target delta fed model, no reacquire");
         // Flipping to SCHED mid-lock: in-band stays TRACK,
         // far enters ACQUIRE.
         ClockLock l4(-160);

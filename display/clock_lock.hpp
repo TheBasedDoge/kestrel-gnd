@@ -392,24 +392,17 @@ class ClockLock {
                 }
             }
             const double step = pending_target_step_us_.exchange(0);
-            if (sched() && std::fabs(step) > 1000 &&
-                settle_state_ == AcqState::Acquire) {
-                // Run 90: known target step (slack-floor walk
-                // 6->4) must not fire anti-trap solely: err_ema
-                // restarts, trap grace 10 qualified s. Timer
-                // NOT reset (acquisition stays bounded below).
-                err_ema_valid_ = false;
-                trap_grace_s_ = 10;
-            }
-            // Operator target step only (manual Phase bench /
-            // slack target dial). Automatic movers are deleted
-            // run 92 (slack walk tightening gone, Late slew
-            // <=50 us/tick under bar): no automatic ACQUIRE
-            // from TRACK.
-            if (sched() && std::fabs(step) > 1000 &&
-                settle_state_ == AcqState::Track) {
-                ++reacquire_count_;
-                enter_acquire(AcqReason::OperatorTargetStep);
+            if (step != 0) {
+                // Known target delta fed into model (Alex):
+                // err shifts by delta, fit history q is phase
+                // only so slope uncontaminated, no reacquire/
+                // trap. Manual/Late/slack deltas all accounted.
+                if (err_ema_valid_) err_ema_us_ += step;
+                if (have_err_) last_err_us_ += step;
+                acq_err_sign_ = 0; overshoot_us_ = 0;
+                settle_streak_ = 0;
+                last_target_delta_us_ = step;
+                ++target_delta_count_;
             }
         }
         history_.push_back({t, phase_ - integral_});
@@ -775,6 +768,8 @@ class ClockLock {
     double overshoot_us() const { return overshoot_us_; }
     unsigned reacquire_count() const { return reacquire_count_; }
     unsigned jump_count() const { return jump_count_; }
+    double last_target_delta_us() const { return last_target_delta_us_; }
+    unsigned target_delta_count() const { return target_delta_count_; }
     double last_jump_innov_us() const { return last_jump_innov_us_; }
     double jump_correction_us() const { return jump_correction_us_; }
     unsigned slope_freeze_s() const { return slope_freeze_s_; }
@@ -1028,7 +1023,8 @@ class ClockLock {
     unsigned prior_released_count_ = 0, stale_prior_streak_ = 0;
     unsigned acq_trap_count_ = 0; bool acq_giveup_ = false;
     unsigned trap_grace_s_ = 0;  // target-step trap exemption
-    unsigned jump_count_ = 0;
+    unsigned jump_count_ = 0, target_delta_count_ = 0;
+    double last_target_delta_us_ = 0;
     double last_jump_innov_us_ = 0, jump_correction_us_ = 0;
     unsigned slope_freeze_s_ = 0;
     AcqReason acq_reason_ = AcqReason::None;
