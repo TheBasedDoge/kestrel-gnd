@@ -31,8 +31,10 @@ inline int late_target_candidate_index(int pct) {
 
 struct LateTarget {
     static constexpr double kOffsetClampUs = 3000.0;  // +-3 ms
-    static constexpr double kSlewUsPerTick = 50.0;  // /5s =100/10s
-    static constexpr double kGainUsPerPpTick = 100.0;
+    static constexpr double kSlewLowerUsPerTick = 50.0;  // tighten slower
+    static constexpr double kSlewRaiseUsPerTick = 100.0;  // raise 2x (Alex)
+    static constexpr double kGainLowerUsPerPpTick = 100.0;
+    static constexpr double kGainRaiseUsPerPpTick = 200.0;
     static constexpr double kMinFill = 0.9;
     static constexpr unsigned kMaxFreezeCycles = 3;
     static constexpr unsigned kMaxClampTicks = 3;
@@ -102,7 +104,7 @@ struct LateTarget {
             out.state = State::WatchdogDisarm;
             out.hold_reason = why;
             const double before = offset_us_;
-            offset_us_ += std::clamp(-offset_us_, -kSlewUsPerTick, kSlewUsPerTick);
+            offset_us_ += std::clamp(-offset_us_, -kSlewLowerUsPerTick, kSlewRaiseUsPerTick);
             out.delta_us = offset_us_ - before;
             out.offset_us = offset_us_;
             if (offset_us_ == 0) { out.disarm = true; mode_pct_ = 0; disarm_ramp_ = false; }
@@ -137,11 +139,11 @@ struct LateTarget {
             out.state = State::Deadband; clamp_ticks_ = 0;
             return out;
         }
-        double delta = std::clamp(
-            (out.error_pp - std::copysign(out.deadband_pp,
-                                          out.error_pp)) *
-                kGainUsPerPpTick,
-            -kSlewUsPerTick, kSlewUsPerTick);
+        const double excess = out.error_pp -
+            std::copysign(out.deadband_pp, out.error_pp);
+        double delta = excess > 0
+            ? std::min(excess * kGainRaiseUsPerPpTick, kSlewRaiseUsPerTick)
+            : std::max(excess * kGainLowerUsPerPpTick, -kSlewLowerUsPerTick);
         const double before = offset_us_;
         offset_us_ = std::clamp(offset_us_ + delta,
                                 -kOffsetClampUs, kOffsetClampUs);

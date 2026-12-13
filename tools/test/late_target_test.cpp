@@ -45,14 +45,14 @@ int main() {
         LateTarget lt; lt.set_mode(2);
         auto o = lt.tick(good());
         CHECK(o.state == LateTarget::State::Slewing &&
-              o.offset_us == 50, "integral slew cap 50/5s");
+              o.offset_us == 100, "raise slew cap 100/5s asymmetric");
         auto in = good(); in.now_s += 5; in.late_frac = 0.022;
         o = lt.tick(in);
         CHECK(o.state == LateTarget::State::Deadband &&
-              o.offset_us == 50, "deadband holds");
+              o.offset_us == 100, "deadband holds");
         in.now_s += 5; in.late_frac = 0.0;
         o = lt.tick(in);
-        CHECK(o.offset_us == 0, "integral slew down");
+        CHECK(o.offset_us == 50, "lower slew 50 asymmetric");
     }
     {   // Holds: filling, degraded, manual phase, disagree.
         LateTarget lt; lt.set_mode(5);
@@ -71,7 +71,7 @@ int main() {
     }
     {   // Safety raise immediate + lowering pause, window-free.
         LateTarget lt; lt.set_mode(2);
-        for(int i=0;i<30;++i){auto g=good(); g.now_s+=i*5; lt.tick(g);} // offset 1500
+        for(int i=0;i<15;++i){auto g=good(); g.now_s+=i*5; lt.tick(g);} // offset 1500
         auto in = good(); in.now_s += 5;
         in.window_valid = false; in.fill = 0;
         in.severe_win = 25;
@@ -85,7 +85,7 @@ int main() {
         CHECK(o.offset_us == 1400, "lowering continues");
         in = good(); in.repeat_pct = 20; in.now_s += 5;
         o = lt.tick(in);
-        CHECK(o.offset_us == 1400, "repeat log-only no kickback");
+        CHECK(o.offset_us == 1500, "repeat log-only, raise slew only");
     }
     {   // Clamp watchdog + link loss + mode reset.
         LateTarget lt; lt.set_mode(2);
@@ -102,7 +102,7 @@ int main() {
     {   // Run92 safety once/episode, disturbance freeze no disarm.
         LateTarget lt; lt.set_mode(2);
         for(int i=0;i<5;++i){auto in=good(); in.now_s=1000+i*5; in.severe_win=25; lt.tick(in);}
-        CHECK(lt.offset_us()==0, "severe no kickback");
+        CHECK(lt.offset_us()==500, "severe no kickback, normal raise slew");
         LateTarget lf; lf.set_mode(2);
         for(int i=0;i<10;++i){auto in=good(); in.now_s=2000+i*5; in.inner_settled=false; lf.tick(in);
             in.inner_settled=true; lf.tick(in);}
