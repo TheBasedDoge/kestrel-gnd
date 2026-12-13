@@ -164,6 +164,17 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Predictive MCS: only where the air unit takes it (predict=1).
     if(linked && u.predict_mcs)
         choice("Predictive MCS",e.predict_mcs,true,true,table(air::kArPredictMcsVals,air::kArPredictMcsLabels,air::kArPredictMcsCount));
+    // Byte Cap: only where the air unit takes it (bytecap=1).
+    if(linked && u.byte_cap)
+        choice("Byte Cap",e.byte_cap,true,true,table(air::kArByteCapVals,air::kArByteCapLabels,air::kArByteCapCount));
+    // Decode Defer: ground only, always listed/editable (OFF
+    // must be reachable without a link; nothing is sent to the
+    // air unit either way).
+    choice("Decode Defer",e.decode_defer,true,true,table(air::kArDecodeDeferVals,air::kArDecodeDeferLabels,air::kArDecodeDeferCount));
+    { auto& rc = controls_["Decode Defer"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = e.decode_defer == 0 ? "Off is today's behaviour and log lines exactly."
+        : "SHADOW: ground log line only - was the previous bottom strip deferrable, centre reap by bottom overlap. No feed order changes, nothing dropped, nothing sent to the air unit."; }
     // E2E Timestamps: ground only, always listed/editable
     // (OFF must be reachable without a link; nothing is sent
     // to the air unit either way).
@@ -281,6 +292,8 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Chroma QP") encoder_.set_chroma_qp(value);
     else if(id=="Queue Reorder") encoder_.set_queue_reorder(value);
     else if(id=="Predictive MCS") encoder_.set_predict_mcs(value);
+    else if(id=="Byte Cap") encoder_.set_byte_cap(value);
+    else if(id=="Decode Defer") encoder_.set_decode_defer(value);
     else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
     else if(id=="Binned 544") encoder_.set_binned544(value);

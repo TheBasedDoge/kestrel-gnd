@@ -36,6 +36,7 @@
 #include <thread>
 #include <vector>
 #include "base/e2e_stats.hpp"
+#include "hal/decode_defer.hpp"
 #include "base/video_codec.hpp"
 #include "hal/strip_joiner.hpp"
 #include "hal/vdec.hpp"
@@ -121,6 +122,10 @@ private:
         int64_t flight = -1;   // the strip being decoded, and its buffer
         int flight_slot = -1;
         uint64_t flight_us = 0;
+        // Decode Defer shadow (run 68): the last completed
+        // flight's interval, for centre-reap overlap. Written
+        // SHADOW only; OFF never touches them.
+        uint64_t last_fed_us = 0, last_reap_us = 0;
         timing_stats timing{};
     };
     // A whole-picture buffer.
@@ -226,6 +231,18 @@ private:
     // E2E stage 1: queue->reap per strip (flight_us -> DQBUF
     // reap), sampled only while E2E LOG is on.
     e2e::Series reap_[kMax];
+    // Decode Defer shadow (run 68, hal/decode_defer.hpp):
+    // sampled only while SHADOW, printed in log_stats' window,
+    // reset with it. Classes at strip 0's feed (pics_ is that
+    // denominator); strip 1's deferrable count apart, as the
+    // qreorder shadow counts strip 1. Centre reap split by
+    // bottom-flight overlap - a correlation, never a gain.
+    unsigned long defer_pics_ = 0, defer_queued_ = 0, defer_inflight_ = 0,
+                  defer_done_ = 0, defer_older_ = 0, defer_keyframe_ = 0,
+                  defer_given_up_ = 0, defer_strip1_queued_ = 0,
+                  defer_strip1_pics_ = 0;
+    e2e::Series defer_age_, defer_concurrency_;
+    e2e::Series defer_centre_overlap_, defer_centre_clean_;
 };
 
 }  // namespace hal

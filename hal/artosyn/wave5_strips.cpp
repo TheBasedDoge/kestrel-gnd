@@ -781,6 +781,54 @@ bool Wave5Strips::exact_feed(int k) {
     d.flight_slot = s;
     d.flight_us = get_time_us();
     d.timing = p.timing;
+    // Decode Defer shadow (run 68): at a strip 0/1 feed, where
+    // was the previous picture's bottom strip? SHADOW only -
+    // OFF runs none of this and feeds in today's order either
+    // way (nothing here holds, drops or reorders a packet).
+    // Classes count at strip 0 (defer_pics_ the denominator);
+    // strip 1's deferrable count rides apart.
+    if (decode_defer::shadow_on() && k <= 1 && n_ >= 2 && k != n_ - 1) {
+        const int b = n_ - 1;
+        int64_t queued_pic = -1;
+        bool queued_key = false;
+        uint64_t queued_since = 0;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            if (!in_[b].packets.empty()) {
+                const Packet& q = in_[b].packets.front();
+                queued_pic = q.pts;
+                queued_key = q.timing.is_keyframe;
+                queued_since = q.timing.decode_start_us;
+            }
+        }
+        const decode_defer::Kind kind = decode_defer::classify(
+            p.pts, queued_pic, queued_key, dev_[b].flight);
+        if (k == 1) {
+            defer_strip1_pics_++;
+            if (kind == decode_defer::Kind::QueuedUnfed) defer_strip1_queued_++;
+        } else {
+            defer_pics_++;
+            switch (kind) {
+                case decode_defer::Kind::QueuedUnfed: {
+                    defer_queued_++;
+                    const uint64_t now = get_time_us();
+                    if (queued_since && now >= queued_since)
+                        defer_age_.add((uint32_t)(now - queued_since));
+                    for (const Slot& sl : slot_)
+                        if (sl.pic == p.pts - 1 && sl.given_up) defer_given_up_++;
+                    break;
+                }
+                case decode_defer::Kind::InFlight: defer_inflight_++; break;
+                case decode_defer::Kind::DoneAbsent: defer_done_++; break;
+                case decode_defer::Kind::Older: defer_older_++; break;
+                case decode_defer::Kind::Keyframe: defer_keyframe_++; break;
+            }
+            unsigned concurrency = 0;
+            for (int j = 0; j < n_ && j < kMax; j++)
+                if (dev_[j].flight >= 0) concurrency++;
+            defer_concurrency_.add(concurrency);
+        }
+    }
     return true;
 }
 
@@ -839,6 +887,29 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
     decode_us_ += now - d.flight_us;
     if (e2e::log_on() && k >= 0 && k < kMax && now >= d.flight_us)
         reap_[k].add((uint32_t)(now - d.flight_us));
+    // Decode Defer shadow (run 68): centre reap (strip 1 at 3+
+    // strips, strip 0 at 2 - the strip count rides the log
+    // line) split by whether a bottom flight overlapped it.
+    // The bottom interval is its current flight (reap still
+    // ahead, read as now) or its last completed one; at a
+    // picture period between bottom feeds, at most one bottom
+    // flight can overlap a centre flight, and it is one of
+    // those two. Correlation only - no gain is computed.
+    if (decode_defer::shadow_on() && n_ >= 2 && now >= d.flight_us) {
+        const int centre = n_ >= 3 ? 1 : 0;
+        const int b = n_ - 1;
+        if (k == centre && b != k) {
+            const Dev& bd = dev_[b];
+            const uint64_t b_fed = bd.flight >= 0 ? bd.flight_us : bd.last_fed_us;
+            const uint64_t b_reap = bd.flight >= 0 ? now : bd.last_reap_us;
+            const bool overlap = b_fed && b_reap &&
+                decode_defer::overlaps(d.flight_us, now, b_fed, b_reap);
+            (overlap ? defer_centre_overlap_ : defer_centre_clean_)
+                .add((uint32_t)(now - d.flight_us));
+        }
+        d.last_fed_us = d.flight_us;
+        d.last_reap_us = now;
+    }
     d.flight = -1;
     d.flight_slot = -1;
     last_frame_us_ = now;
@@ -1099,6 +1170,42 @@ void Wave5Strips::log_stats() {
                    reap_[k].pct_ms(900), reap_[k].pct_ms(990), reap_[k].pct_ms(1000));
         }
     }
+    // Decode Defer shadow (run 68): printed only in SHADOW
+    // with snapshots this window (OFF prints nothing - today
+    // exactly). Strip count, codec-clock setting and E2E state
+    // ride the line: none of the figures compare across those
+    // cells without them. Gate (pre-registered): proceed only
+    // if queued-unfed >=3% of pictures at range, centre reap
+    // p95 overlap exceeds clean by >=0.5 ms, and inflight does
+    // not dominate queued by >10:1; kill if queued <1%, the
+    // reap split differs <0.2 ms, or backlog is mostly older.
+    if (decode_defer::shadow_on() && defer_pics_) {
+        defer_age_.finalize();
+        defer_concurrency_.finalize();
+        defer_centre_overlap_.finalize();
+        defer_centre_clean_.finalize();
+        printf("strips: defer shadow pics %lu bottom queued-unfed %lu (age p50 %.2f p95 %.2f ms, given-up %lu) "
+               "inflight %lu done %lu older %lu keyframe %lu, strip1 queued-unfed %lu of %lu, "
+               "centre reap overlap n=%zu p50 %.2f p95 %.2f ms clean n=%zu p50 %.2f p95 %.2f ms, "
+               "concurrency p95 %.0f, waits %lu retire %lu, strips %d codec-clock %d e2e %d\n",
+               defer_pics_, defer_queued_, defer_age_.pct_ms(500), defer_age_.pct_ms(950),
+               defer_given_up_, defer_inflight_, defer_done_, defer_older_,
+               defer_keyframe_, defer_strip1_queued_, defer_strip1_pics_,
+               defer_centre_overlap_.n(), defer_centre_overlap_.pct_ms(500),
+               defer_centre_overlap_.pct_ms(950), defer_centre_clean_.n(),
+               defer_centre_clean_.pct_ms(500), defer_centre_clean_.pct_ms(950),
+               defer_concurrency_.n() ? (double)defer_concurrency_.pct(950) : -1.0,
+               waits_, incomplete_retire_, n_,
+               decode_defer::codec_clock_mhz().load(std::memory_order_relaxed),
+               e2e::log_on() ? 1 : 0);
+    }
+    defer_pics_ = defer_queued_ = defer_inflight_ = defer_done_ = 0;
+    defer_older_ = defer_keyframe_ = defer_given_up_ = 0;
+    defer_strip1_queued_ = defer_strip1_pics_ = 0;
+    defer_age_.clear();
+    defer_concurrency_.clear();
+    defer_centre_overlap_.clear();
+    defer_centre_clean_.clear();
     for (auto& r : reap_) r.clear();
     loops_ = 0;
     for (auto& w : woke_) w = 0;

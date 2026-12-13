@@ -76,6 +76,8 @@ struct Ar8030Config {
     int chroma_qp = 0;               // ar8030_chroma_qp: PPS chroma QP offset profile, sent once its info says chromaqp=1
     int queue_reorder = 0;           // ar8030_queue_reorder: queue reorder shadow, sent once its info says qreorder=1
     int predict_mcs = 0;             // ar8030_predict_mcs: predictive MCS shadow, sent once its info says predict=1
+    int byte_cap = 0;                // ar8030_byte_cap: byte cap shadow, sent once its info says bytecap=1
+    int decode_defer = 0;            // ar8030_decode_defer: Decode Defer 0 OFF / 1 SHADOW, ground only
     int e2e_ts = 0;                  // ar8030_e2e_ts: E2E Timestamps 0 OFF / 1 LOG / 2 OSD, ground only
     int hts_poke = 2240;             // TEMPORARY HTS poke: session-only, NOT read from settings, never resent
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1

@@ -33,6 +33,7 @@
 #include "radio/ar8030_sky.hpp"
 #include "radio/race_mode.hpp"
 #include "radio/predict_mcs.hpp"
+#include "hal/decode_defer.hpp"
 
 // Direct AR8030 video source.
 //
@@ -256,6 +257,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  chroma_qp;      // ar8030_chroma_qp: PPS chroma QP offset profile, sent when its info says chromaqp=1
         std::atomic<int>  queue_reorder;  // ar8030_queue_reorder: queue reorder shadow, sent when its info says qreorder=1
         std::atomic<int>  predict_mcs;    // ar8030_predict_mcs: predictive MCS shadow, sent when its info says predict=1
+        std::atomic<int>  byte_cap;       // ar8030_byte_cap: byte cap shadow, sent when its info says bytecap=1
         std::atomic<int>  hts_poke;       // TEMPORARY HTS poke: session-only, sent only when the row moves
         std::atomic<int>  binned544;      // ar8030_binned544: bench variant on/off, sent when its info says binned544=1
         std::atomic<int>  debug540;       // TEMPORARY ar8030_debug540 packed, sent when its info says debug540=1
@@ -293,6 +295,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_chroma_qp_{false};     // written by the info, read by apply()
         std::atomic<bool> air_takes_queue_reorder_{false}; // written by the info, read by apply()
         std::atomic<bool> air_takes_predict_{false};       // written by the info, read by apply()
+        std::atomic<bool> air_takes_byte_cap_{false};      // written by the info, read by apply()
         std::atomic<bool> air_takes_hts_poke_{false};     // TEMPORARY, written by the info, read by apply()
         // Its info said binned544=1: likewise a bool of its own.
         std::atomic<bool> air_takes_binned544_{false};      // written by the info, read by apply()
@@ -793,6 +796,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         uint32_t pic_enc_us_ = 0;        // and capture -> its first slice out of the encoder
         uint8_t pic_clock_q_ = 0;       // e2e::ClockQ of that picture's split
         std::atomic<int> e2e_ts{0};     // VIDEO > E2E Timestamps: 0 OFF, 1 LOG, 2 OSD (ground only)
+        std::atomic<int> decode_defer{0}; // VIDEO > Decode Defer: 0 OFF, 1 SHADOW (ground only)
         uint32_t hdr_height_ = 0, hdr_fps_ = 0;     // the picture size and rate the header says
         // The sensor's readout as the air unit says it (its info, "readout",
         // us; kestrel-air from 2026-10-12): used instead of the learned one,

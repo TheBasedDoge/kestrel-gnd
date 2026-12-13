@@ -118,6 +118,23 @@ inline constexpr Setting<int> ar8030_queue_reorder{"ar8030_queue_reorder", 0};
 // bitrate scale, Race untouched). Sent once its info says
 // predict=1 (the air records it for log context only).
 inline constexpr Setting<int> ar8030_predict_mcs{"ar8030_predict_mcs", 0};
+// VIDEO > Byte Cap (run 68, shadow stage): queue-aware
+// per-picture byte cap measurement (0: OFF, the default, today
+// exactly; 1: SHADOW - the air unit logs the would-be scale
+// grid from eff-age at strip 0's ring-put, joined to the
+// picture's bytes/queue realised; no bitrate scale is
+// applied). Actuation profiles are not offered in this build.
+// Sent once its info says bytecap=1. Gate/kill in
+// round12/tail-levers.md section 2.
+inline constexpr Setting<int> ar8030_byte_cap{"ar8030_byte_cap", 0};
+// VIDEO > Decode Defer (run 68, shadow stage): ground-only
+// decode scheduling measurement (0: OFF, the default, today
+// exactly; 1: SHADOW - at each strip 0/1 feed, where the
+// previous bottom strip was, plus centre reap by bottom
+// overlap; no feed order changes, nothing dropped). No sky
+// command, nothing sent to the air unit. Gate/kill in
+// round12/tail-levers.md section 1.
+inline constexpr Setting<int> ar8030_decode_defer{"ar8030_decode_defer", 0};
 // VIDEO > E2E Timestamps (run 64 stage 1, run 67 OSD):
 // ground-only end-to-end stage timing (0: OFF, the default -
 // today's behaviour and log lines exactly; 1: LOG - the

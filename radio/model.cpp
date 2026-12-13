@@ -103,6 +103,14 @@ Ticket EncoderPart::set_predict_mcs(int profile) {
     const CommandMsg m = m_.post(cmd::PredictMcs{profile});
     return ticket(m, std::get<cmd::PredictMcs>(m.c).profile);
 }
+Ticket EncoderPart::set_byte_cap(int profile) {
+    const CommandMsg m = m_.post(cmd::ByteCap{profile});
+    return ticket(m, std::get<cmd::ByteCap>(m.c).profile);
+}
+Ticket EncoderPart::set_decode_defer(int mode) {
+    const CommandMsg m = m_.post(cmd::DecodeDefer{mode});
+    return ticket(m, std::get<cmd::DecodeDefer>(m.c).mode);
+}
 Ticket EncoderPart::set_e2e_ts(int mode) {
     const CommandMsg m = m_.post(cmd::E2eTs{mode});
     return ticket(m, std::get<cmd::E2eTs>(m.c).mode);
@@ -232,6 +240,10 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_queue_reorder, a->profile); // sent when its info says qreorder=1
     } else if (const auto* a = std::get_if<cmd::PredictMcs>(&c)) {
         s.set(setting::ar8030_predict_mcs, a->profile);   // sent when its info says predict=1
+    } else if (const auto* a = std::get_if<cmd::ByteCap>(&c)) {
+        s.set(setting::ar8030_byte_cap, a->profile);      // sent when its info says bytecap=1
+    } else if (const auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
+        s.set(setting::ar8030_decode_defer, a->mode == 1 ? 1 : 0);  // ground only; never sent to the air unit
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
         s.set(setting::ar8030_e2e_ts, a->mode < 0 ? 0 : a->mode > 2 ? 2 : a->mode);  // ground only; never sent to the air unit
     } else if (std::get_if<cmd::HtsPoke>(&c)) {
@@ -349,6 +361,8 @@ void Model::held(const State& h) {
     encoder_s_.chroma_qp = h.chroma_qp;
     encoder_s_.queue_reorder = h.queue_reorder;
     encoder_s_.predict_mcs = h.predict_mcs;
+    encoder_s_.byte_cap = h.byte_cap;
+    encoder_s_.decode_defer = h.decode_defer;
     encoder_s_.e2e_ts = h.e2e_ts;
     encoder_s_.hts_poke = h.hts_poke;  // TEMPORARY, session-only
     encoder_s_.binned544 = h.binned544;

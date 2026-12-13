@@ -250,6 +250,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.chroma_qp=settings.get(radio::setting::ar8030_chroma_qp);
         o.link.queue_reorder=settings.get(radio::setting::ar8030_queue_reorder);
         o.link.predict_mcs=settings.get(radio::setting::ar8030_predict_mcs);
+        o.link.byte_cap=settings.get(radio::setting::ar8030_byte_cap);
+        o.link.decode_defer=settings.get(radio::setting::ar8030_decode_defer);
         o.link.e2e_ts=settings.get(radio::setting::ar8030_e2e_ts);
         o.link.hts_poke=2240;  // TEMPORARY HTS Poke: session-only, never from settings
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);

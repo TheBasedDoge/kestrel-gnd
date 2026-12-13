@@ -25,7 +25,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_floor_us(cfg.air_floor_us), uplink_(cfg.uplink), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
-      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(cfg.codec_clock), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
+      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(cfg.codec_clock), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -38,6 +38,10 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
     // the air unit.
     e2e_ts = e2e::clamp_mode(cfg.e2e_ts);
     e2e::mode().store(e2e_ts.load(), std::memory_order_relaxed);
+    // Decode Defer (run 68): ground-only shadow gate, applied
+    // here and on the menu command; nothing goes to the air.
+    decode_defer = decode_defer::clamp_mode(cfg.decode_defer);
+    decode_defer::mode().store(decode_defer.load(), std::memory_order_relaxed);
     if (cfg.peer) {
         peers_ = {*cfg.peer};
         session_peer_ = true;
@@ -66,6 +70,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
         printf("ar8030: codec clock %d MHz saved, 600 MHz gated out - clamped to 500 MHz\n", codec_clock.load());
         codec_clock = 500;
     }
+    decode_defer::codec_clock_mhz().store(codec_clock.load(), std::memory_order_relaxed);
     if (codec_clock.load() > 0) {
         if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
             fprintf(f, "%d\n", codec_clock.load());
@@ -87,7 +92,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 38, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 40, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -149,6 +154,7 @@ void Ar8030Link::apply(const radio::Command& c) {
         // air encoder when its info says codecclock=1, and again when
         // its kestrel-air starts again.
         codec_clock = a->mhz > 500 ? 500 : a->mhz;  // run 33: 600 gated out
+        decode_defer::codec_clock_mhz().store(codec_clock.load(), std::memory_order_relaxed);
         if (a->mhz > 500)
             printf("ar8030: codec clock %d MHz requested, 600 MHz gated out - clamped to 500 MHz\n", a->mhz);
         if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
@@ -222,6 +228,17 @@ void Ar8030Link::apply(const radio::Command& c) {
         // for its log context. Nothing actuates either end.
         predict_mcs = a->profile == 1 ? 1 : 0;
         request_setting(CAM_PREDICT, predict_mcs.load());
+    } else if (const auto* a = std::get_if<cmd::ByteCap>(&c)) {
+        // Shadow only (run 68): OFF today exactly, SHADOW log-only
+        // air-side. No actuation profile exists to send.
+        byte_cap = a->profile == 1 ? 1 : 0;
+        request_setting(CAM_BYTE_CAP, byte_cap.load());
+    } else if (const auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
+        // Ground only: the strips thread's shadow counters. No
+        // sky command, no feed order change, nothing dropped.
+        decode_defer = decode_defer::clamp_mode(a->mode);
+        decode_defer::mode().store(decode_defer.load(), std::memory_order_relaxed);
+        printf("ar8030: decode defer %s\n", decode_defer::mode_name(decode_defer.load()));
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
         // Ground only: the renderer's 5 s E2E line, and at
         // OSD the stats-screen block. No sky command, no air
@@ -349,6 +366,8 @@ radio::State Ar8030Link::held() const {
     s.chroma_qp = chroma_qp;
     s.queue_reorder = queue_reorder;
     s.predict_mcs = predict_mcs;
+    s.byte_cap = byte_cap;
+    s.decode_defer = decode_defer.load();
     s.e2e_ts = e2e_ts.load();
     s.hts_poke = hts_poke;  // TEMPORARY, session-only
     s.binned544 = binned544;

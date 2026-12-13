@@ -183,6 +183,12 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // info first says it takes it. The predictor
                 // runs here; the air actuates nothing.
                 CAM_PREDICT,
+                // Ours: Byte Cap profile, sky cmd 0x5e - a
+                // kestrel-air that says bytecap=1. Sent when
+                // asked (VIDEO > Byte Cap) and when its info
+                // first says it takes it. OFF is today exactly;
+                // SHADOW is log-only, no scale applied.
+                CAM_BYTE_CAP,
                 // Ours: the bench binned 960x544 variant, on/off, sky
                 // cmd 0x4e - a kestrel-air that says binned544=1. Sent
                 // when asked (VIDEO > Binned 544) and when its info
@@ -245,6 +251,8 @@ struct State {
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
     int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
+    int byte_cap = 0;              // byte cap shadow (0 OFF, 1 SHADOW)
+    int decode_defer = 0;          // Decode Defer (0 OFF, 1 SHADOW; ground only, no sky cmd)
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only, no sky cmd)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
@@ -268,7 +276,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.strip_overlap == b.strip_overlap && a.chroma_qp == b.chroma_qp && a.queue_reorder == b.queue_reorder && a.predict_mcs == b.predict_mcs && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.strip_overlap == b.strip_overlap && a.chroma_qp == b.chroma_qp && a.queue_reorder == b.queue_reorder && a.predict_mcs == b.predict_mcs && a.byte_cap == b.byte_cap && a.decode_defer == b.decode_defer && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.bw_auto == b.bw_auto && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -302,6 +310,8 @@ struct StripOverlap { int profile; };   // strip overlap rows (0: 16 today, 1: 8
 struct ChromaQp { int profile; };       // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
 struct QueueReorder { int profile; };   // queue reorder shadow (0 OFF, 1 SHADOW)
 struct PredictMcs { int profile; };     // predictive MCS shadow (0 OFF, 1 SHADOW)
+struct ByteCap { int profile; };        // byte cap shadow (0 OFF, 1 SHADOW)
+struct DecodeDefer { int mode; };       // Decode Defer (0 OFF, 1 SHADOW; ground only)
 struct E2eTs { int mode; };             // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
 struct Binned544 { int on; };           // the bench binned 960x544 variant (0: off, 1: on)
 struct Debug540 { int packed; };        // TEMPORARY debug540 packed variant+pokes
@@ -330,7 +340,8 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::HtsPoke, cmd::StripGeom,
                              cmd::SearchPrune, cmd::StripOverlap,
                              cmd::ChromaQp, cmd::QueueReorder,
-                             cmd::PredictMcs, cmd::E2eTs>;
+                             cmd::PredictMcs, cmd::ByteCap,
+                             cmd::DecodeDefer, cmd::E2eTs>;
 
 // A command as the radio's queue holds it: numbered in the order it was
 // asked (from 1; 0 is no command).
@@ -413,6 +424,11 @@ inline void normalize(Command& c) {
         a->profile = a->profile == 1 ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::PredictMcs>(&c)) {
         a->profile = a->profile == 1 ? 1 : 0;
+    } else if (auto* a = std::get_if<cmd::ByteCap>(&c)) {
+        // OFF / SHADOW only: no actuation profile exists yet.
+        a->profile = a->profile == 1 ? 1 : 0;
+    } else if (auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
+        a->mode = a->mode == 1 ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::E2eTs>(&c)) {
         // OFF / LOG only in stage 1 (no OSD value yet).
         a->mode = a->mode == 1 ? 1 : 0;

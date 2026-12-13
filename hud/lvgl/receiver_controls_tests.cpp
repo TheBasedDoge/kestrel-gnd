@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_strip_overlap(int v) override { return request(v); } Ticket set_chroma_qp(int v) override { return request(v); } Ticket set_queue_reorder(int v) override { return request(v); } Ticket set_predict_mcs(int v) override { return request(v); } Ticket set_e2e_ts(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_strip_overlap(int v) override { return request(v); } Ticket set_chroma_qp(int v) override { return request(v); } Ticket set_queue_reorder(int v) override { return request(v); } Ticket set_predict_mcs(int v) override { return request(v); } Ticket set_byte_cap(int v) override { return request(v); } Ticket set_decode_defer(int v) override { return request(v); } Ticket set_e2e_ts(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -260,14 +260,21 @@ int main() {
             // OFF first (today exactly), SHADOW only.
             check(!state.controls.count("Queue Reorder"),"Queue Reorder not listed without qreorder=1");
             check(!state.controls.count("Predictive MCS"),"Predictive MCS not listed without predict=1");
+            // Byte Cap (run 68): likewise gated (bytecap=1),
+            // after Predictive MCS, OFF first, SHADOW only.
+            // Decode Defer (run 68): ground only, always listed.
+            check(!state.controls.count("Byte Cap"),"Byte Cap not listed without bytecap=1");
+            check(state.controls.count("Decode Defer"),"Decode Defer listed without air caps");
             unit.value.loop_filter=true; unit.value.hts_poke=true;
             unit.value.strip_geom=true; unit.value.search_prune=true;
             unit.value.strip_overlap=true; unit.value.chroma_qp=true;
             unit.value.queue_reorder=true; unit.value.predict_mcs=true;
+            unit.value.byte_cap=true;
             encoder.value.loop_filter=0; encoder.value.hts_poke=2080;
             encoder.value.strip_geom=2; encoder.value.search_prune=3;
             encoder.value.strip_overlap=1; encoder.value.chroma_qp=2;
             encoder.value.queue_reorder=1; encoder.value.predict_mcs=1;
+            encoder.value.byte_cap=1; encoder.value.decode_defer=1;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
             const auto& lf=state.controls.at("Loop Filter");
             check(lf.enabled && lf.choices.size()==2 && lf.choices[0].value==1 &&
@@ -310,6 +317,16 @@ int main() {
                   pm.choices[0].label=="OFF" && pm.choices[1].value==1 &&
                   pm.choices[1].label=="SHADOW",
                   "Predictive MCS offers OFF/SHADOW where the air unit takes it");
+            const auto& bc=state.controls.at("Byte Cap");
+            check(bc.enabled && bc.choices.size()==2 && bc.choices[0].value==0 &&
+                  bc.choices[0].label=="OFF" && bc.choices[1].value==1 &&
+                  bc.choices[1].label=="SHADOW",
+                  "Byte Cap offers OFF/SHADOW where the air unit takes it");
+            const auto& dd=state.controls.at("Decode Defer");
+            check(dd.enabled && dd.choices.size()==2 && dd.choices[0].value==0 &&
+                  dd.choices[0].label=="OFF" && dd.choices[1].value==1 &&
+                  dd.choices[1].label=="SHADOW",
+                  "Decode Defer offers OFF/SHADOW without air caps");
             const auto rows_lf=model.rows(now);
             check(rows_lf[6].id=="Loop Filter" && rows_lf[6].value=="OFF" &&
                   rows_lf[7].id=="Strip Geom" && rows_lf[7].value=="FRONT2" &&
@@ -318,13 +335,14 @@ int main() {
                   rows_lf[10].id=="Chroma QP" && rows_lf[10].value=="+12" &&
                   rows_lf[11].id=="Queue Reorder" && rows_lf[11].value=="SHADOW" &&
                   rows_lf[12].id=="Predictive MCS" && rows_lf[12].value=="SHADOW" &&
-                  rows_lf[13].id=="HTS Poke" && rows_lf[13].value=="2080" &&
-                  rows_lf[14].id=="Ring Cap" &&
+                  rows_lf[13].id=="Byte Cap" && rows_lf[13].value=="SHADOW" &&
+                  rows_lf[14].id=="HTS Poke" && rows_lf[14].value=="2080" &&
+                  rows_lf[15].id=="Ring Cap" &&
                   rows_lf[6].editable && rows_lf[7].editable &&
                   rows_lf[8].editable && rows_lf[9].editable &&
                   rows_lf[10].editable && rows_lf[11].editable &&
-                  rows_lf[12].editable && rows_lf[13].editable,
-                  "Loop Filter, Strip Geom, Search Prune, Strip Overlap, Chroma QP, Queue Reorder, Predictive MCS and HTS Poke follow Strip Shape and show their values");
+                  rows_lf[12].editable && rows_lf[13].editable && rows_lf[14].editable,
+                  "Loop Filter, Strip Geom, Search Prune, Strip Overlap, Chroma QP, Queue Reorder, Predictive MCS, Byte Cap and HTS Poke follow Strip Shape and show their values");
             encoder.calls=0;
             controls.apply("Loop Filter",1,now);
             check(encoder.calls==1 && encoder.last==1,"Loop Filter asks the encoder for on/off");
@@ -349,6 +367,12 @@ int main() {
             encoder.calls=0;
             controls.apply("Predictive MCS",0,now);
             check(encoder.calls==1 && encoder.last==0,"Predictive MCS asks the encoder for OFF");
+            encoder.calls=0;
+            controls.apply("Byte Cap",1,now);
+            check(encoder.calls==1 && encoder.last==1,"Byte Cap asks the encoder for SHADOW");
+            encoder.calls=0;
+            controls.apply("Decode Defer",1,now);
+            check(encoder.calls==1 && encoder.last==1,"Decode Defer asks for SHADOW");
             // E2E Timestamps (run 64, OSD run 67): ground
             // only, always listed/editable, OFF/LOG/OSD, at
             // the end of VIDEO.
@@ -364,6 +388,7 @@ int main() {
             unit.value.strip_geom=false; unit.value.search_prune=false;
             unit.value.strip_overlap=false; unit.value.chroma_qp=false;
             unit.value.queue_reorder=false; unit.value.predict_mcs=false;
+            unit.value.byte_cap=false;
             ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Loop Filter"),"Loop Filter goes when loopfilter does");
             check(!state.controls.count("HTS Poke"),"HTS Poke goes when htspoke does");
@@ -373,6 +398,8 @@ int main() {
             check(!state.controls.count("Chroma QP"),"Chroma QP goes when chromaqp does");
             check(!state.controls.count("Queue Reorder"),"Queue Reorder goes when qreorder does");
             check(!state.controls.count("Predictive MCS"),"Predictive MCS goes when predict does");
+            check(!state.controls.count("Byte Cap"),"Byte Cap goes when bytecap does");
+            check(state.controls.count("Decode Defer"),"Decode Defer stays without air caps");
             encoder.calls=0; unit.value.rdo_skip=false; unit.value.strip_shape=false;
             ++unit.revision; controls.update(state,now);
             check(!state.controls.count("RDO Skip"),"RDO Skip goes when rdoskip does");

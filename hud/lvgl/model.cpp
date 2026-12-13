@@ -309,6 +309,20 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "flights; otherwise this closes as a measured no. Fly it with "
                 "Queue Reorder SHADOW and Debug Info on, settings noted. OFF is "
                 "the rollback."));
+        if (backend.controls.count("Byte Cap"))
+            result.insert(result.begin() + at++, unavailable("Byte Cap", "Byte Cap",
+                "SHADOW measurement only - no bitrate is capped. OFF is today's "
+                "behaviour exactly and the safe default. SHADOW makes the air unit "
+                "log, every 5 s, the scale a queue-aware byte cap would have asked "
+                "for at each picture (a knee/floor grid from queue age), joined to "
+                "that picture's bytes and queue time realised. No picture, timing "
+                "or bitrate change; safe to fly. Actuation is built only if a grid "
+                "cell binds at least 3% of pictures with bound queue p95 at least "
+                "2 ms on range flights and a bench step test shows the encoder "
+                "answering inside one picture; killed if queue age p99 stays under "
+                "4 ms at range. Fly it with Queue Reorder, Predictive MCS and "
+                "Decode Defer SHADOW, Debug Info on, settings noted - the air "
+                "log's bytecap shadow line carries them. OFF is the rollback."));
         if (backend.controls.count("HTS Poke"))
             result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
                 "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "
@@ -379,8 +393,20 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "the Ascent Lite lengthens a short one to a half-cycle indoors: up to 4 ms more at 60 Hz, "
                 "5 ms at 50 Hz, and more motion blur. No effect in bright light, or with Max Exposure under "
                 "10 ms (50 Hz) or 8 ms (60 Hz)."));
-        // Last VIDEO row, appended not inserted: an always-on
-        // diagnostic must not shift the camera rows above it.
+        // Last VIDEO rows, appended not inserted: always-on
+        // diagnostics must not shift the camera rows above.
+        if (backend.controls.count("Decode Defer"))
+            result.push_back(unavailable("Decode Defer", "Decode Defer",
+                "Ground-only SHADOW measurement - no decode order changes and "
+                "nothing is dropped. OFF is today's behaviour and log lines "
+                "exactly. SHADOW logs, every 5 s, how often the previous "
+                "picture's bottom strip was still queued unfed when a newer top "
+                "strip was fed (the only strips a future defer could hold), and "
+                "centre-strip decode time split by bottom-strip overlap. "
+                "Actuation is built only if deferrable reaches 3% of pictures "
+                "at range with overlap reap p95 at least 0.5 ms over clean; "
+                "killed under 1% or a split under 0.2 ms. Nothing is sent to "
+                "the air unit. OFF is the rollback."));
         if (backend.controls.count("E2E Timestamps"))
             result.push_back(unavailable("E2E Timestamps", "E2E Timestamps",
                 "Ground-only end-to-end stage timing. OFF is today's behaviour "

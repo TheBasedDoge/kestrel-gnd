@@ -28,6 +28,8 @@ struct EncoderState {
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
     int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
+    int byte_cap = 0;              // byte cap shadow (0 OFF, 1 SHADOW)
+    int decode_defer = 0;          // Decode Defer (0 OFF, 1 SHADOW; ground only)
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
@@ -205,6 +207,19 @@ static const int kArQueueReorderCount = 2;
 static const int kArPredictMcsVals[]     = { 0, 1 };
 static const char* kArPredictMcsLabels[] = { "OFF", "SHADOW" };
 static const int kArPredictMcsCount = 2;
+// Byte Cap (run 68, shadow): OFF is today exactly, SHADOW logs
+// the would-be scale grid air-side, no scale applied. No
+// actuation cell exists in this build. Only bytecap=1.
+static const int kArByteCapVals[]     = { 0, 1 };
+static const char* kArByteCapLabels[] = { "OFF", "SHADOW" };
+static const int kArByteCapCount = 2;
+// Decode Defer (run 68, shadow): ground-only gate
+// (ar8030_decode_defer; OFF: today's behaviour exactly,
+// SHADOW: deferrable-bottom + centre-reap overlap line in the
+// ground log). Nothing sent to the air unit either way.
+static const int kArDecodeDeferVals[]     = { 0, 1 };
+static const char* kArDecodeDeferLabels[] = { "OFF", "SHADOW" };
+static const int kArDecodeDeferCount = 2;
 // E2E Timestamps (run 64 stage 1, run 67 OSD): ground-only
 // gate (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG:
 // the renderer's 5 s per-strip stage line, OSD: LOG plus the
@@ -272,6 +287,8 @@ public:
     virtual Ticket set_chroma_qp(int profile) = 0;      // VIDEO > Chroma QP (one that says chromaqp=1)
     virtual Ticket set_queue_reorder(int profile) = 0;  // VIDEO > Queue Reorder (one that says qreorder=1)
     virtual Ticket set_predict_mcs(int profile) = 0;    // VIDEO > Predictive MCS (one that says predict=1)
+    virtual Ticket set_byte_cap(int profile) = 0;       // VIDEO > Byte Cap (one that says bytecap=1)
+    virtual Ticket set_decode_defer(int mode) = 0;      // VIDEO > Decode Defer (ground only)
     virtual Ticket set_e2e_ts(int mode) = 0;            // VIDEO > E2E Timestamps (ground only)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)

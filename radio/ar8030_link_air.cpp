@@ -811,6 +811,7 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_CHROMA_QP: cmd = sky::CMD_KA_CHROMA_QP; name = "chroma qp profile"; break;
             case CAM_QUEUE_REORDER: cmd = sky::CMD_KA_QUEUE_REORDER; name = "queue reorder profile"; break;
             case CAM_PREDICT: cmd = sky::CMD_KA_PREDICT; name = "predictive mcs profile"; break;
+            case CAM_BYTE_CAP: cmd = sky::CMD_KA_BYTE_CAP; name = "byte cap profile"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -958,6 +959,12 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Byte Cap likewise (bytecap=1): one byte profile; a
+        // saved OFF reaching it is today stated.
+        if (item.first == CAM_BYTE_CAP && !air_takes_byte_cap_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Binned 544 likewise (binned544=1): only to an air unit
         // whose info says it takes it. One byte, with those below;
         // a saved OFF reaching it is the scaler path stated.
@@ -1031,7 +1038,7 @@ void Ar8030Link::apply_pending_settings() {
                    item.first == CAM_LOOP_FILTER || item.first == CAM_STRIP_GEOM ||
                    item.first == CAM_SEARCH_PRUNE || item.first == CAM_STRIP_OVERLAP ||
                    item.first == CAM_CHROMA_QP || item.first == CAM_QUEUE_REORDER ||
-                   item.first == CAM_PREDICT ||
+                   item.first == CAM_PREDICT || item.first == CAM_BYTE_CAP ||
                    item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
@@ -1439,6 +1446,17 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (pr) request_setting(CAM_PREDICT, predict_mcs.load());
         }
     }
+    // Byte Cap (bytecap=1): likewise (UnitState.byte_cap).
+    {
+        bool bc = false;
+        for (const auto &e : kv)
+            if (e.first == "bytecap" && e.second == "1") bc = true;
+        if (bc != air_takes_byte_cap_) {
+            air_takes_byte_cap_ = bc;
+            model_.update_unit([&](air::UnitState &a) { a.byte_cap = bc; });
+            if (bc) request_setting(CAM_BYTE_CAP, byte_cap.load());
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1548,6 +1566,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_chroma_qp_) request_setting(CAM_CHROMA_QP, chroma_qp.load());
                 if (air_takes_queue_reorder_) request_setting(CAM_QUEUE_REORDER, queue_reorder.load());
                 if (air_takes_predict_) request_setting(CAM_PREDICT, predict_mcs.load());
+                if (air_takes_byte_cap_) request_setting(CAM_BYTE_CAP, byte_cap.load());
                 // TEMPORARY HTS Poke is NOT resent: the restarted
                 // air runs 2240, so the row resets to match.
                 if (hts_poke.load() != 2240)

@@ -240,6 +240,14 @@ enum Cmd : uint8_t {
                                   // 0x5d is the next free
                                   // command after Queue
                                   // Reorder's 0x5c.
+    CMD_KA_BYTE_CAP       = 0x5e,  // u8 profile: VIDEO > Byte
+                                  // Cap (0 OFF today, 1 SHADOW
+                                  // log-only would-be scale
+                                  // grid, no scale applied) -
+                                  // kestrel-air that says
+                                  // bytecap=1 in its info.
+                                  // 0x5e is the next free command
+                                  // after Predictive MCS's 0x5d.
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

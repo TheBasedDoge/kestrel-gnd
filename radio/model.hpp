@@ -77,6 +77,8 @@ public:
     Ticket set_chroma_qp(int profile) override;
     Ticket set_queue_reorder(int profile) override;
     Ticket set_predict_mcs(int profile) override;
+    Ticket set_byte_cap(int profile) override;
+    Ticket set_decode_defer(int mode) override;
     Ticket set_e2e_ts(int mode) override;
     Ticket set_hts_poke(int hts) override;  // TEMPORARY, session-only
     Ticket set_binned544(int on) override;
