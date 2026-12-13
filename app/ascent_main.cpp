@@ -244,6 +244,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.rdo_skip=settings.get(radio::setting::ar8030_rdo_skip);
         o.link.strip_shape=settings.get(radio::setting::ar8030_strip_shape);
         o.link.loop_filter=settings.get(radio::setting::ar8030_loop_filter);
+        o.link.strip_geom=settings.get(radio::setting::ar8030_strip_geom);
+        o.link.search_prune=settings.get(radio::setting::ar8030_search_prune);
         o.link.hts_poke=2240;  // TEMPORARY HTS Poke: session-only, never from settings
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
@@ -764,6 +766,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             else if (id=="RDO Skip") receiver.screen->note_pipeline_config_change(6);
             else if (id=="Strip Shape") receiver.screen->note_pipeline_config_change(7);
             else if (id=="Loop Filter") receiver.screen->note_pipeline_config_change(8);
+            else if (id=="Strip Geom") receiver.screen->note_pipeline_config_change(9);
+            else if (id=="Search Prune") receiver.screen->note_pipeline_config_change(10);
             return applied;
         };
         if (!o.preferences.empty())

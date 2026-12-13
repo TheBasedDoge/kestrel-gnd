@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -245,8 +245,15 @@ int main() {
             // after Strip Shape, ON/2240 first (today exactly).
             check(!state.controls.count("Loop Filter"),"Loop Filter not listed without loopfilter=1");
             check(!state.controls.count("HTS Poke"),"HTS Poke not listed without htspoke=1");
+            // Strip Geom / Search Prune (run 63): likewise gated
+            // (stripgeom=1 / searchprune=1), after Loop Filter,
+            // CURRENT first (today exactly).
+            check(!state.controls.count("Strip Geom"),"Strip Geom not listed without stripgeom=1");
+            check(!state.controls.count("Search Prune"),"Search Prune not listed without searchprune=1");
             unit.value.loop_filter=true; unit.value.hts_poke=true;
+            unit.value.strip_geom=true; unit.value.search_prune=true;
             encoder.value.loop_filter=0; encoder.value.hts_poke=2080;
+            encoder.value.strip_geom=2; encoder.value.search_prune=3;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
             const auto& lf=state.controls.at("Loop Filter");
             check(lf.enabled && lf.choices.size()==2 && lf.choices[0].value==1 &&
@@ -259,22 +266,44 @@ int main() {
                   hp.choices[7].label=="1960" &&
                   hp.reason.find("Camera Lock must be OFF")!=std::string::npos,
                   "HTS Poke offers 2240..1960 with the Camera Lock warning");
+            const auto& geom=state.controls.at("Strip Geom");
+            check(geom.enabled && geom.choices.size()==3 && geom.choices[0].value==0 &&
+                  geom.choices[0].label=="CURRENT" && geom.choices[1].label=="FRONT1" &&
+                  geom.choices[2].label=="FRONT2",
+                  "Strip Geom offers CURRENT/FRONT1/FRONT2 where the air unit takes it");
+            const auto& prune=state.controls.at("Search Prune");
+            check(prune.enabled && prune.choices.size()==4 && prune.choices[0].value==0 &&
+                  prune.choices[0].label=="CURRENT" && prune.choices[1].label=="MERGE1" &&
+                  prune.choices[2].label=="TMVP0" && prune.choices[3].label=="BOTH",
+                  "Search Prune offers CURRENT/MERGE1/TMVP0/BOTH where the air unit takes it");
             const auto rows_lf=model.rows(now);
             check(rows_lf[6].id=="Loop Filter" && rows_lf[6].value=="OFF" &&
-                  rows_lf[7].id=="HTS Poke" && rows_lf[7].value=="2080" &&
-                  rows_lf[8].id=="Ring Cap" &&
-                  rows_lf[6].editable && rows_lf[7].editable,
-                  "Loop Filter and HTS Poke follow Strip Shape and show their values");
+                  rows_lf[7].id=="Strip Geom" && rows_lf[7].value=="FRONT2" &&
+                  rows_lf[8].id=="Search Prune" && rows_lf[8].value=="BOTH" &&
+                  rows_lf[9].id=="HTS Poke" && rows_lf[9].value=="2080" &&
+                  rows_lf[10].id=="Ring Cap" &&
+                  rows_lf[6].editable && rows_lf[7].editable &&
+                  rows_lf[8].editable && rows_lf[9].editable,
+                  "Loop Filter, Strip Geom, Search Prune and HTS Poke follow Strip Shape and show their values");
             encoder.calls=0;
             controls.apply("Loop Filter",1,now);
             check(encoder.calls==1 && encoder.last==1,"Loop Filter asks the encoder for on/off");
             encoder.calls=0;
             controls.apply("HTS Poke",2240,now);
             check(encoder.calls==1 && encoder.last==2240,"HTS Poke asks the encoder for the HTS");
+            encoder.calls=0;
+            controls.apply("Strip Geom",1,now);
+            check(encoder.calls==1 && encoder.last==1,"Strip Geom asks the encoder for the profile");
+            encoder.calls=0;
+            controls.apply("Search Prune",2,now);
+            check(encoder.calls==1 && encoder.last==2,"Search Prune asks the encoder for the profile");
             encoder.calls=0; unit.value.loop_filter=false; unit.value.hts_poke=false;
+            unit.value.strip_geom=false; unit.value.search_prune=false;
             ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Loop Filter"),"Loop Filter goes when loopfilter does");
             check(!state.controls.count("HTS Poke"),"HTS Poke goes when htspoke does");
+            check(!state.controls.count("Strip Geom"),"Strip Geom goes when stripgeom does");
+            check(!state.controls.count("Search Prune"),"Search Prune goes when searchprune does");
             encoder.calls=0; unit.value.rdo_skip=false; unit.value.strip_shape=false;
             ++unit.revision; controls.update(state,now);
             check(!state.controls.count("RDO Skip"),"RDO Skip goes when rdoskip does");

@@ -805,6 +805,8 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_STRIP_SHAPE: cmd = sky::CMD_KA_STRIP_SHAPE; name = "strip shape profile"; break;
             case CAM_LOOP_FILTER: cmd = sky::CMD_KA_LOOP_FILTER; name = "loop filter on/off"; break;
             case CAM_HTS_POKE: cmd = sky::CMD_KA_HTS_POKE; name = "hts poke"; break;  // TEMPORARY
+            case CAM_STRIP_GEOM: cmd = sky::CMD_KA_STRIP_GEOM; name = "strip geom profile"; break;
+            case CAM_SEARCH_PRUNE: cmd = sky::CMD_KA_SEARCH_PRUNE; name = "search prune profile"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -917,6 +919,18 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Strip Geom likewise (stripgeom=1): one byte profile; a
+        // saved CURRENT reaching it is today's split stated.
+        if (item.first == CAM_STRIP_GEOM && !air_takes_strip_geom_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Search Prune likewise (searchprune=1): one byte
+        // profile; a saved CURRENT reaching it is vendor stated.
+        if (item.first == CAM_SEARCH_PRUNE && !air_takes_search_prune_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Binned 544 likewise (binned544=1): only to an air unit
         // whose info says it takes it. One byte, with those below;
         // a saved OFF reaching it is the scaler path stated.
@@ -987,7 +1001,8 @@ void Ar8030Link::apply_pending_settings() {
                    item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
                    item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
                    item.first == CAM_RDO_SKIP || item.first == CAM_STRIP_SHAPE ||
-                   item.first == CAM_LOOP_FILTER ||
+                   item.first == CAM_LOOP_FILTER || item.first == CAM_STRIP_GEOM ||
+                   item.first == CAM_SEARCH_PRUNE ||
                    item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
@@ -1313,6 +1328,35 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             model_.update_unit([&](air::UnitState &a) { a.hts_poke = hp; });
         }
     }
+    // Strip Geom (stripgeom=1): likewise a bool of its own. The
+    // saved value (CURRENT by default) is sent when its info
+    // first says it takes it, so a relink restores it without the
+    // menu being touched; the menu row is gated on it
+    // (UnitState.strip_geom).
+    {
+        bool sg = false;
+        for (const auto &e : kv)
+            if (e.first == "stripgeom" && e.second == "1") sg = true;
+        if (sg != air_takes_strip_geom_) {
+            air_takes_strip_geom_ = sg;
+            model_.update_unit([&](air::UnitState &a) { a.strip_geom = sg; });
+            if (sg) request_setting(CAM_STRIP_GEOM, strip_geom.load());
+        }
+    }
+    // Search Prune (searchprune=1): likewise a bool of its own.
+    // The saved value (CURRENT by default) is sent when its info
+    // first says it takes it; the menu row is gated on it
+    // (UnitState.search_prune).
+    {
+        bool sp = false;
+        for (const auto &e : kv)
+            if (e.first == "searchprune" && e.second == "1") sp = true;
+        if (sp != air_takes_search_prune_) {
+            air_takes_search_prune_ = sp;
+            model_.update_unit([&](air::UnitState &a) { a.search_prune = sp; });
+            if (sp) request_setting(CAM_SEARCH_PRUNE, search_prune.load());
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1416,6 +1460,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_rdo_skip_) request_setting(CAM_RDO_SKIP, rdo_skip.load());
                 if (air_takes_strip_shape_) request_setting(CAM_STRIP_SHAPE, strip_shape.load());
                 if (air_takes_loop_filter_) request_setting(CAM_LOOP_FILTER, loop_filter.load());
+                if (air_takes_strip_geom_) request_setting(CAM_STRIP_GEOM, strip_geom.load());
+                if (air_takes_search_prune_) request_setting(CAM_SEARCH_PRUNE, search_prune.load());
                 // TEMPORARY HTS Poke is NOT resent: the restarted
                 // air runs 2240, so the row resets to match.
                 if (hts_poke.load() != 2240)

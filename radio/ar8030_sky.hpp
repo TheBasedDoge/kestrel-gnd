@@ -184,6 +184,25 @@ enum Cmd : uint8_t {
                                   // command after Loop Filter's 0x56.
                                   // Remove with the stage-2 driver
                                   // setting.
+    CMD_KA_STRIP_GEOM     = 0x58,  // u8 profile: VIDEO > Strip
+                                  // Geom, the strip CTU-row split
+                                  // at 1080p 4 strips (0 CURRENT
+                                  // 5/4/4/4 today, 1 FRONT1
+                                  // 4/4/4/5, 2 FRONT2 3/4/5/5) -
+                                  // kestrel-air that says
+                                  // stripgeom=1 in its info; a
+                                  // change recreates its encoder
+                                  // channel. 0x58 is the next free
+                                  // command after HTS Poke's 0x57.
+    CMD_KA_SEARCH_PRUNE   = 0x59,  // u8 profile: VIDEO > Search
+                                  // Prune stage 1 (0 CURRENT
+                                  // vendor, 1 MERGE1, 2 TMVP0, 3
+                                  // BOTH) - kestrel-air that says
+                                  // searchprune=1 in its info; a
+                                  // change recreates its encoder
+                                  // channel. 0x59 is the next free
+                                  // command after Strip Geom's
+                                  // 0x58.
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

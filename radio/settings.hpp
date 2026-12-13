@@ -77,6 +77,21 @@ inline constexpr Setting<int> ar8030_strip_shape{"ar8030_strip_shape", 0};
 // already off either way). A change recreates the air encoder
 // channel. Sent once its info says loopfilter=1.
 inline constexpr Setting<int> ar8030_loop_filter{"ar8030_loop_filter", 1};
+// VIDEO > Strip Geom (run 63): the strip CTU-row split at 1080p 4
+// strips (0: CURRENT, the default, today's 5/4/4/4 exactly; 1:
+// FRONT1 4/4/4/5, 2: FRONT2 3/4/5/5 - front-loaded toward the
+// rows the beam reaches first, last strip's coded height grows
+// 264 -> 328). Other modes stay CURRENT air-side whatever this
+// says. A change recreates the air encoder channel. Sent once its
+// info says stripgeom=1.
+inline constexpr Setting<int> ar8030_strip_geom{"ar8030_strip_geom", 0};
+// VIDEO > Search Prune (run 63, stage 1): air encoder search
+// pruning (0: CURRENT, the default, vendor search with both
+// controls untouched; 1: MERGE1 merge candidates 2->1, 2: TMVP0
+// temporal MV prediction off, 3: BOTH). Sequence-init controls; a
+// change recreates the air encoder channel. Sent once its info
+// says searchprune=1.
+inline constexpr Setting<int> ar8030_search_prune{"ar8030_search_prune", 0};
 // VIDEO > HTS Poke (run 62) deliberately has NO setting here: it
 // is a session-only bench poke (2240 normal at every start, never
 // saved, never resent - a saved trim would reapply uncommanded at

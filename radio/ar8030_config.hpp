@@ -70,6 +70,8 @@ struct Ar8030Config {
     int rdo_skip = 0;                // ar8030_rdo_skip: Wave5 rdo_skip on/off, sent once its info says rdoskip=1
     int strip_shape = 0;             // ar8030_strip_shape: per-strip bitrate profile, sent once its info says stripshape=1
     int loop_filter = 1;             // ar8030_loop_filter: HEVC loop filter on/off, sent once its info says loopfilter=1
+    int strip_geom = 0;              // ar8030_strip_geom: strip CTU-row split, sent once its info says stripgeom=1
+    int search_prune = 0;            // ar8030_search_prune: encoder search prune, sent once its info says searchprune=1
     int hts_poke = 2240;             // TEMPORARY HTS poke: session-only, NOT read from settings, never resent
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1
     int debug540 = 0;                // TEMPORARY ar8030_debug540 packed variant+pokes, sent once its info says debug540=1

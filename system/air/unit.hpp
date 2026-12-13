@@ -104,6 +104,8 @@ struct UnitState {
     bool rdo_skip = false;       // takes VIDEO > RDO Skip (its info's rdoskip=1)
     bool strip_shape = false;    // takes VIDEO > Strip Shape live (its info's stripshape=1)
     bool loop_filter = false;    // takes VIDEO > Loop Filter (its info's loopfilter=1)
+    bool strip_geom = false;     // takes VIDEO > Strip Geom (its info's stripgeom=1)
+    bool search_prune = false;   // takes VIDEO > Search Prune (its info's searchprune=1)
     bool hts_poke = false;       // TEMPORARY: takes VIDEO > HTS Poke (its info's htspoke=1, sc231ai only)
     bool binned544 = false;      // takes VIDEO > Binned 544 (its info's binned544=1)
     bool debug540 = false;       // TEMPORARY: takes the debug540 rows (its info's debug540=1)

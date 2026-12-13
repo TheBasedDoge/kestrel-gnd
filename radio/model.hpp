@@ -71,6 +71,8 @@ public:
     Ticket set_rdo_skip(int on) override;
     Ticket set_strip_shape(int profile) override;
     Ticket set_loop_filter(int on) override;
+    Ticket set_strip_geom(int profile) override;
+    Ticket set_search_prune(int profile) override;
     Ticket set_hts_poke(int hts) override;  // TEMPORARY, session-only
     Ticket set_binned544(int on) override;
     Ticket set_debug540(int packed) override;  // TEMPORARY debug540

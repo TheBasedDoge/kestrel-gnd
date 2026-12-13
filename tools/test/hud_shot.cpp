@@ -114,6 +114,8 @@ struct FakeEncoder : Fake<air::Encoder> {
     Ticket set_strip_shape(int p) override { return ask(p); }
     Ticket set_loop_filter(int on) override { return ask(on); }
     Ticket set_hts_poke(int h) override { return ask(h); }  // TEMPORARY
+    Ticket set_strip_geom(int p) override { return ask(p); }
+    Ticket set_search_prune(int p) override { return ask(p); }
     Ticket set_codec_clock(int mhz) override { return ask(mhz); }
     Ticket set_binned544(int on) override { return ask(on); }
     Ticket set_debug540(int packed) override { return ask(packed); }  // TEMPORARY

@@ -146,6 +146,12 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Loop Filter: only where the air unit takes it (loopfilter=1).
     if(linked && u.loop_filter)
         choice("Loop Filter",e.loop_filter,true,true,table(air::kArLoopFilterVals,air::kArLoopFilterLabels,air::kArLoopFilterCount));
+    // Strip Geom: only where the air unit takes it (stripgeom=1).
+    if(linked && u.strip_geom)
+        choice("Strip Geom",e.strip_geom,true,true,table(air::kArStripGeomVals,air::kArStripGeomLabels,air::kArStripGeomCount));
+    // Search Prune: only where the air unit takes it (searchprune=1).
+    if(linked && u.search_prune)
+        choice("Search Prune",e.search_prune,true,true,table(air::kArSearchPruneVals,air::kArSearchPruneLabels,air::kArSearchPruneCount));
     // TEMPORARY HTS Poke: only where the air unit takes it
     // (htspoke=1, sc231ai only). Session-only; the reason carries
     // the warning where it is seen before the row moves.
@@ -248,6 +254,8 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="RDO Skip") encoder_.set_rdo_skip(value);
     else if(id=="Strip Shape") encoder_.set_strip_shape(value);
     else if(id=="Loop Filter") encoder_.set_loop_filter(value);
+    else if(id=="Strip Geom") encoder_.set_strip_geom(value);
+    else if(id=="Search Prune") encoder_.set_search_prune(value);
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
     else if(id=="Binned 544") encoder_.set_binned544(value);
     // TEMPORARY debug540: merge the row's field into the packed value.

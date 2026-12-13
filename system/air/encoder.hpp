@@ -22,6 +22,8 @@ struct EncoderState {
     int strip_shape = 0;           // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
     int loop_filter = 1;           // HEVC deblocking loop filter (1: on/today, 0: off)
     int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal; session-only, never saved)
+    int strip_geom = 0;            // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
+    int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -151,6 +153,24 @@ static const int kArLoopFilterCount = 2;
 static const int kArHtsPokeVals[]     = { 2240, 2200, 2160, 2120, 2080, 2040, 2000, 1960 };
 static const char* kArHtsPokeLabels[] = { "2240", "2200", "2160", "2120", "2080", "2040", "2000", "1960" };
 static const int kArHtsPokeCount = 8;
+// Strip Geom (run 63): the strip CTU-row split at 1080p 4 strips
+// (ar8030_strip_geom; CURRENT: today's 5/4/4/4 exactly). FRONT1
+// 4/4/4/5 / FRONT2 3/4/5/5 front-load the strips the beam reaches
+// first; the last strip's coded height grows 264 -> 328 rows. A
+// change recreates the air encoder channel. Only an air unit that
+// says stripgeom=1.
+static const int kArStripGeomVals[]     = { 0, 1, 2 };
+static const char* kArStripGeomLabels[] = { "CURRENT", "FRONT1", "FRONT2" };
+static const int kArStripGeomCount = 3;
+// Search Prune (run 63, stage 1): air encoder search pruning
+// (ar8030_search_prune; CURRENT: vendor search, both controls
+// untouched). MERGE1 caps merge candidates 2->1, TMVP0 turns
+// temporal MV prediction off, BOTH is both. A change recreates
+// the air encoder channel. Only an air unit that says
+// searchprune=1.
+static const int kArSearchPruneVals[]     = { 0, 1, 2, 3 };
+static const char* kArSearchPruneLabels[] = { "CURRENT", "MERGE1", "TMVP0", "BOTH" };
+static const int kArSearchPruneCount = 4;
 
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
@@ -204,6 +224,8 @@ public:
     virtual Ticket set_strip_shape(int profile) = 0;    // VIDEO > Strip Shape (one that says stripshape=1)
     virtual Ticket set_loop_filter(int on) = 0;         // VIDEO > Loop Filter (one that says loopfilter=1)
     virtual Ticket set_hts_poke(int hts) = 0;           // TEMPORARY VIDEO > HTS Poke (one that says htspoke=1)
+    virtual Ticket set_strip_geom(int profile) = 0;     // VIDEO > Strip Geom (one that says stripgeom=1)
+    virtual Ticket set_search_prune(int profile) = 0;   // VIDEO > Search Prune (one that says searchprune=1)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)

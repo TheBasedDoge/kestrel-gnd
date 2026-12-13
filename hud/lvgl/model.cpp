@@ -226,6 +226,34 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "(a brief picture break) - bench/pre-flight, not in-flight flipping. "
                 "Judge it on the air log's strip encode line (lf 1/0, mean/min, coded "
                 "KB) plus span/glass, ON-OFF-ON in one session. ON is the rollback."));
+        if (backend.controls.count("Strip Geom"))
+            result.insert(result.begin() + at++, unavailable("Strip Geom", "Strip Geom",
+                "Strip heights at 1080p 4 strips. CURRENT is today's 5/4/4/4 CTU-row "
+                "split exactly (coded 336/288/288/264). FRONT1 4/4/4/5 and FRONT2 "
+                "3/4/5/5 front-load the strips the beam reaches first - centre "
+                "encode-out about 1/2 ms earlier in the model - but the last strip "
+                "grows to 328 coded rows, so judge margin and severe tears at fixed "
+                "phase, not span (span grows by design). FRONT1 joins at row 512, "
+                "just above centre: check the seam on a horizon; FRONT2 joins keep "
+                "off centre. Other modes stay CURRENT. A change recreates the "
+                "encoder channel (a brief picture break) - bench/pre-flight, and "
+                "not mid-recording (strip tracks size from the SPS). Judge on the "
+                "air log's strip encode line (geom, per-strip mean/min, coded KB) "
+                "plus margin/severe/glass, CURRENT-FRONT-CURRENT. CURRENT is the "
+                "rollback."));
+        if (backend.controls.count("Search Prune"))
+            result.insert(result.begin() + at++, unavailable("Search Prune", "Search Prune",
+                "Air encoder search pruning. CURRENT is vendor search exactly (both "
+                "controls untouched) and the safe default. MERGE1 caps merge "
+                "candidates 2 to 1, TMVP0 turns temporal MV prediction off, BOTH "
+                "is both - each trims mode-decision work on inter blocks. Judge "
+                "quality on a complex high-motion scene (foliage, fast pan), not "
+                "a static room; the rate control pays in QP at the same bitrate. "
+                "A change recreates the encoder channel (a brief picture break) - "
+                "bench/pre-flight, not in-flight flipping. Judge it on the air "
+                "log's strip encode line (prune, mean/min, coded KB) plus glass, "
+                "CURRENT-cell-CURRENT in one session, Shape/Geom/RDO pinned. "
+                "CURRENT is the rollback."));
         if (backend.controls.count("HTS Poke"))
             result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
                 "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "

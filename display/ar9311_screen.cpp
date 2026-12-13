@@ -2081,7 +2081,7 @@ class Ar9311Screen final : public PlaneScreen {
     // code, the tick resets the fits before feeding that
     // second's straddling samples (see lsq_config_pending_).
     void note_pipeline_config_change(int code) override {
-        if (code >= 1 && code <= 8) lsq_config_pending_.store(code);
+        if (code >= 1 && code <= 10) lsq_config_pending_.store(code);
     }
     // Tear Fallback: the tick reads the atomic within a second.
     // OFF never trips degraded and restores a hold in progress
