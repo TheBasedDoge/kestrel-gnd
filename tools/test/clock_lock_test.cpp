@@ -963,6 +963,19 @@ int main() {
               "stale prior released");
         CHECK(std::fabs(ls.base_ppm() + 160) < 20,
               "base converges after release (%.1f)", ls.base_ppm());
+        // Run 80 baseline: no saved rate -> -210/60 prior,
+        // trim/base seeded there, NOT estimated, shadow
+        // untrusted (baseline is logged centre, not a
+        // measurement of this boot).
+        ClockLock lb0(0);
+        lb0.set_beam_race(true);
+        lb0.set_settle_mode(2);
+        lb0.seed_baseline_rate();
+        CHECK(lb0.trim_ppm() == -210 && lb0.base_ppm() == -210 &&
+              lb0.prior_ppm() == -210 && lb0.prior_sigma_ppm() == 60 &&
+              !lb0.estimated() && !lb0.settle_track(),
+              "baseline seed -210/60 unestimated (trim %.1f base %.1f sigma %.0f)",
+              lb0.trim_ppm(), lb0.base_ppm(), lb0.prior_sigma_ppm());
         // Cold prior converges faster than today's blend.
         auto cold_time = [](int mode) {
             ClockLock l(0);

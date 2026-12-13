@@ -679,7 +679,13 @@ class Ar9311Screen final : public PlaneScreen {
         }
         for (auto it = saved_rates_.begin(); it != saved_rates_.end();)
             it = std::llabs(it->second) < 290000 ? std::next(it) : saved_rates_.erase(it);  // run 79: clamp-censored saved rate is poison, drop it
-        if (saved_rates_.count("default")) ppm = saved_rates_["default"] / 1000.0;
+        const bool have_saved = saved_rates_.count("default") != 0;
+        // Run 80: deterministic sane baseline, not 0 ppm.
+        // Logged camera rate -160..-260 ppm; starting trim
+        // at 0 guaranteed a long acquisition slew and the
+        // encoder-tear transient on every goggle restart.
+        ppm = have_saved ? saved_rates_["default"] / 1000.0
+                         : display::ClockLock::kBaselineRatePpm;
         // A fresh lock: the beam-race mode the startup path already applied
         // (or the menu, before a restart) survives it, or the lock would
         // silently fall back to the whole-picture target while the screen
@@ -694,8 +700,10 @@ class Ar9311Screen final : public PlaneScreen {
         // sigma 30) instead of blending the first noisy fit away
         // from a good prior.
         clock_lock_.set_settle_mode(settle_mode_.load());
-        if (settle_mode_.load() == 2 && saved_rates_.count("default"))
+        if (settle_mode_.load() == 2 && have_saved)
             clock_lock_.seed_saved_rate(ppm);
+        else if (settle_mode_.load() == 2)
+            clock_lock_.seed_baseline_rate();
         clock_lock_.set_estimator(estimator_mode_.load() == 1
             ? display::ClockLock::Estimator::Lsq4
             : display::ClockLock::Estimator::Current);
@@ -713,7 +721,7 @@ class Ar9311Screen final : public PlaneScreen {
         ramp_start_us_ = 0;
         write_trim(ppm);
         printf("screen lock: pixel clock trim %+.1f ppm at start (%s)\n", ppm,
-               ppm != 0 ? "saved" : "none saved");
+               have_saved ? "saved, validated" : "baseline -210/60, none saved");
     }
     // A second with no judgement (too few pictures, or not 1:1 - the
     // 720p90 mode, a link drop): camera lock cannot hold a grid it
@@ -784,7 +792,8 @@ class Ar9311Screen final : public PlaneScreen {
                        source_.c_str(), ppm, clock_lock_.trim_ppm());
             } else {
                 clock_lock_.reset();
-                printf("screen lock: air unit %s, camera rate not known yet\n", source_.c_str());
+                if (settle_mode_.load() == 2) clock_lock_.seed_baseline_rate();
+                printf("screen lock: air unit %s, camera rate not known yet (baseline prior -210/60)\n", source_.c_str());
             }
         }
         std::vector<uint64_t> ready;

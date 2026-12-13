@@ -863,6 +863,23 @@ class ClockLock {
     // trim seed from it estimated, prior sigma 30 - the
     // first noisy fit no longer blends a good prior away.
     // Screen thread (clock_lock_start).
+    // Run 80 sane baseline from 2026-12-12 logged flights:
+    // this air unit's camera rate measured -160..-260 ppm
+    // (good SCHED flight ~-190, frozen-base log prior -211).
+    // Centre -210, sigma 60 covers the logged range. Used
+    // only when no validated saved rate exists; it is a
+    // prior, never marked estimated, never seeds shadow,
+    // and a tight fit releases it like any prior.
+    static constexpr double kBaselineRatePpm = -210;
+    static constexpr double kBaselineSigmaPpm = 60;
+    void seed_baseline_rate() {
+        base_ = trim_ = kBaselineRatePpm;
+        estimated_ = false;
+        seed_prior(base_, kBaselineSigmaPpm);
+        shadow_base_ppm_ = base_;
+        shadow_estimated_ = false;
+        enter_acquire();
+    }
     void seed_saved_rate(double ppm) {
         base_ = trim_ = clamp_trim(ppm);
         // Run 79: a saved rate at the clamp is censored/poisoned
