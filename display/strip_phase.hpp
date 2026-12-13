@@ -53,7 +53,7 @@ struct StripPhaseStats {
     unsigned missing[kStrips] = {};      // expected strip, no done stamp
     unsigned invalid = 0;                // stamps refused (see above)
     unsigned pictures = 0;               // pictures offered
-    unsigned boundary_pics = 0;          // vblank rolled (phase0 > refresh/2)
+    unsigned boundary_pics = 0;          // anchor rolled (phase0 > refresh), unwrapped
 
     void reserve(size_t n) {
         for (auto& v : phase) v.reserve(n);
@@ -71,27 +71,34 @@ struct StripPhaseStats {
     void add_picture(uint64_t vblank_us, const uint32_t* rows,
                      const uint64_t* done_us, int expected,
                      uint32_t source_height, uint32_t panel_height,
-                     double row_time_us, double refresh_us = 16667.0) {
+                     double row_time_us, double refresh_us = 16667.0,
+                     bool front_mode = true) {
         ++pictures;
         if (expected < 1 || expected > kStrips) { ++invalid; return; }
+        double ph[kStrips];
+        bool have[kStrips] = {};
         for (int i = 0; i < expected; ++i) {
             if (!done_us[i]) { ++missing[i]; continue; }
-            double p;
             if (strip_phase_us(vblank_us, rows[i], source_height,
-                               panel_height, row_time_us, done_us[i], p)) {
-                phase[i].push_back(p);
-                // Boundary picture: strip 0 finished past the
-                // commit cliff, so vblank_for rolled to the next
-                // refresh and every phase reads ~one refresh
-                // higher than the previous picture's. Counted,
-                // not wrapped: legit last-strip phase can exceed
-                // refresh/2, so circular wrapping would corrupt
-                // percentiles worse than the artefact it fixes.
-                if (i == 0 && p > refresh_us / 2) ++boundary_pics;
-            }
+                               panel_height, row_time_us, done_us[i], ph[i]))
+                have[i] = true;
             else
                 ++invalid;
         }
+        // Anchor roll (phase-boundary audit S1): strip 0 crossing
+        // vblank-0.8ms rolls the anchor vblank +1 refresh, so
+        // every phase jumps +refresh. Cliff window is phase0 >
+        // refresh (phase0 9-11 ms is normal at Phase +3..+8).
+        // Front mode: unwrap by -refresh so percentiles judge one
+        // population; counted in boundary_pics. Gated mode anchor
+        // comes from the gate, not rolled the same way: no unwrap.
+        double unwrap = 0;
+        if (front_mode && have[0] && ph[0] > refresh_us) {
+            unwrap = refresh_us;
+            ++boundary_pics;
+        }
+        for (int i = 0; i < expected; ++i)
+            if (have[i]) phase[i].push_back(ph[i] - unwrap);
     }
     struct Summary {
         unsigned n = 0;

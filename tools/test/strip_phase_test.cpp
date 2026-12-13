@@ -91,7 +91,25 @@ int main() {
         const uint64_t done_roll[1] = {V - 500};
         roll.add_picture(V + 16667, r0, done_roll, 1, 1080, 1080, row_us);
         CHECK(roll.boundary_pics == 1);
-        CHECK(roll.summary(0).p50 > 14000);
+        CHECK(roll.summary(0).p50 > 400 && roll.summary(0).p50 < 600);  // unwrapped +500, not +17167
+        // Phase0 11 ms is normal (Phase +3..+8), not boundary.
+        display::StripPhaseStats norm;
+        const uint64_t done_norm[1] = {V - 11000};
+        norm.add_picture(V, r0, done_norm, 1, 1080, 1080, row_us);
+        CHECK(norm.boundary_pics == 0);
+        CHECK(NEAR(norm.summary(0).p50, 11000));
+        // Cliff sweep: dec0 at vblank-801/-800/-799 us. Anchor
+        // vblank_for rolls only inside the 800 us cliff; unwrapped
+        // phase0 must be continuous across it.
+        for (int64_t off : {-801, -800, -799}) {
+            const uint64_t dec0 = uint64_t(int64_t(V) + off);
+            const uint64_t anchor =
+                display::commit_vblank_for_us(V - 16667, 16667, dec0);
+            display::StripPhaseStats cs;
+            const uint64_t dd[1] = {dec0};
+            cs.add_picture(anchor, r0, dd, 1, 1080, 1080, row_us);
+            CHECK(cs.summary(0).p50 > 700 && cs.summary(0).p50 < 900);
+        }
         // Bimodal: half -4000, half +4000 -> p05/p95 at modes.
         display::StripPhaseStats bi;
         for (int k = 0; k < 100; ++k) {

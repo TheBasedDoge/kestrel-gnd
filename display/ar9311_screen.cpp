@@ -2770,8 +2770,19 @@ class Ar9311Screen final : public PlaneScreen {
                         // No fresh boundary (vblank stale >1 s in
                         // front mode, run 35): margin/tearing are
                         // unjudged, never read off a fossil boundary.
-                        const double margin_us = double(int64_t(early_boundary_us_) -
+                        double margin_us = double(int64_t(early_boundary_us_) -
                                                         int64_t(frame->dec_end_ts));
+                        // Anchor-roll unwrap (audit S1, front mode
+                        // only): phase0 > refresh means the anchor
+                        // vblank rolled +1 refresh at the cliff;
+                        // margin/severe judge the unwrapped value
+                        // or severe vanishes at the worst phase.
+                        if (beam_tear_.load() && early_vblank_us_ &&
+                            frame->slices && frame->slices->s[0].done_us.load() &&
+                            double(int64_t(early_vblank_us_) -
+                                   int64_t(frame->slices->s[0].done_us.load())) >
+                                double(frame_us_))
+                            margin_us -= double(frame_us_);
                         if (early_boundary_valid_)
                             pic_margin_us_.push_back(margin_us);
                         // Run 86 per-strip phase, same picture and
@@ -2791,10 +2802,10 @@ class Ar9311Screen final : public PlaneScreen {
                             strip_phase_.add_picture(
                                 early_vblank_us_, rows, done, exp,
                                 frame->height, uint32_t(height_),
-                                row_time_us_);
+                                row_time_us_, double(frame_us_),
+                                beam_tear_.load() && racing_live());
                         }
-                        if (early_boundary_valid_ &&
-                            frame->dec_end_ts > early_boundary_us_) {
+                        if (early_boundary_valid_ && margin_us < 0) {
                             ++early_late_;
                             ++degrade_torn_all_;
                             ++torn_all_win_;
