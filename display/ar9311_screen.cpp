@@ -928,6 +928,20 @@ class Ar9311Screen final : public PlaneScreen {
                 while (delta > P / 2) delta -= P;
                 while (delta < -P / 2) delta += P;
                 fitted_median_delta_us_ = delta;
+                // Run 72: clamp the fitted phase's authority
+                // over the median to +-600 us. Flight fitmed
+                // swung -547..+425 us window to window (rms
+                // 1.6 ms, step re-forms); the median is the
+                // robust phase CURRENT proved, the fit may
+                // denoise it, not replace it wholesale. The
+                // raw delta still logs above, so the clamp's
+                // bite is measured, not hidden.
+                if (delta > 600 || delta < -600) {
+                    fitted_slack = median +
+                        std::clamp(delta, -600.0, 600.0);
+                    while (fitted_slack < 0) fitted_slack += P;
+                    while (fitted_slack >= P) fitted_slack -= P;
+                }
             }
         }
         // Late: ready past the deadline the slack's median aims at.

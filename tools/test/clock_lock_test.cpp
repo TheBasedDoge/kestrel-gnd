@@ -280,8 +280,10 @@ int main() {
     }
 
 
-    // LSQ actuation (run 35): base movement rate-limited to
-    // 50 ppm/s toward the fit, and a fit stale by >2 s stops
+    // LSQ actuation (run 35, cap run 72): cold base
+    // movement rate-limited to 50 ppm/s, estimated-state
+    // to CURRENT's 10 ppm/s (50 chased 91 ppm sigma noise
+    // in flight), and a fit stale by >2 s stops
     // actuating instead of holding a fossil rate.
     {
         using display::ClockLock;
@@ -297,13 +299,13 @@ int main() {
         k12.feed_pictures(pairs, true, 2);
         CHECK(k12.lsq_fit().valid, "lsq shadow fit valid");
         k12.update(14.1, 4000, 16667, true, 2);
-        CHECK(std::fabs(k12.base_ppm() + 50) < 1,
-              "base rate-limited to -50 after 1 s (%.1f)", k12.base_ppm());
+        CHECK(std::fabs(k12.base_ppm() + 48) < 1,
+              "cold base blends 0.3 toward fit, -48 after 1 s (%.1f)", k12.base_ppm());
         k12.update(15.1, 4000, 16667, true, 2);
-        CHECK(std::fabs(k12.base_ppm() + 100) < 1,
-              "base rate-limited to -100 after 2 s (%.1f)", k12.base_ppm());
+        CHECK(std::fabs(k12.base_ppm() + 58) < 1,
+              "estimated base rate-limited to -58 after 2 s (%.1f)", k12.base_ppm());
         k12.update(17.1, 4000, 16667, true, 2);
-        CHECK(std::fabs(k12.base_ppm() + 100) < 1,
+        CHECK(std::fabs(k12.base_ppm() + 58) < 1,
               "stale fit does not actuate (base %.1f)", k12.base_ppm());
         CHECK(!k12.lsq_valid_at(17000000), "fit stale at t=17 s");
     }
@@ -375,7 +377,8 @@ int main() {
     // noisy 2 s fit (sigma hundreds of ppm) must not move
     // base, yet fitted-slack drift still actuates trim that
     // second; a clean early fit blends by (span/3.5)^2; a
-    // settled noisy fit actuates at weight 1 (50 ppm/s cap).
+    // settled noisy fit actuates at the run-72 capped,
+    // sigma-scaled weight under the 10 ppm/s cap.
     {
         using display::ClockLock;
         auto feed_alt = [](ClockLock& lock, int seconds, double rate,
@@ -415,9 +418,9 @@ int main() {
         const double w = display::LsqEstimator::rate_blend_weight(
             kb2.lsq_fit());
         CHECK(std::fabs(kb2.base_ppm() - w * -100) < 1,
-              "early base blends by span^2 (base %.1f w %.3f)",
+              "early base blends capped (base %.1f w %.3f)",
               kb2.base_ppm(), w);
-        CHECK(kb2.base_ppm() > -50, "blend under the 50 ppm/s cap");
+        CHECK(kb2.base_ppm() > -50, "blend under the cold cap");
         ClockLock ks(0);
         ks.set_estimator(ClockLock::Estimator::Lsq4);
         feed_alt(ks, 6, -160, 2000);
@@ -426,8 +429,11 @@ int main() {
               "settled noisy fit gate open (sigma %.0f)",
               ks.lsq_fit().sigma_ppm);
         ks.update(16.1, 4000, 16667, true, 2, 4000);
-        CHECK(std::fabs(ks.base_ppm() + 50) < 1,
-              "settled base moves at 50 ppm/s cap (%.1f)", ks.base_ppm());
+        const double ws = display::LsqEstimator::rate_blend_weight(
+            ks.lsq_fit());
+        CHECK(ws <= 0.3 && std::fabs(ks.base_ppm() - ws * -160) < 1,
+              "settled noisy base blends capped/sigma-scaled "
+              "(base %.1f w %.3f)", ks.base_ppm(), ws);
     }
 
     // Event-tag rate carry + settle metrics (run 43): a
@@ -460,7 +466,7 @@ int main() {
         lock.set_beam_race(true);  // beam target 4000
         lock.set_estimator(ClockLock::Estimator::Lsq4);
         double t = 0;
-        for (int sec = 0; sec < 5; ++sec) {
+        for (int sec = 0; sec < 20; ++sec) {
             t = feed_second(lock, 2, true);
             lock.update(t, 4000, 16667, true, 2, 4000);
         }

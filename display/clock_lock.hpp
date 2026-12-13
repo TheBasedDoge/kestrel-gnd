@@ -327,8 +327,15 @@ class ClockLock {
                 if (raw > 300.0 || raw < -300.0) ++fit_clamp_hits_;
                 const double want = std::clamp(raw, -300.0, 300.0);
                 const double w = LsqEstimator::rate_blend_weight(fit);
+                // Run 72: estimated-state cap at CURRENT's
+                // 10 ppm/s, not 50 - see rate_blend_weight
+                // (flight rate noise). Cold acquisition
+                // (not yet estimated) keeps 50 so a fresh
+                // lock still reaches the camera rate fast;
+                // the drift term holds phase meanwhile.
+                const double cap = estimated_ ? 10.0 : 50.0;
                 base_ += std::clamp(w * (want - base_),
-                                    -50.0 * dt, 50.0 * dt);
+                                    -cap * dt, cap * dt);
                 estimated_ = true;
             } else {
                 ++lsq_rate_gated_s_;

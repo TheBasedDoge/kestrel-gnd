@@ -320,13 +320,16 @@ int main() {
               settled_noisy.fit().sigma_ppm);
         CHECK(display::LsqEstimator::rate_gate_open(settled_noisy.fit()) &&
                   display::LsqEstimator::rate_blend_weight(
-                      settled_noisy.fit()) == 1,
-              "settled opens gate at weight 1");
+                      settled_noisy.fit()) < 0.15,
+              "settled noisy opens gate at capped sigma-scaled "
+              "weight %.3f (run 72)",
+              display::LsqEstimator::rate_blend_weight(
+                  settled_noisy.fit()));
         display::LsqEstimator::Fit f;
         f.valid = true; f.span_s = 1.75; f.sigma_ppm = 50;
         CHECK(std::fabs(display::LsqEstimator::rate_blend_weight(f) -
-                        0.25) < 1e-9,
-              "blend weight (1.75/3.5)^2 = 0.25");
+                        0.16) < 1e-9,
+              "blend weight (1.75/3.5)^2 sigma-scaled = 0.16");
         f.sigma_ppm = 100;
         CHECK(!display::LsqEstimator::rate_gate_open(f),
               "sigma == 100 gated (gate is <100)");

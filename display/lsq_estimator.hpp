@@ -171,11 +171,29 @@ class LsqEstimator {
     static bool rate_gate_open(const Fit& f) {
         return f.valid && (f.settled || f.sigma_ppm < kRateSigmaGatePpm);
     }
+    // Run 72 (flight 2026-12-12, LSQ actuating): settled used
+    // to blend at weight 1 with a 50 ppm/s cap - five times
+    // CURRENT's authority (5% blend, 10 ppm/s) - while the
+    // flight fit's rms was 1.6 ms, sigma ~91 ppm, so the raw
+    // rate swung -247..+376 ppm window to window and base
+    // chased noise; margin sat -5 ms, severe tears teens-30
+    // the whole flight. Weight is now capped at 0.15/s and
+    // scaled down by slope noise past 40 ppm, so at the
+    // flight's sigma the effective weight is ~0.19/s
+    // (tau ~5 s) and the caller caps estimated-state
+    // movement at CURRENT's 10 ppm/s (cold acquisition
+    // keeps 50). A clean fit blends at the 0.3 cap.
+    static constexpr double kRateBlendMax = 0.3;
+    static constexpr double kRateSigmaRefPpm = 40;
     static double rate_blend_weight(const Fit& f) {
         if (!rate_gate_open(f)) return 0;
-        if (f.settled) return 1;
         const double x = f.span_s * 1e6 / kSettleSpanUs;
-        return std::min(1.0, x * x);
+        const double w_span = f.settled ? 1.0 : std::min(1.0, x * x);
+        const double sig = std::max(1.0, f.sigma_ppm);
+        const double w_sigma =
+            std::min(1.0, (kRateSigmaRefPpm / sig) *
+                              (kRateSigmaRefPpm / sig));
+        return std::min(kRateBlendMax, w_span * w_sigma);
     }
     // Step detector (run 39): newest kStepNewSamples against the
     // rest, |mean residual| past kStepThresholdUs for
@@ -183,6 +201,14 @@ class LsqEstimator {
     static constexpr unsigned kStepNewSamples = 30;     // ~0.5 s
     static constexpr unsigned kStepMinSamples = 150;    // ~2.5 s window
     static constexpr double kStepThresholdUs = 1200;
+    // Run 72: threshold scales with the last fit's rms
+    // (below): at the flight's 1.6 ms rms the fixed 1.2 ms
+    // bar false-segmented every few seconds (stepreset
+    // 47 -> 54 in ~30 s, settle duty 35-55%), each segment
+    // leaving the loop open-loop while the fit re-formed.
+    // Sustain stays 15: at 30 the rest window absorbs a
+    // true step before the count completes (host batch
+    // test). Known config steps reset outright anyway.
     static constexpr unsigned kStepSustainSamples = 15;  // ~0.25 s
 
     void reset() {
@@ -371,7 +397,9 @@ class LsqEstimator {
                 sum(py, rest_end, end) / kStepNewSamples;
             const double stat =
                 mean_y_new - (my + slope * (mean_x_new - mx));
-            if (std::fabs(stat) > kStepThresholdUs) {
+            const double step_bar =
+                std::max(kStepThresholdUs, 0.9 * fit_.rms_us);
+            if (std::fabs(stat) > step_bar) {
                 const int sign = stat > 0 ? 1 : -1;
                 if (sign == step_candidate_sign_) ++step_candidate_;
                 else { step_candidate_sign_ = sign; step_candidate_ = 1; }
