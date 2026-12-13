@@ -1,5 +1,6 @@
 #include "export_source.hpp"
 #include "base/video_codec.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -119,7 +120,7 @@ void ExportSource::load_track(unsigned k, bool continuous) {
     tr.count = t.sample_count;
     tr.timescale = t.timescale;
     require(tr.count, "MP4 track has no samples");
-    require(tr.count <= 2000000 && tr.timescale && t.dsi_bytes >= 23 && t.timestamp && t.duration && t.timestamp_count >= tr.count,
+    require(tr.count <= 250000 && tr.timescale && t.dsi_bytes >= 23 && t.timestamp && t.duration && t.timestamp_count >= tr.count,
             "Invalid MP4 timing");
     const auto *cfg = t.dsi;
     tr.length = (cfg[21] & 3) + 1;
@@ -193,14 +194,35 @@ std::vector<uint64_t> ExportSource::timestamps_us(unsigned k) const {
         out.push_back((uint64_t(t.timestamp[i]) - t.timestamp[0]) * 1000000 / tr.timescale);
     return out;
 }
+uint64_t ExportSource::timestamp_us(unsigned k, unsigned i) const {
+    require(k < tracks_.size() && i < tracks_[k].count, "Export sample out of range");
+    const auto &t = mp4_.track[k];
+    return (uint64_t(t.timestamp[i]) - t.timestamp[0]) * 1000000 / tracks_[k].timescale;
+}
+unsigned ExportSource::max_sample_bytes(unsigned k) const {
+    require(k < tracks_.size(), "Export track out of range");
+    unsigned m = 0;
+    for (unsigned i = 0; i < tracks_[k].count; ++i)
+        m = std::max(m, unsigned(mp4_.track[k].entry_size[i]));
+    return m;
+}
 ExportSource::Sample ExportSource::track_sample(unsigned k, unsigned i) const {
+    Sample s;
+    track_sample_into(k, i, s);
+    return s;
+}
+void ExportSource::track_sample_into(unsigned k, unsigned i, Sample &s) const {
     require(k < tracks_.size(), "Export track out of range");
     const Track &tr = tracks_[k];
     require(i < tr.count, "Export sample out of range");
     const auto &t = mp4_.track[k];
-    std::vector<uint8_t> packet(t.entry_size[i]);
+    // Packet scratch retained across calls (combine is single-threaded
+    // per source; export likewise). Bounded by the 1 MiB sample cap.
+    thread_local std::vector<uint8_t> packet;
+    packet.resize(t.entry_size[i]);
     read_at(fd_, tr.offsets[i], packet.data(), packet.size());
-    Sample s;
+    s.bytes.clear();
+    s.key = false;
     s.us = (uint64_t(t.timestamp[i]) - t.timestamp[0]) * 1000000 / tr.timescale;
     // Round cumulative boundaries, not each frame, to avoid fractional-rate drift.
     s.ticks = ((uint64_t(t.timestamp[i]) + t.duration[i]) * 90000 + tr.timescale / 2) / tr.timescale -
@@ -229,6 +251,5 @@ ExportSource::Sample ExportSource::track_sample(unsigned k, unsigned i) const {
     // until each strip's decoder has its first keyframe.
     if (mode_ == Mode::Single)
         require(i || s.key, "Recording does not start at a keyframe");
-    return s;
 }
 } // namespace dvr

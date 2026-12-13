@@ -128,13 +128,16 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         choice("Strips",e.strips,true,true,table(air::kArStripsVals,air::kArStripsLabels,air::kArStripsCount));
     // Early Strip dial restored run 90 (Alex): 50-80% step 5,
     // default 65 persisted loud. Air 500 raises stale-row floor.
-    if(linked && u.early_frac) {
+    {
+        // Always present (menu visibility bug class): editable persisted
+        // value even unlinked; held loud until earlyfrac capability.
         choice("Early Strip",e.early_strip_frac,true,true,table(air::kArEarlyVals,air::kArEarlyLabels,air::kArEarlyCount));
         auto& ec = controls_["Early Strip"];
         ec.known = true; ec.enabled = true;
         const bool air_raised = e.codec_clock == 2 || e.codec_clock == 3 || e.codec_clock == 5;
         ec.reason = std::string("How far into each strip the air encoder starts, % of strip rows. 65% default/today. Lower = earlier strips, stale-row seam risk below floor; higher = later, span/banding risk.")
-            + (air_raised ? " AIR 500 RAISED: stale-row floor rises, 65% margin assumed - judge forced submits/seam, try 70% cell." : " Codec DEFAULT floor measured ~50-55 clean historically; 55% seam cell.");
+            + (air_raised ? " AIR 500 RAISED: stale-row floor rises, 65% margin assumed - judge forced submits/seam, try 70% cell." : " Codec DEFAULT floor measured ~50-55 clean historically; 55% seam cell.")
+            + (!(linked && u.early_frac) ? " HELD not-running: unlinked or air capability earlyfrac absent; value persisted and sent when capability arrives." : "");
     }
     // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
     if(linked && u.ring_cap)

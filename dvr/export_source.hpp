@@ -40,6 +40,12 @@ class ExportSource {
     unsigned track_count() const { return unsigned(tracks_.size()); }
     const Track &track(unsigned k) const { return tracks_.at(k); }
     Sample track_sample(unsigned k, unsigned i) const;
+    // Reused-buffer form: combine reads one sample per strip per picture
+    // for the whole file; allocating packet+Annex-B copies per picture
+    // churns the heap beside CMA decoder buffers. Capacity is retained.
+    void track_sample_into(unsigned k, unsigned i, Sample &out) const;
+    uint64_t timestamp_us(unsigned k, unsigned i) const;
+    unsigned max_sample_bytes(unsigned k) const;
     // Sample timestamps of track k, in microseconds, relative to the track's
     // first sample. Absolute capture times need the track's start stamp (the
     // file's comment; see dvr_lib::strip_track_info).

@@ -38,7 +38,7 @@ uint64_t now_us() {
 constexpr unsigned kWidth = 1920, kHeight = 1080, kFps = 60;
 constexpr unsigned kCodedHeight = (kHeight + 15) & ~15u;  // 1088, the export's
 constexpr int kBitrate = 25000000;  // ~25 Mbit/s: DVR quality, not export's 8
-constexpr size_t kRing = 3;         // copy / encoding / spare, 3.11 MB each
+constexpr size_t kRing = 1;         // synchronous encode: spare surfaces were unusable CMA (adversarial DVR)
 // DRM_FORMAT_YUV420 ('YU12') without the backend header (layers rule:
 // dvr/ names no DRM header; the screen compares the same value).
 constexpr uint32_t kYuv420Fourcc =

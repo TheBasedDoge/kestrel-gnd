@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <array>
+#include <functional>
 #include <vector>
 
 namespace dvr {
@@ -54,68 +56,90 @@ inline int combine_overlap(const std::vector<unsigned> &coded_by_strip, unsigned
 }
 
 struct CombinePicture {
-    uint64_t us = 0;              // picture time, microseconds (lowest track's sample)
-    unsigned ticks = 0;           // 90 kHz duration to the next picture
-    std::vector<int> sample;      // per-strip sample index, -1 = hold the previous picture
+    uint64_t us = 0;
+    unsigned ticks = 0;
+    unsigned n = 0;
+    std::array<int, 4> sample{-1, -1, -1, -1};
 };
 
-// Pair per-track samples by capture time. stamps_us[k] is track k's samples'
-// absolute capture times, increasing, one entry per sample. The plan is in
-// time order; a picture appears for every capture any strip has, even one
-// only a single strip has (the combiner skips it until every strip has
-// produced at least one picture, then holds the missing strips).
-inline std::vector<CombinePicture> combine_plan(const std::vector<std::vector<uint64_t>> &stamps_us) {
-    // One capture's strips land within a few milliseconds of each other;
-    // two captures are a frame apart (16.7 ms at 60 fps). 6 ms sits between.
-    constexpr uint64_t kPairToleranceUs = 6000;
-    struct At { uint64_t us; unsigned track; unsigned index; };
-    std::vector<At> all;
-    for (unsigned k = 0; k < stamps_us.size(); ++k)
-        for (unsigned i = 0; i < stamps_us[k].size(); ++i)
-            all.push_back({stamps_us[k][i], k, i});
-    std::sort(all.begin(), all.end(), [](const At &a, const At &b) {
-        return a.us < b.us || (a.us == b.us && a.track < b.track);
-    });
-    std::vector<CombinePicture> plan;
-    const unsigned n = unsigned(stamps_us.size());
-    for (size_t at = 0; at < all.size();) {
+// Streaming pairing plan: O(tracks) state, no stamps/plan vectors. The
+// old plan materialised every sample stamp, a sorted copy of all of
+// them, and a heap vector per picture - O(pictures) RAM on top of the
+// MP4 index, for a job whose decoders/encoder already pressure CMA.
+// Ticks need the next picture's time, so emission lags one picture.
+class CombinePlanner {
+  public:
+    using Stamp = std::function<uint64_t(unsigned track, unsigned index)>;
+    CombinePlanner(unsigned tracks, const unsigned *counts, Stamp stamp)
+        : n_(tracks), stamp_(std::move(stamp)) {
+        for (unsigned k = 0; k < n_ && k < 4; ++k) counts_[k] = counts[k];
+    }
+    bool next(CombinePicture &out) {
         CombinePicture pic;
-        pic.sample.assign(n, -1);
-        const uint64_t first = all[at].us;
-        size_t end = at;
-        while (end < all.size() && all[end].us - first <= kPairToleranceUs) {
-            const At &a = all[end];
-            if (pic.sample[a.track] < 0)
-                pic.sample[a.track] = int(a.index);
-            ++end;
+        if (!generate(pic)) {
+            if (!have_) return false;
+            out = pending_;
+            out.ticks = prev_ticks_ ? prev_ticks_ : 1500;
+            have_ = false;
+            return true;
         }
-        // The picture's time is the lowest track's sample in the group: the
-        // most stable anchor, so output durations stay on the nominal grid
-        // instead of jittering with whichever strip happens to be earliest.
-        uint64_t anchor = 0;
-        unsigned lowest = n;
-        for (size_t i = at; i < end; ++i)
-            lowest = std::min(lowest, all[i].track);
-        for (size_t i = at; i < end; ++i)
-            if (all[i].track == lowest) { anchor = all[i].us; break; }
-        pic.us = anchor;
-        plan.push_back(std::move(pic));
-        at = end;
+        if (!have_) {
+            pending_ = pic;
+            first_us_ = pic.us;
+            have_ = true;
+            return next(out);
+        }
+        out = pending_;
+        const uint64_t end = ((pic.us - first_us_) * 90 + 500) / 1000;
+        const uint64_t start = ((out.us - first_us_) * 90 + 500) / 1000;
+        out.ticks = unsigned(end > start ? end - start : 1500);
+        prev_ticks_ = out.ticks;
+        pending_ = pic;
+        return true;
     }
-    // Durations from consecutive picture times, rounded cumulatively like
-    // ExportSource::sample so fractional rates do not drift; the last
-    // picture lasts as long as the one before it (nominal if it is alone).
-    for (size_t i = 0; i < plan.size(); ++i) {
-        const uint64_t next = i + 1 < plan.size() ? plan[i + 1].us : plan[i].us;
-        const uint64_t base = plan[0].us;
-        const uint64_t end_ticks = ((next - base) * 90 + 500) / 1000;
-        const uint64_t start_ticks = ((plan[i].us - base) * 90 + 500) / 1000;
-        plan[i].ticks = unsigned(end_ticks > start_ticks ? end_ticks - start_ticks : 0);
+  private:
+    bool generate(CombinePicture &pic) {
+        uint64_t first = ~uint64_t(0);
+        for (unsigned k = 0; k < n_; ++k)
+            if (idx_[k] < counts_[k]) first = std::min(first, stamp_(k, idx_[k]));
+        if (first == ~uint64_t(0)) return false;
+        pic = {};
+        pic.n = n_;
+        unsigned lowest = n_;
+        for (unsigned k = 0; k < n_; ++k) {
+            while (idx_[k] < counts_[k] && stamp_(k, idx_[k]) - first <= 6000) {
+                if (pic.sample[k] < 0) {
+                    pic.sample[k] = int(idx_[k]);
+                    if (k < lowest) { lowest = k; pic.us = stamp_(k, idx_[k]); }
+                }
+                ++idx_[k];  // duplicates in-window consumed, as the old plan did
+            }
+        }
+        return true;
     }
-    if (!plan.empty() && plan.back().ticks == 0)
-        plan.back().ticks = plan.size() > 1 ? plan[plan.size() - 2].ticks : 1500;
-    for (size_t i = 0; i + 1 < plan.size(); ++i)
-        if (plan[i].ticks == 0) plan[i].ticks = 1500;
+    unsigned n_;
+    std::array<unsigned, 4> counts_{}, idx_{};
+    Stamp stamp_;
+    CombinePicture pending_;
+    bool have_ = false;
+    uint64_t first_us_ = 0;
+    unsigned prev_ticks_ = 0;
+};
+
+inline std::vector<CombinePicture> combine_plan(const std::vector<std::vector<uint64_t>> &stamps_us) {
+    std::vector<CombinePicture> plan;
+    if (stamps_us.empty() || stamps_us.size() > 4) return plan;
+    unsigned counts[4]{};
+    size_t total = 0;
+    for (unsigned k = 0; k < stamps_us.size(); ++k) {
+        counts[k] = unsigned(stamps_us[k].size());
+        total = std::max(total, stamps_us[k].size());
+    }
+    plan.reserve(total);
+    CombinePlanner planner(unsigned(stamps_us.size()), counts,
+                           [&](unsigned k, unsigned i) { return stamps_us[k][i]; });
+    CombinePicture pic;
+    while (planner.next(pic)) plan.push_back(pic);
     return plan;
 }
 } // namespace dvr

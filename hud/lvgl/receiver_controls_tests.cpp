@@ -155,19 +155,27 @@ int main() {
             check(exp.enabled && exp.choices.size()==9 && exp.choices[3].value==4000 && exp.choices[8].label=="OFF",
                   "Max Exposure offers 1 to 10 ms and OFF");
             const auto rows2=model.rows(now);
-            check(rows2[2].id=="Strips" && rows2[3].id=="Codec Clock" && rows2[4].id=="Race Mode" && rows2[5].id=="Max Exposure" && rows2[5].value=="4 ms" && rows2[5].editable,
+            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Race Mode" && rows2[6].id=="Max Exposure" && rows2[6].value=="4 ms" && rows2[6].editable,
                   "Max Exposure follows Strips and shows the cap");
             controls.apply("Max Exposure",2000,now);
             check(encoder.calls==1 && encoder.last==2000,"Max Exposure asks the encoder for the cap in us");
             encoder.calls=0; unit.value.features=air::kFeatMaxExp; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[2].id=="Codec Clock" && model.rows(now)[3].id=="Race Mode" && model.rows(now)[4].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
+            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Race Mode" && model.rows(now)[5].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
-            // Early Strip deleted run 88 (fixed 650): absent even
-            // where the air unit advertises earlyfrac=1.
-            unit.value.features=air::kFeatStrips|air::kFeatMaxExp; unit.value.early_frac=true;
+            // Early Strip always present (visibility bug): held loud
+            // without earlyfrac, editable persisted, sends when capable.
+            unit.value.features=air::kFeatStrips|air::kFeatMaxExp; unit.value.early_frac=false;
             encoder.value.early_strip_frac=650; ++unit.revision; ++encoder.revision; controls.update(state,now);
-            check(!state.controls.count("Early Strip"),"Early Strip absent (deleted run 88)");
+            check(state.controls.count("Early Strip") && state.controls.at("Early Strip").enabled &&
+                  state.controls.at("Early Strip").value==650 &&
+                  state.controls.at("Early Strip").reason.find("HELD")!=std::string::npos,
+                  "Early Strip present held without earlyfrac");
+            encoder.calls=0; controls.apply("Early Strip",700,now);
+            check(encoder.calls==1 && encoder.last==700,"Early Strip apply persists/sends held value");
+            unit.value.early_frac=true; ++unit.revision; controls.update(state,now);
+            check(state.controls.at("Early Strip").reason.find("HELD")==std::string::npos,
+                  "Early Strip held clears with earlyfrac");
             check(state.controls.count("Codec Clock") && state.controls.at("Codec Clock").choices.size()==6,"Codec Clock six-state row always present");
             // Ring Cap: listed only where the air unit takes it live (its
             // info's ringcap=1), after Early Strip, the cap by value.
@@ -178,7 +186,7 @@ int main() {
             check(cap.enabled && cap.choices.size()==3 && cap.choices[0].label=="OFF" && cap.choices[1].value==8 && cap.choices[2].value==4,
                   "Ring Cap offers OFF/8 ms/4 ms where the air unit takes it");
             const auto rows_cap=model.rows(now);
-            check(rows_cap[3].id=="Codec Clock" && rows_cap[4].id=="Ring Cap" && rows_cap[4].value=="8 ms" && rows_cap[5].id=="Race Mode" && rows_cap[6].id=="Max Exposure" && rows_cap[4].editable,
+            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Codec Clock" && rows_cap[5].id=="Ring Cap" && rows_cap[5].value=="8 ms" && rows_cap[6].id=="Race Mode" && rows_cap[7].id=="Max Exposure" && rows_cap[5].editable,
                   "Ring Cap follows Early Strip and shows the cap");
             encoder.calls=0;
             controls.apply("Ring Cap",4,now);
@@ -195,8 +203,8 @@ int main() {
                   share.choices[2].value==420 && share.choices[3].value==360,
                   "Bitrate Share offers CURRENT/50/42/36% where the air unit takes it");
             const auto rows_share=model.rows(now);
-            check(rows_share[4].id=="Ring Cap" && rows_share[5].id=="Bitrate Share" &&
-                  rows_share[5].value=="42%" && rows_share[6].id=="Race Mode" && rows_share[5].editable,
+            check(rows_share[5].id=="Ring Cap" && rows_share[6].id=="Bitrate Share" &&
+                  rows_share[6].value=="42%" && rows_share[7].id=="Race Mode" && rows_share[6].editable,
                   "Bitrate Share follows Ring Cap and shows the share");
             encoder.calls=0;
             controls.apply("Bitrate Share",500,now);
@@ -290,8 +298,7 @@ int main() {
             check(std::none_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){
                       return r.id=="Fast Encode"||r.id=="Strip Profile"||r.id=="RDO Skip"||
                              r.id=="Strip Shape"||r.id=="Loop Filter"||r.id=="Strip Geom"||
-                             r.id=="Search Prune"||r.id=="Strip Overlap"||r.id=="Chroma QP"||
-                             r.id=="Early Strip";}),
+                             r.id=="Search Prune"||r.id=="Strip Overlap"||r.id=="Chroma QP";}),
                   "deleted geometry rows absent from menu (run 88)");
             check(std::any_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){return r.id=="Diagnostics";}),
                   "Diagnostics profile remains");
@@ -359,7 +366,9 @@ int main() {
             encoder.calls=0; unit.value.ring_cap=false; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Ring Cap"),"Ring Cap goes when ringcap does");
             encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);
-            check(!state.controls.count("Early Strip"),"Early Strip goes when earlyfrac does");
+            check(state.controls.count("Early Strip") &&
+                  state.controls.at("Early Strip").reason.find("HELD")!=std::string::npos,
+                  "Early Strip stays held when earlyfrac goes");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             // Anti-Flicker: listed only where the air unit takes it live, after
             // Max Exposure, in Hz on the wire.
@@ -371,12 +380,12 @@ int main() {
                   af.choices[1].value==50 && af.choices[1].label=="50 Hz" &&
                   af.choices[2].value==60 && af.choices[2].label=="60 Hz","Anti-Flicker offers OFF, 50 Hz and 60 Hz");
             const auto rows4=model.rows(now);
-            check(rows4[2].id=="Codec Clock" && rows4[3].id=="Race Mode" && rows4[4].id=="Max Exposure" && rows4[5].id=="Anti-Flicker" && rows4[5].value=="50 Hz" && rows4[5].editable,
+            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[4].id=="Race Mode" && rows4[5].id=="Max Exposure" && rows4[6].id=="Anti-Flicker" && rows4[6].value=="50 Hz" && rows4[6].editable,
                   "Anti-Flicker follows Max Exposure and shows the frequency");
             controls.apply("Anti-Flicker",60,now);
             check(encoder.calls==1 && encoder.last==60,"Anti-Flicker asks the encoder for the frequency in Hz");
             encoder.calls=0; unit.value.features=air::kFeatAntiFlicker; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[4].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
+            check(model.rows(now)[5].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Anti-Flicker"),"Anti-Flicker goes when antiflicker does");
         }
@@ -488,7 +497,7 @@ int main() {
         model.menu_open=true;model.side=1;model.tab=0;model.selected=5;model.stage=MenuStage::Browse;
         controller.apply_receiver=[&](const std::string& id,int v){return controls.apply(id,v,monotonic_us());};
         // No Scene row where the air unit has none: EV follows Rotate.
-        check(model.rows(now)[5].id=="EV" && model.rows(now)[5].value=="-0.7" && model.rows(now)[6].value=="Lock current",
+        check(model.rows(now)[6].id=="EV" && model.rows(now)[6].value=="-0.7" && model.rows(now)[7].value=="Lock current",
               "Camera readback updates EV and signed WB lock");
         controller.key(Key::Enter);controller.key(Key::Down);controller.key(Key::Enter);
         check(camera.field==air::CameraField::EV && camera.last==-3,"Next edit starts from reported EV");

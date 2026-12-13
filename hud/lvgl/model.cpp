@@ -170,6 +170,9 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "Each picture sent as strips of rows, the top one out of the air unit's encoder sooner: "
                 "lower latency. More strips: lower still, but less detail in each and more joins where "
                 "they meet. OFF: whole pictures."));
+        if (backend.controls.count("Early Strip"))
+            result.insert(result.begin() + at++, unavailable("Early Strip", "Early Strip",
+                "How far into each strip the air encoder starts, % of strip rows. 65% default. Always listed: editable and persisted unlinked, held loud until the air unit advertises earlyfrac, then sent. Lower = earlier strips, stale-row seam risk; higher = later, span/banding risk. Air Codec 500 raises the floor."));
         if (backend.controls.count("Codec Clock"))
             result.insert(result.begin() + at++, unavailable("Codec Clock", "Codec Clock",
                 "One six-state row: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Goggle half applies unlinked, no Early coupling, thermal/BUFFER core cost. Air half held loud without codecclock capability, Early stale-row floor rises. air 600 gated/refused, goggle 600 bench-only loud no BUFFER; legacy 500 migrates both-500 loud, invalid both-DEFAULT loud; rollback loses raised state to DEFAULT loud."));
@@ -368,7 +371,6 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),
         unavailable("dvr_mode", "Stream Mode", "Whole picture: REC asks the air unit for whole pictures while it runs, so beam racing goes off. Strip tracks: the strips stay on (beam racing stays on) and each strip is recorded to its own track in the one .mp4, for joining on a PC. Buffer: the showing picture re-encoded on the goggle - strips and beam racing stay on, plays back as-is, may cost latency. Strip/Buffer need Strips 2+. Takes effect at the next recording."),
-        unavailable("dvr_buffer_hud", "Buffer HUD", "Composite the HUD into a Buffer recording. Off (default): video only. On is not wired yet - Buffer refuses to start with it on. Next recording."),
         unavailable("record", "Recording", "Start or stop recording; the REC button does the same. Video only: no audio is recorded (there is no microphone path or audio track)."),
         unavailable("gallery", "Gallery", "Browse and play recordings."),
         unavailable("folder", "Folder", "Where recordings are written, as fpvOS_YYYYMMDD_HHMMSS.mp4 by the local clock (SYSTEM > Timezone); a _1, _2... suffix keeps a same-second name from overwriting, and a .mp4.telemetry.jsonl sidecar sits beside each. Exports land in exports/ as -hud-/-combined- files. The SD log (Debug Info) sits beside them on the same card, so a format erases both."),

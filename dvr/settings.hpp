@@ -21,7 +21,7 @@ inline constexpr Setting<bool> dvr_screen{"dvr_screen", kDvrScreenDefault};
 // HEVC track each in a single .mp4, for PC-side joining (see
 // dvr/dvr_strip_sink.hpp and the round-3 note dvr-strip-tracks.md). Only the
 // StreamRecorder writes them; the legacy DVR class stays single-track.
-inline constexpr Setting<bool> dvr_strip_tracks{"dvr_strip_tracks", false};
+inline constexpr Setting<bool> dvr_strip_tracks{"dvr_strip_tracks", true};  // strip default: zero in-flight cost; whole kills TEAR
 // DVR > Stream Mode BUFFER (run 85, round14/dvr-buffer-direct.md): REC
 // re-encodes the showing picture on the goggle (GE2D copy + V4L2 HEVC),
 // so strips and TEAR stay on and the file plays in the gallery without a

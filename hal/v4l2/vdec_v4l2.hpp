@@ -12,7 +12,7 @@
 class VdecV4l2 final : public Vdec {
   public:
     // Offline callers submit one picture at a time and can use smaller pools.
-    VdecV4l2(VideoCodec codec, std::string device, std::shared_ptr<hal::FrameSink> sink, std::atomic<bool> *stop, bool offline = false);
+    VdecV4l2(VideoCodec codec, std::string device, std::shared_ptr<hal::FrameSink> sink, std::atomic<bool> *stop, bool offline = false, unsigned offline_packet_bytes = 2 * 1024 * 1024);
     ~VdecV4l2();
     void feed_packet_to_decoder(void *, int, int64_t, uint64_t, uint8_t, uint32_t, uint32_t,
                                 bool = false) override;
@@ -44,6 +44,7 @@ class VdecV4l2 final : public Vdec {
                  uint8_t nal, uint32_t enc, uint32_t proc, bool key);
     void decode();
     bool offline_;
+    unsigned offline_packet_bytes_;
     VideoCodec codec_;
     std::string device_;
     std::shared_ptr<hal::FrameSink> sink_;

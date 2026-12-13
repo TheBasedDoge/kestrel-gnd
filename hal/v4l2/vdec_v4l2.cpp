@@ -124,8 +124,8 @@ void queue(int fd, v4l2_buf_type type, unsigned index, size_t size, size_t used,
 }
 } // namespace
 VdecV4l2::VdecV4l2(VideoCodec codec, std::string device, std::shared_ptr<hal::FrameSink> sink,
-                   std::atomic<bool> *stop, bool offline)
-    : offline_(offline), codec_(codec), device_(std::move(device)), sink_(std::move(sink)), stop_(stop),
+                   std::atomic<bool> *stop, bool offline, unsigned offline_packet_bytes)
+    : offline_(offline), offline_packet_bytes_(offline_packet_bytes), codec_(codec), device_(std::move(device)), sink_(std::move(sink)), stop_(stop),
       wake_fd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
 VdecV4l2::~VdecV4l2() {
     cleanup();
@@ -255,7 +255,7 @@ void VdecV4l2::decode() {
     fmt.fmt.pix_mp.pixelformat = codec_ == VideoCodec::H265 ? V4L2_PIX_FMT_HEVC : V4L2_PIX_FMT_H264;
     fmt.fmt.pix_mp.width = 1920;
     fmt.fmt.pix_mp.height = 1080;
-    fmt.fmt.pix_mp.plane_fmt[0].sizeimage = offline_ ? 2 * 1024 * 1024 : packet_bytes;
+    fmt.fmt.pix_mp.plane_fmt[0].sizeimage = offline_ ? offline_packet_bytes_ : packet_bytes;
     checked(dev.fd, VIDIOC_S_FMT, &fmt, "compressed format");
     const unsigned nout = allocate(dev.fd, output_type, offline_ ? 1 : 4, out);
     std::array<bool, max_buffers> busy{}, held{};
@@ -398,6 +398,8 @@ void VdecV4l2::decode() {
                 checked(dev.fd, VIDIOC_G_CTRL, &c, "capture buffer minimum");
                 if (c.value < 1 || c.value > int(max_buffers) - 3)
                     throw std::runtime_error("capture pool too large");
+                // Offline combine min+1: held[] pins a picture per strip at
+                // join; min+0 risks stall (adversarial combine audit).
                 ncap = allocate(dev.fd, capture_type, c.value + (offline_ ? 1 : 3), cap);
                 for (unsigned i = 0; i < ncap; ++i) {
                     if (cap[i]->size < size_t(stride) * coded_height * 3 / 2)
@@ -407,8 +409,9 @@ void VdecV4l2::decode() {
                 auto t = capture_type;
                 checked(dev.fd, VIDIOC_STREAMON, &t, "start decoded stream");
                 dev.capture_on = true;
-                printf("v4l2: %ux%u stride=%u coded_height=%u buffers=%u\n", width, height, stride,
-                       coded_height, ncap);
+                printf("v4l2: %ux%u stride=%u coded_height=%u buffers=%u capture_bytes=%zu input_bytes=%u offline=%d\n", width, height, stride,
+                       coded_height, ncap, cap[0] ? cap[0]->size * ncap : 0,
+                       offline_ ? offline_packet_bytes_ : packet_bytes, int(offline_));
             }
         if (dev.capture_on)
             for (;;) {

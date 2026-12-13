@@ -201,7 +201,7 @@ int main(int argc, char **argv) {
             check(plan.size() == 9, "plan has a picture for every capture any strip has");
             const int want[9][2] = {{0, -1}, {1, 0}, {2, 1}, {3, 2}, {4, 3}, {5, -1}, {6, 4}, {7, 5}, {-1, 6}};
             for (size_t i = 0; i < plan.size(); ++i) {
-                check(plan[i].sample.size() == 2 && plan[i].sample[0] == want[i][0] &&
+                check(plan[i].n == 2 && plan[i].sample[0] == want[i][0] &&
                           plan[i].sample[1] == want[i][1],
                       "plan pairs strips by capture time, holding a missing strip");
                 check(plan[i].ticks == 1500, "plan durations stay on the nominal grid");
@@ -222,6 +222,19 @@ int main(int argc, char **argv) {
             check(empty.empty(), "empty plan");
             const auto single = dvr::combine_plan({{5000000}});
             check(single.size() == 1 && single[0].ticks == 1500, "single-picture plan lasts a frame");
+            // Streaming planner: 4 tracks x 200k pictures, O(tracks) state.
+            // Memory cap proof is structural: planner holds counts/idx/
+            // pending only; count emitted without materialising a plan.
+            {
+                unsigned counts[4] = {200000, 199999, 200000, 199998};
+                dvr::CombinePlanner pl(4, counts, [](unsigned k, unsigned i) {
+                    return uint64_t(i) * 16666 + k * 1000;
+                });
+                dvr::CombinePicture pic; size_t emitted = 0; uint64_t last = 0;
+                while (pl.next(pic)) { ++emitted; last = pic.us; check(pic.ticks > 0, "stream ticks"); }
+                check(emitted == 200000 && last > 3000000000ull, "streaming planner large");
+                check(sizeof(dvr::CombinePlanner) < 256, "planner state bounded");
+            }
         }
         {
             // Overlap inference from coded heights: sum(coded) is the

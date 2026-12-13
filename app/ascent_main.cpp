@@ -441,7 +441,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         recorder.set_strip_mode(stream_mode()==dvr::setting::StreamMode::Strip);
         // BUFFER's own recorder: allocates nothing until REC starts.
         dvr::BufferRecorder buffer_recorder(o.recordings, [] { return hal::find_hevc_encoder(); });
-        buffer_recorder.set_hud(settings.get(dvr::setting::dvr_buffer_hud));
+        if(settings.get(dvr::setting::dvr_buffer_hud)) { printf("dvr: Buffer HUD toggle deleted, stored ON rewritten OFF loud\n"); settings.set(dvr::setting::dvr_buffer_hud,false); settings.flush(); }
+        buffer_recorder.set_hud(false);
         preview_sink->buffer_tap=[&buffer_recorder](std::shared_ptr<DecodedUnit> frame){
             buffer_recorder.offer(std::move(frame));};
         // One REC, two recorders: every "is a recording running / saving"
@@ -781,16 +782,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                    : value == 1 ? "Strip-tracks recording on - takes effect at the next recording; strips and beam racing stay on while it runs"
                                       : "Whole-picture recording on - takes effect at the next recording; beam racing is off while it runs");
             }
-            if(id=="dvr_buffer_hud") {
-                if(any_recording() || any_finishing())
-                    throw std::runtime_error("Stop the recording first - Buffer HUD takes effect at the next recording");
-                const bool on = value != 0;
-                settings.set(dvr::setting::dvr_buffer_hud, on);
-                settings.flush();
-                buffer_recorder.set_hud(on);
-                return std::string(on ? "Buffer HUD on - not wired yet: a BUFFER recording will refuse to start until the UI buffer is exposed; turn it off to record video only"
-                                      : "Buffer HUD off - BUFFER records video only");
-            }
             if(id=="brightness") {
                 if(!backlight.available()) throw std::runtime_error("No panel backlight on this receiver");
                 if(!backlight.set_percent(value)) throw std::runtime_error("Cannot set the backlight");
@@ -838,7 +829,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 if(buffer_recorder.is_recording()) buffer_recorder.toggle();
                 else if(recorder.is_recording()) recorder.toggle();
                 else if(stream_mode()==dvr::setting::StreamMode::Buffer) {
-                    buffer_recorder.set_hud(settings.get(dvr::setting::dvr_buffer_hud));
+                    buffer_recorder.set_hud(false); // toggle deleted
                     buffer_recorder.toggle();
                 } else {
                     recorder.set_strip_mode(stream_mode()==dvr::setting::StreamMode::Strip);
@@ -1222,14 +1213,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 : dvr_mode_control.value==1
                 ? "Records each strip as its own track: strips and beam racing stay on while recording. Combine or export afterwards to join them."
                 : "Records whole pictures: the air unit leaves strips while recording, so beam racing is off and latency is up until it stops. Strip tracks keep beam racing.";
-            auto& dvr_buffer_hud_control=model.backend.controls["dvr_buffer_hud"];
-            dvr_buffer_hud_control={}; dvr_buffer_hud_control.known=true;
-            dvr_buffer_hud_control.enabled=stream_mode()==dvr::setting::StreamMode::Buffer;
-            if(!dvr_buffer_hud_control.enabled)
-                dvr_buffer_hud_control.reason="Buffer HUD applies in BUFFER stream mode.";
-            dvr_buffer_hud_control.value=settings.get(dvr::setting::dvr_buffer_hud) ? 1 : 0;
-            dvr_buffer_hud_control.text=dvr_buffer_hud_control.value ? "ON" : "OFF";
-            dvr_buffer_hud_control.choices={{0,"OFF"},{1,"ON"}};
             if(backlight.available()) {
                 // As last read or written; nothing here polls sysfs every frame.
                 const auto level=platform::backlight_nearest(backlight.raw(),backlight.max());
