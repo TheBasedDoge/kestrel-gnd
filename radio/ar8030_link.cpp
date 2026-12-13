@@ -5,6 +5,7 @@
 #include "radio/link_recovery.hpp"
 #include <algorithm>
 #include "base/shell.hpp"
+#include "base/codec_clock_split.hpp"
 
 using namespace radio;
 
@@ -25,7 +26,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_floor_us(cfg.air_floor_us), uplink_(cfg.uplink), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
-      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(cfg.codec_clock), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
+      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(codec_clock_split::migrate(cfg.codec_clock).state), codec_clock_air(codec_clock_split::air_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), codec_clock_goggle(codec_clock_split::goggle_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -64,20 +65,29 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
         }
         printf("ar8030: paired air units: %s\n", names.empty() ? "none" : names.c_str());
     }
-    // A saved Codec Clock applies to this unit's decoder at start too
-    // (the air half goes when its info says codecclock=1).
-    if (codec_clock.load() != 0 && codec_clock.load() != 500) {
-        // Run 88: 600 gated (crash/noise), 300/400 unpriced cells
-        // deleted; never silently clamp 600->500.
-        printf("ar8030: codec clock %d MHz saved - gated/deleted, rewritten DEFAULT (run 88)\n", codec_clock.load());
+    // Run 89 split enum: derive per-end commanded MHz. Invalid
+    // enum (should be migrated in ascent) -> both DEFAULT loud.
+    if (!codec_clock_split::valid_state(codec_clock.load())) {
+        printf("ar8030: codec clock state %d saved - invalid, rewritten DEFAULT both (run 89)\n", codec_clock.load());
         codec_clock = 0;
     }
-    decode_defer::codec_clock_mhz().store(codec_clock.load(), std::memory_order_relaxed);
-    if (codec_clock.load() > 0) {
+    codec_clock_air = codec_clock_split::air_mhz(codec_clock.load());
+    codec_clock_goggle = codec_clock_split::goggle_mhz(codec_clock.load());
+    decode_defer::codec_clock_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+    if (codec_clock.load() != 0)
+        printf("ar8030: codec clock %s LOUD commanded air %d MHz goggle %d MHz (saved; air held until codecclock=1, DEFAULT actual MHz unknown)\n",
+               codec_clock_split::name(codec_clock.load()), codec_clock_air.load(), codec_clock_goggle.load());
+    if (codec_clock_goggle.load() > 0) {
         if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
-            fprintf(f, "%d\n", codec_clock.load());
-            fclose(f);
-            printf("ar8030: codec clock %d MHz applied to local decoder (saved)\n", codec_clock.load());
+            fprintf(f, "%d\n", codec_clock_goggle.load());
+            if (fclose(f) != 0)
+                printf("ar8030: codec clock goggle %d MHz: local decoder write refused actual-unknown (saved)\n", codec_clock_goggle.load());
+            else {
+                decode_defer::codec_clock_actual_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+                printf("ar8030: codec clock goggle %d MHz applied to local decoder (saved)\n", codec_clock_goggle.load());
+            }
+        } else {
+            printf("ar8030: codec clock goggle %d MHz: no local wave5 parameter actual-unknown (saved)\n", codec_clock_goggle.load());
         }
     }
     accum.reserve(AR_READ_CHUNK * 2);
@@ -150,25 +160,48 @@ void Ar8030Link::apply(const radio::Command& c) {
         // its kestrel-air starts again.
         binning_filter = a->on;
         request_setting(CAM_BINNING_FILTER, a->on);
-    } else if (const auto* a = std::get_if<cmd::CodecClock>(&c)) {
-        // Both ends: this unit's decoder now (the wave5 parameter;
-        // absent on a unit without the patch, logged, not fatal), the
-        // air encoder when its info says codecclock=1, and again when
-        // its kestrel-air starts again.
-        codec_clock = (a->mhz == 500) ? 500 : 0;  // run 88: DEFAULT/500 only
-        decode_defer::codec_clock_mhz().store(codec_clock.load(), std::memory_order_relaxed);
-        if (a->mhz != 0 && a->mhz != 500)
-            printf("ar8030: codec clock %d MHz requested - gated/deleted, DEFAULT applied (run 88)\n", a->mhz);
-        if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
-            fprintf(f, "%d\n", codec_clock.load());
-            if (fclose(f) != 0)
-                printf("ar8030: codec clock %d MHz: local decoder write refused\n", codec_clock.load());
-            else
-                printf("ar8030: codec clock %d MHz applied to local decoder\n", codec_clock.load());
-        } else {
-            printf("ar8030: codec clock %d MHz: no local wave5 parameter\n", codec_clock.load());
+    } else if (const auto* a = std::get_if<cmd::CodecClockSplit>(&c)) {
+        const int was_air = codec_clock_air.load();
+        const int was_goggle = codec_clock_goggle.load();
+        codec_clock = codec_clock_split::valid_state(a->state) ? a->state : 0;
+        if (!codec_clock_split::valid_state(a->state))
+            printf("ar8030: codec clock state %d requested - invalid, DEFAULT both applied (run 89)\n", a->state);
+        codec_clock_air = codec_clock_split::air_mhz(codec_clock.load());
+        codec_clock_goggle = codec_clock_split::goggle_mhz(codec_clock.load());
+        decode_defer::codec_clock_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+        printf("ar8030: codec clock %s commanded air %d MHz goggle %d MHz%s\n",
+               codec_clock_split::name(codec_clock.load()), codec_clock_air.load(), codec_clock_goggle.load(),
+               codec_clock.load() ? " LOUD" : "");
+        if (codec_clock_air.load() == 500)
+            printf("ar8030: codec clock air 500 LOUD: Early Strip stale-row floor rises (fixed 65%% margin assumed; judge forced submits/seam)\n");
+        if (codec_clock_goggle.load() == 600)
+            printf("ar8030: codec clock goggle 600 BENCH LOUD: bench before flight, no BUFFER, kill black/noise/thermal/late worsen; air 600 stays refused\n");
+        else if (codec_clock_goggle.load() == 500)
+            printf("ar8030: codec clock goggle 500 LOUD: enclosed thermal + BUFFER core contention; no Early coupling\n");
+        if (was_air == 500 && codec_clock_air.load() == 0)
+            printf("ar8030: codec clock air DEFAULT: kernel restores bootloader sel/div on 0 - verify air record/register\n");
+        if (was_goggle > 0 && codec_clock_goggle.load() == 0)
+            printf("ar8030: codec clock goggle DEFAULT: kernel restores bootloader sel/div on 0 - verify register\n");
+        if (codec_clock_goggle.load() != was_goggle) {
+            decode_defer::codec_clock_retained().store(
+                codec_clock_goggle.load() == 0 && was_goggle > 0 ? was_goggle : 0,
+                std::memory_order_relaxed);
+            if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
+                fprintf(f, "%d\n", codec_clock_goggle.load());
+                if (fclose(f) != 0)
+                    printf("ar8030: codec clock goggle %d MHz: local decoder write refused actual-unknown\n", codec_clock_goggle.load());
+                else {
+                    if (codec_clock_goggle.load() > 0)
+                        decode_defer::codec_clock_actual_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+                    printf("ar8030: codec clock goggle %d MHz applied to local decoder\n", codec_clock_goggle.load());
+                }
+            } else {
+                printf("ar8030: codec clock goggle %d MHz: no local wave5 parameter actual-unknown\n", codec_clock_goggle.load());
+            }
         }
-        request_setting(CAM_CODEC_CLOCK, codec_clock.load());
+        if (codec_clock_air.load() == 500 && !air_takes_codec_clock_.load())
+            printf("ar8030: codec clock air 500 HELD not-running: air capability codecclock absent/unlinked\n");
+        if (codec_clock_air.load() != was_air) request_setting(CAM_CODEC_CLOCK, codec_clock_air.load());
     } else if (const auto* a = std::get_if<cmd::RdoSkip>(&c)) {
         // Asked now of an air unit that takes it (the switch in
         // ar8030_link_air.cpp keeps it otherwise); the saved value
@@ -359,6 +392,9 @@ radio::State Ar8030Link::held() const {
     s.bitrate_share = bitrate_share;
     s.binning_filter = binning_filter;
     s.codec_clock = codec_clock;
+    s.codec_clock_air = codec_clock_air;
+    s.codec_clock_goggle = codec_clock_goggle;
+    s.codec_clock_air_held = codec_clock_air.load() == 500 && !air_takes_codec_clock_.load();
     s.rdo_skip = rdo_skip;
     s.strip_shape = strip_shape;
     s.loop_filter = loop_filter;

@@ -66,7 +66,7 @@ struct Ar8030Config {
     int ring_cap_ms = 0;             // ar8030_ring_cap_ms: the ring's age cap, sent once its info says ringcap=1
     int bitrate_share = 0;           // ar8030_bitrate_share: flat share permille, sent once its info says bitrateshare=1
     int binning_filter = 0;          // ar8030_binning_filter: ISP gate on/off, sent once its info says binningfilter=1
-    int codec_clock = 0;             // ar8030_codec_clock: codec MHz, local decoder + sent once its info says codecclock=1
+    int codec_clock = 0;                 // run89 four-state enum, old key
     int rdo_skip = 0;                // ar8030_rdo_skip: Wave5 rdo_skip on/off, sent once its info says rdoskip=1
     int strip_shape = 0;             // ar8030_strip_shape: per-strip bitrate profile, sent once its info says stripshape=1
     int loop_filter = 1;             // ar8030_loop_filter: HEVC loop filter on/off, sent once its info says loopfilter=1

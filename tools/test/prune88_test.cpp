@@ -58,19 +58,35 @@ int main() {
         CHECK(r.value.debug540 == 0, "debug540 packed zero");
         CHECK(r.value.phase_auto == 0, "AUTO -> MANUAL");
     }
-    // Codec Clock kept: 500 honoured + loud, no rewrite; 600 and
-    // unpriced 300/400 and garbage rewrite to DEFAULT, never 500.
+    // Codec Clock split run89: legacy 0->bothDEF, 500->both500
+    // loud rewritten, enum 1/2/3 honoured loud no rewrite,
+    // 600/300/400/garbage -> bothDEFAULT loud never 500.
     {
-        Stored s; s.codec_clock = 500;
-        const auto r = resolve(s);
-        CHECK(r.value.codec_clock == 500 && r.codec_loud &&
-              r.rewrites == 0, "codec 500 honoured loud");
-        for (int bad : {600, 400, 300, 999, -1}) {
+        Stored s;
+        s.codec_clock = 0;
+        auto r = resolve(s);
+        CHECK(r.value.codec_clock == 10 && !r.codec_loud && r.rewrites == 1, "legacy 0 both DEFAULT versioned");
+        s.codec_clock = 500; r = resolve(s);
+        CHECK(r.value.codec_clock == 13 && r.codec_loud && r.codec_migrated && r.rewrites == 1, "legacy 500 both500 loud");
+        CHECK(codec_clock_split::air_mhz(r.value.codec_clock-10) == 500 && codec_clock_split::goggle_mhz(r.value.codec_clock-10) == 500, "both500 derived");
+        for (int st : {1, 2, 3, 4, 5}) {
+            s.codec_clock = 10 + st; r = resolve(s);
+            CHECK(r.value.codec_clock == 10 + st && r.codec_loud && !r.codec_migrated && r.rewrites == 0, "enum %d honoured", st);
+            s.codec_clock = st; r = resolve(s);
+            CHECK(r.value.codec_clock == 10 && r.codec_loud, "legacy garbage %d not raised", st);
+        }
+        CHECK(codec_clock_split::air_mhz(1) == 0 && codec_clock_split::goggle_mhz(1) == 500, "goggle only");
+        CHECK(codec_clock_split::air_mhz(2) == 500 && codec_clock_split::goggle_mhz(2) == 0, "air only");
+        CHECK(codec_clock_split::air_mhz(4) == 0 && codec_clock_split::goggle_mhz(4) == 600, "goggle600 bench");
+        CHECK(codec_clock_split::air_mhz(5) == 500 && codec_clock_split::goggle_mhz(5) == 600, "goggle600+air500");
+        for (int bad : {600, 400, 300, 999, -1, 4}) {
             s.codec_clock = bad;
             const auto b = resolve(s);
-            CHECK(b.value.codec_clock == 0 && !b.codec_loud &&
-                  b.rewrites == 1, "codec %d -> DEFAULT loud", bad);
+            CHECK(b.value.codec_clock == 10 && b.codec_loud && b.codec_migrated && b.rewrites == 1, "codec %d -> both DEFAULT loud", bad);
         }
+        // Rollback semantics: run88 resolve equivalent is invalid
+        // 1/2/3 -> DEFAULT (documented; enum values are not MHz).
+        CHECK(codec_clock_split::migrate(11).state == 1 && codec_clock_split::migrate(1).state == 0, "versioned enum");
     }
     // Invalid/out-of-range deleted values still standardise.
     {

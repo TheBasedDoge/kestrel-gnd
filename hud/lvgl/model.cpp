@@ -172,7 +172,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "they meet. OFF: whole pictures."));
         if (backend.controls.count("Codec Clock"))
             result.insert(result.begin() + at++, unavailable("Codec Clock", "Codec Clock",
-                "One setting, BOTH ends: goggle decoder (wave5 parameter) and air encoder. DEFAULT is the bootloader rate, today. 500 MHz is the bench ceiling: thermal ok, span win unmeasured, and raising it raises the Early Strip stale-row floor (fixed 65% margin assumed - judge forced submits and seam stills, not span alone). 600 gated out (noise/black on device); saved 600/300/400 rewrite to DEFAULT loud. Persisted 500 is loud in startup/link-up/record. 100 C reverts that end to 300. No separate decoder-only setting."));
+                "One six-state row: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Goggle half applies unlinked, no Early coupling, thermal/BUFFER core cost. Air half held loud without codecclock capability, Early stale-row floor rises. air 600 gated/refused, goggle 600 bench-only loud no BUFFER; legacy 500 migrates both-500 loud, invalid both-DEFAULT loud; rollback loses raised state to DEFAULT loud."));
         // Grouped experiment profiles (run 71) head the experiment
         // block, above the individual rows they set: one flip for
         // the grouped bench cell, the rows below for the fallback

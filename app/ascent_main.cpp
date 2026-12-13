@@ -11,6 +11,8 @@
 #include "display/settings.hpp"
 #include "display/span_target.hpp"
 #include "base/prune88.hpp"
+#include "base/codec_clock_split.hpp"
+#include "hal/decode_defer.hpp"
 #include "platform/software.hpp"
 #include "platform/native_panel.hpp"
 #include "bsp/bsp.hpp"
@@ -284,8 +286,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             rw("phase_target_ms",s.phase_target_ms,r.value.phase_target_ms,display::setting::phase_target_ms);
             rw("front_phase",s.front_phase,r.value.front_phase,display::setting::front_phase);
             if(r.rewrites) settings.flush();
+            if(r.codec_migrated)
+                printf("run89 codec clock migration: legacy stored %d -> state %d %s LOUD (legacy 500=both500, invalid=bothDEFAULT, never silent 600->500)\n",s.codec_clock,r.value.codec_clock,codec_clock_split::name(r.value.codec_clock-10));
             if(r.codec_loud)
-                printf("run88 codec clock: persisted 500 MHz honoured LOUD both ends (goggle decoder + air encoder); bench ceiling, thermal ok, span win unmeasured, Early floor rises vs fixed 65%%\n");
+                printf("run89 codec clock: state %s LOUD commanded air %d MHz goggle %d MHz; bench ceiling, span win unmeasured, air500 Early floor rises, goggle500 thermal/BUFFER core\n",codec_clock_split::name(r.value.codec_clock-10),codec_clock_split::air_mhz(r.value.codec_clock-10),codec_clock_split::goggle_mhz(r.value.codec_clock-10));
             printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap16 loop-on row-bits early650fixed; strips=%d (geometry claim needs 4)\n",
                    r.rewrites, settings.get(radio::setting::ar8030_strips));
         }
@@ -1009,18 +1013,20 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 // its encoder; base/thermal_soak.hpp, run 45).
                 {
                     static ThermalSoak soak;
-                    const int cc=settings.get(radio::setting::ar8030_codec_clock);
+                    const int cc=codec_clock_split::goggle_mhz(codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
                     const bool temp_ok=telemetry.cpu_temperature_x100>0;
                     switch(soak.tick(cc,temp_ok,temp_ok?telemetry.cpu_temperature_x100:0)) {
                     case ThermalSoak::Action::Revert:
                         if(FILE *f=fopen("/sys/module/wave5/parameters/codec_clock_mhz","w")) { fprintf(f,"300\n"); fclose(f); }
-                        printf("codec clock %d MHz at %d.%02d C: local decoder reverted to 300 MHz (latched until the setting changes, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
+                        decode_defer::codec_clock_actual_mhz().store(300,std::memory_order_relaxed);
+                        printf("codec clock goggle %d MHz at %d.%02d C: local decoder reverted to 300 MHz actual (latched until the setting changes, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
                         break;
                     case ThermalSoak::Action::Log:
-                        printf("codec clock %d MHz%s, goggle SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",soak.actual_mhz(),soak.reverted()?" (reverted from the setting)":"",telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
+                        decode_defer::codec_clock_actual_mhz().store(soak.actual_mhz(),std::memory_order_relaxed);
+                        printf("codec clock goggle actual %d MHz%s, goggle SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",soak.actual_mhz(),soak.reverted()?" (reverted from the setting)":"",telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
                         break;
                     case ThermalSoak::Action::LogUnavailable:
-                        printf("codec clock %d MHz: goggle SoC temperature unavailable - the 100 C revert is blind\n",cc);
+                        printf("codec clock goggle %d MHz: goggle SoC temperature unavailable - the 100 C revert is blind for goggle end\n",cc);
                         break;
                     case ThermalSoak::Action::None:
                         break;
@@ -1037,15 +1043,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
               if(telemetry.connected && !was_connected)
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
-                  const int codec=settings.get(radio::setting::ar8030_codec_clock);
-                  printf("link-up settings: beam=%d phase=%+d(bench-session) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=%d slack-floor=4000fixed slack-target=%d strips=%d early=650fixed codec-clock=%s geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
+                  printf("link-up settings: beam=%d phase=%+d(bench-session) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=%d slack-floor=4000fixed slack-target=%d strips=%d early=650fixed codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
                   settings.get(display::setting::commit_lead_us),
                   settings.get(display::setting::slack_target_us),
                   settings.get(radio::setting::ar8030_strips),
-                  codec==500?"500MHz-LOUD-both-ends(gnd-decoder+air-encoder)":"DEFAULT-both-ends");
+                  codec_clock_split::name(codec),codec_clock_split::air_mhz(codec),codec_clock_split::goggle_mhz(codec),decode_defer::codec_clock_actual_mhz().load());
                   printf("phase ownership: CURRENT/SCHED trim owns phase; slack-floor walk + tear-fallback + whole-picture slack-target still move/suspend target; late-fraction shadow owns nothing; AUTO/Span pricing deleted; manual phase session bench only; Camera Lock pruned; air-LSQ constancy only\n"); }
               was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.

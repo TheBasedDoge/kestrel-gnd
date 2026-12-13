@@ -1306,7 +1306,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
         if (cc != air_takes_codec_clock_) {
             air_takes_codec_clock_ = cc;
             model_.update_unit([&](air::UnitState &a) { a.codec_clock = cc; });
-            if (cc) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
+            if (cc) request_setting(CAM_CODEC_CLOCK, codec_clock_air.load());
         }
     }
     // RDO Skip (rdoskip=1): likewise a bool of its own. The saved
@@ -1556,7 +1556,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
                 if (air_takes_bitrate_share_) request_setting(CAM_BITRATE_SHARE, bitrate_share.load());
                 if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
-                if (air_takes_codec_clock_) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
+                if (air_takes_codec_clock_) request_setting(CAM_CODEC_CLOCK, codec_clock_air.load());
                 if (air_takes_rdo_skip_) request_setting(CAM_RDO_SKIP, rdo_skip.load());
                 if (air_takes_strip_shape_) request_setting(CAM_STRIP_SHAPE, strip_shape.load());
                 if (air_takes_loop_filter_) request_setting(CAM_LOOP_FILTER, loop_filter.load());

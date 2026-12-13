@@ -52,11 +52,13 @@ inline constexpr Setting<int> ar8030_bitrate_share{"ar8030_bitrate_share", 0};
 // ISP 0x3c40 bit 0 - no register image exists for it, so what it does to
 // the picture is a bench A/B). Sent once its info says binningfilter=1.
 inline constexpr Setting<int> ar8030_binning_filter{"ar8030_binning_filter", 0};
-// VIDEO > Codec Clock: Wave521C codec clock MHz both ends (0: DEFAULT,
-// the bootloader rate, today's behaviour; else 300/400/500/600 direct
-// sel/div - vendor change_clock caps at 300). Applied to this unit's
-// decoder locally and sent to the air encoder once its info says
-// codecclock=1. Temperature logged while raised; 100 C reverts to 300.
+// VIDEO > Codec Clock (run 89 split): ONE persisted enum, four
+// states: 0 both DEFAULT, 1 goggle decoder 500, 2 air encoder 500,
+// 3 both 500. Legacy MHz on this key migrates 0->0, 500->3 loud,
+// 300/400/600/garbage->0 loud. Rollback run88 reads 1/2/3 invalid
+// and rewrites DEFAULT loud (raised state lost, never stale
+// both-500). Air 500 raises Early floor; goggle 500 shares core
+// with BUFFER encoder. air 600 gated/refused, goggle 600 bench-only; 100 C reverts that end to 300.
 inline constexpr Setting<int> ar8030_codec_clock{"ar8030_codec_clock", 0};
 // VIDEO > RDO Skip (run 61): the Wave5 sequence-init rdo_skip bit
 // (0: OFF, the default, the vendor value and today's behaviour; 1:

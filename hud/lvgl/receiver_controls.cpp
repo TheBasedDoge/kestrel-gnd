@@ -132,15 +132,20 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Bitrate Share: only where the air unit takes it live (bitrateshare=1).
     if(linked && u.bitrate_share)
         choice("Bitrate Share",e.bitrate_share,true,true,table(air::kArShareVals,air::kArShareLabels,air::kArShareCount));
-    // Codec Clock KEPT (run 88): one setting, both ends - ground
-    // decoder (wave5 parameter) + air encoder (codecclock=1).
-    // No separate decoder-only actuation. DEFAULT/500 only.
-    if(linked && u.codec_clock) {
+    // Codec Clock split (run 89): ONE six-state row, always
+    // present so goggle half applies unlinked; air half held loud
+    // when capability absent.
+    {
         choice("Codec Clock",e.codec_clock,true,true,table(air::kArCodecClockVals,air::kArCodecClockLabels,air::kArCodecClockCount));
-        if(controls_["Codec Clock"].enabled)
-            controls_["Codec Clock"].reason = e.codec_clock == 500 ?
-                "500 MHz BOTH ends (goggle decoder + air encoder), persisted loud: bench ceiling, thermal ok, span win unmeasured, Early Strip floor rises (fixed 65% margin assumed - judge forced submits/seam, not span). 600 gated out; 100 C reverts that end to 300." :
-                "DEFAULT bootloader rate both ends (goggle decoder + air encoder). 500 is the bench ceiling (thermal ok, span win unmeasured, raises Early Strip stale-row floor); 600 gated out (noise/black on device).";
+        auto& cc = controls_["Codec Clock"];
+        cc.known = true; cc.enabled = true;
+        const bool air_raised = e.codec_clock == 2 || e.codec_clock == 3 || e.codec_clock == 5;
+        const bool goggle_raised = e.codec_clock == 1 || e.codec_clock == 3 || e.codec_clock == 4 || e.codec_clock == 5;
+        const bool goggle600 = e.codec_clock == 4 || e.codec_clock == 5;
+        cc.reason = std::string("States: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Defaults both DEFAULT (actual bootloader MHz unknown). Air 600 gated/refused; span win unmeasured; 100 C reverts that end to 300 actual.")
+            + (air_raised ? " AIR 500: Early Strip stale-row floor rises (fixed 65% margin assumed; judge forced submits/seam)." : "")
+            + (goggle600 ? " GOGGLE 600 BENCH ONLY: better cooling there is hypothesis; bench before flight, no BUFFER, kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + BUFFER core contention; no Early coupling." : "")
+            + (air_raised && !(linked && u.codec_clock) ? " AIR HELD not-running: air capability codecclock absent/unlinked; goggle half still applies." : "");
     }
     // Queue Reorder: only where the air unit takes it (qreorder=1).
     if(linked && u.queue_reorder)
@@ -268,7 +273,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Strips") encoder_.set_strips(value);
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
     else if(id=="Bitrate Share") encoder_.set_bitrate_share(value);
-    else if(id=="Codec Clock") encoder_.set_codec_clock(value);
+    else if(id=="Codec Clock") encoder_.set_codec_clock_split(value);
     else if(id=="Queue Reorder") encoder_.set_queue_reorder(value);
     else if(id=="Predictive MCS") encoder_.set_predict_mcs(value);
     else if(id=="Byte Cap") encoder_.set_byte_cap(value);

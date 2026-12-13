@@ -60,12 +60,12 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // at (a few % fec is normal, FEC repairing - not loss; there
     // is no tunable FEC, LDPC is fixed per MCS), steady, and the
     // effective profile (Race owns it while active).
-    printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
+    printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock-state %d codec-clock-air-cmd %d MHz codec-clock-goggle-cmd %d MHz codec-clock-goggle-actual %d MHz codec-clock-air-held %d codec-clock-goggle-retained %d "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d fast-encode %s strip-profile %s geometry %s codec-scope both-ends(gnd-decoder+air-encoder) diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d fast-encode %s strip-profile %s geometry %s codec-scope split(air-encoder+goggle-decoder) diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
-           strips.load(), early_strip_frac.load(), codec_clock.load(),
+           strips.load(), early_strip_frac.load(), codec_clock.load(), codec_clock_air.load(), codec_clock_goggle.load(), decode_defer::codec_clock_actual_mhz().load(), (codec_clock_air.load()==500 && !air_takes_codec_clock_.load()) ? 1 : 0, decode_defer::codec_clock_retained().load(),
            max_exp_us.load(), antiflicker_hz.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),

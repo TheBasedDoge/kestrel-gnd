@@ -1,4 +1,5 @@
 #pragma once
+#include "base/codec_clock_split.hpp"
 // Run 88 simplification: tombstone migration for deleted controls.
 //
 // Deleted geometry/encoder/540/AUTO/Span-Target surface must not
@@ -15,10 +16,8 @@
 // Standard geometry (at 4 strips): CURRENT 5/4/4/4, joins
 // 320/576/832, coded 336/288/288/264, overlap 16, row-proportional
 // bits, vendor encoder defaults, Early Strip fixed 650 per mille.
-// Codec Clock is KEPT (Alex): DEFAULT (0) or 500 only; persisted
-// 500 is honoured but loud; 600 (crashes/noise on device) and the
-// unpriced 300/400 cells are loudly rewritten to DEFAULT, never
-// silently clamped to 500. Manual Phase is a session-only bench
+// Codec Clock KEPT+SPLIT (run 89): one four-state enum; legacy
+// 500 -> both-500 loud, invalid -> both-DEFAULT loud. Manual Phase is a session-only bench
 // override: persisted phase_target_ms/front_phase rewrite to 0.
 // Strips count is NOT forced (default 2 vs frozen 4-strip geometry
 // is stated policy: honoured, loud in link-up/record, geometry
@@ -29,7 +28,7 @@ namespace prune88 {
 struct Stored {
     int early_strip_frac = 650;
     int binning_filter = 0;
-    int codec_clock = 0;
+    int codec_clock = 10;  // raw stored: legacy MHz or run89 enum
     int rdo_skip = 0;
     int strip_shape = 0;
     int loop_filter = 1;  // polarity: 1 = vendor ON = standard
@@ -49,7 +48,8 @@ struct Stored {
 struct Resolved {
     Stored value;       // what runs / is sent
     int rewrites = 0;   // keys whose stored value was non-standard
-    bool codec_loud = false;  // persisted 500 honoured, must be loud
+    bool codec_loud = false;  // any persisted 500 honoured, must be loud
+    bool codec_migrated = false; // legacy MHz rewritten to enum
 };
 
 inline Resolved resolve(const Stored& s) {
@@ -74,15 +74,12 @@ inline Resolved resolve(const Stored& s) {
     count(s.slack_floor_us, 4000);
     count(s.phase_target_ms, 0);
     count(s.front_phase, 0);
-    // Codec Clock kept: 0 DEFAULT and 500 honoured (500 loud);
-    // anything else (300/400 unpriced, 600 gated, garbage) rewrites
-    // to DEFAULT.
-    if (s.codec_clock == 500) {
-        r.value.codec_clock = 500;
-        r.codec_loud = true;
-    } else if (s.codec_clock != 0) {
-        ++r.rewrites;
-    }
+    // Codec Clock split (run 89): one enum, legacy migration.
+    const auto cm = codec_clock_split::migrate(s.codec_clock);
+    r.value.codec_clock = cm.stored;
+    r.codec_loud = cm.loud;
+    r.codec_migrated = cm.rewritten;
+    if (cm.rewritten) ++r.rewrites;
     return r;
 }
 

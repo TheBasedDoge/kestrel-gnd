@@ -1,4 +1,5 @@
 #include "radio/model.hpp"
+#include "base/codec_clock_split.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -63,9 +64,9 @@ Ticket EncoderPart::set_binning_filter(int on) {
     const CommandMsg m = m_.post(cmd::BinningFilter{on});
     return ticket(m, std::get<cmd::BinningFilter>(m.c).on);
 }
-Ticket EncoderPart::set_codec_clock(int mhz) {
-    const CommandMsg m = m_.post(cmd::CodecClock{mhz});
-    return ticket(m, std::get<cmd::CodecClock>(m.c).mhz);
+Ticket EncoderPart::set_codec_clock_split(int state) {
+    const CommandMsg m = m_.post(cmd::CodecClockSplit{state});
+    return ticket(m, std::get<cmd::CodecClockSplit>(m.c).state);
 }
 Ticket EncoderPart::set_rdo_skip(int on) {
     const CommandMsg m = m_.post(cmd::RdoSkip{on});
@@ -220,8 +221,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_bitrate_share, a->permille); // sent when its info says bitrateshare=1
     } else if (const auto* a = std::get_if<cmd::BinningFilter>(&c)) {
         s.set(setting::ar8030_binning_filter, a->on);     // sent when its info says binningfilter=1
-    } else if (const auto* a = std::get_if<cmd::CodecClock>(&c)) {
-        s.set(setting::ar8030_codec_clock, a->mhz);       // sent when its info says codecclock=1
+    } else if (const auto* a = std::get_if<cmd::CodecClockSplit>(&c)) {
+        s.set(setting::ar8030_codec_clock, codec_clock_split::persisted(a->state));         // one enum, old key
     } else if (const auto* a = std::get_if<cmd::RdoSkip>(&c)) {
         s.set(setting::ar8030_rdo_skip, a->on);           // sent when its info says rdoskip=1
     } else if (const auto* a = std::get_if<cmd::StripShape>(&c)) {

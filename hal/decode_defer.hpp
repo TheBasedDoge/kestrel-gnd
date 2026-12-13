@@ -37,7 +37,15 @@ inline const char* mode_name(int m) { return m == 1 ? "SHADOW" : "OFF"; }
 // The ground codec-clock setting (MHz, 0: DEFAULT), for the
 // shadow line's context: reap times are not comparable across
 // clock cells. Set by the radio where it applies the setting.
-inline std::atomic<int>& codec_clock_mhz() {
+inline std::atomic<int>& codec_clock_mhz() {  // commanded goggle MHz
+    static std::atomic<int> m{0};
+    return m;
+}
+inline std::atomic<int>& codec_clock_actual_mhz() {  // thermal actual
+    static std::atomic<int> m{0};
+    return m;
+}
+inline std::atomic<int>& codec_clock_retained() {  // DEFAULT but live register retained raised
     static std::atomic<int> m{0};
     return m;
 }

@@ -240,7 +240,10 @@ struct State {
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int bitrate_share = 0;         // flat share permille (0: CURRENT, else 500/420/360)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
-    int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
+    int codec_clock = 0;               // run89 enum 0..5
+    int codec_clock_air = 0;           // commanded air MHz derived
+    int codec_clock_goggle = 0;        // commanded goggle MHz derived
+    bool codec_clock_air_held = false; // air-raised but capability absent
     int rdo_skip = 0;              // Wave5 rdo_skip (0: vendor off, 1: on)
     int strip_shape = 0;           // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
     int loop_filter = 1;           // HEVC loop filter (1: on/today, 0: off)
@@ -276,7 +279,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.strip_overlap == b.strip_overlap && a.chroma_qp == b.chroma_qp && a.queue_reorder == b.queue_reorder && a.predict_mcs == b.predict_mcs && a.byte_cap == b.byte_cap && a.decode_defer == b.decode_defer && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.codec_clock_air == b.codec_clock_air && a.codec_clock_goggle == b.codec_clock_goggle && a.codec_clock_air_held == b.codec_clock_air_held && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.strip_overlap == b.strip_overlap && a.chroma_qp == b.chroma_qp && a.queue_reorder == b.queue_reorder && a.predict_mcs == b.predict_mcs && a.byte_cap == b.byte_cap && a.decode_defer == b.decode_defer && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.bw_auto == b.bw_auto && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -299,7 +302,7 @@ struct EarlyStripFrac { int frac; };    // per mille (0: off, else 400..950)
 struct RingCap { int ms; };             // the ring's age cap, ms (0: off, else 8 or 4)
 struct BitrateShare { int permille; };  // flat share (0: CURRENT, else 500/420/360)
 struct BinningFilter { int on; };       // the ISP binning_filter gate (0: off, 1: on)
-struct CodecClock { int mhz; };         // Wave521C codec clock MHz (0: bootloader rate, else 300/400/500/600)
+struct CodecClockSplit { int state; };     // run89 enum 0 bothDEF 1 goggle500 2 air500 3 both500
 struct RdoSkip { int on; };             // Wave5 rdo_skip (0: vendor off, 1: on)
 struct StripShape { int profile; };     // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
 struct LoopFilter { int on; };          // HEVC loop filter (1: on/today, 0: off)
@@ -335,7 +338,7 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,
                              cmd::LinkProfile, cmd::AntiFlicker, cmd::EarlyStripFrac,
                              cmd::RingCap, cmd::BitrateShare, cmd::BwAuto, cmd::RaceMode,
-                             cmd::BinningFilter, cmd::Binned544, cmd::Debug540, cmd::CodecClock,
+                             cmd::BinningFilter, cmd::Binned544, cmd::Debug540, cmd::CodecClockSplit,
                              cmd::RdoSkip, cmd::StripShape, cmd::LoopFilter,
                              cmd::HtsPoke, cmd::StripGeom,
                              cmd::SearchPrune, cmd::StripOverlap,
@@ -391,10 +394,8 @@ inline void normalize(Command& c) {
                               a->permille == 360 ? a->permille : 0;
     } else if (auto* a = std::get_if<cmd::BinningFilter>(&c)) {
         a->on = a->on ? 1 : 0;
-    } else if (auto* a = std::get_if<cmd::CodecClock>(&c)) {
-        // The menu's values only: DEFAULT, 300, 400, 500, 600 MHz.
-        a->mhz = a->mhz == 300 || a->mhz == 400 || a->mhz == 500 ||
-                         a->mhz == 600 ? a->mhz : 0;
+    } else if (auto* a = std::get_if<cmd::CodecClockSplit>(&c)) {
+        a->state = a->state >= 0 && a->state <= 5 ? a->state : 0;
     } else if (auto* a = std::get_if<cmd::RdoSkip>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::StripShape>(&c)) {

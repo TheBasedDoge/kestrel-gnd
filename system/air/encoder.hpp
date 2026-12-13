@@ -17,7 +17,7 @@ struct EncoderState {
     int ring_cap_ms = 0;           // the packet ring's age cap, ms (0: off, else 8 or 4)
     int bitrate_share = 0;         // flat share permille (0: CURRENT, else 500/420/360)
     int binning_filter = 0;        // the ISP binning_filter gate (0: off, 1: on)
-    int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
+    int codec_clock = 0;               // run89 enum 0 bothDEF 1 goggle500 2 air500 3 both500
     int rdo_skip = 0;              // Wave5 rdo_skip (0: vendor off, 1: on)
     int strip_shape = 0;           // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
     int loop_filter = 1;           // HEVC deblocking loop filter (1: on/today, 0: off)
@@ -110,15 +110,14 @@ static const int kArShareCount = 4;
 // OFF: the scaler 540p output alone, today's behaviour). A kestrel-air that
 // says binningfilter=1 in its info takes it live.
 
-// Codec Clock: Wave521C clock both ends (ar8030_codec_clock; DEFAULT:
-// bootloader rate, today's behaviour). 600 MHz GATED OUT run 33:
-// on device 600 showed noise then black picture until changed back
-// and restarted; 500 MHz works (goggle SoC ~63 C). Menu offers up
-// to 500; saved/requested 600 clamps to 500 in link/air paths and
-// the kernel parameter refuses >500.
-static const int kArCodecClockVals[]     = { 0, 500 };
-static const char* kArCodecClockLabels[] = { "DEFAULT", "500 MHz" };
-static const int kArCodecClockCount = 2;
+// Codec Clock split (run 89): air encoder and goggle decoder
+// independent; air DEFAULT/500 only, goggle DEFAULT/500/600-bench.
+// 600 GATED OUT run 33 (noise/black, end unknown because coupled);
+// saved/requested invalid rewrites DEFAULT loud, never 600->500.
+// Air 500 raises Early stale-row floor; goggle 500 does not.
+static const int kArCodecClockVals[]     = { 0, 1, 2, 3, 4, 5 };
+static const char* kArCodecClockLabels[] = { "DEFAULT both", "GOGGLE 500", "AIR 500", "BOTH 500", "GOGGLE 600 bench", "GOGGLE600+AIR500" };
+static const int kArCodecClockCount = 6;
 
 // RDO Skip (run 61): the Wave5 sequence-init rdo_skip bit
 // (ar8030_rdo_skip; OFF: the vendor value, today's behaviour).
@@ -297,7 +296,7 @@ public:
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
     virtual Ticket set_bitrate_share(int permille) = 0; // VIDEO > Bitrate Share (one that says bitrateshare=1)
     virtual Ticket set_binning_filter(int on) = 0;
-    virtual Ticket set_codec_clock(int mhz) = 0;        // VIDEO > Codec Clock (one that says codecclock=1)      // VIDEO > Binning Filter (one that says binningfilter=1)
+    virtual Ticket set_codec_clock_split(int state) = 0;    // VIDEO > Codec Clock four-state enum
     virtual Ticket set_rdo_skip(int on) = 0;            // VIDEO > RDO Skip (one that says rdoskip=1)
     virtual Ticket set_strip_shape(int profile) = 0;    // VIDEO > Strip Shape (one that says stripshape=1)
     virtual Ticket set_loop_filter(int on) = 0;         // VIDEO > Loop Filter (one that says loopfilter=1)

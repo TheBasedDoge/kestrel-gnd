@@ -251,7 +251,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  ring_cap_ms; // ar8030_ring_cap_ms: the ring's age cap, sent when its info says ringcap=1
         std::atomic<int>  bitrate_share; // ar8030_bitrate_share: flat share permille, sent when its info says bitrateshare=1
         std::atomic<int>  binning_filter; // ar8030_binning_filter: ISP gate on/off, sent when its info says binningfilter=1
-        std::atomic<int>  codec_clock; // ar8030_codec_clock: codec MHz, sent when its info says codecclock=1
+        std::atomic<int>  codec_clock; // run89 enum
+        std::atomic<int>  codec_clock_air; // derived commanded air MHz
+        std::atomic<int>  codec_clock_goggle; // derived commanded goggle MHz
         std::atomic<int>  rdo_skip;       // ar8030_rdo_skip: Wave5 rdo_skip on/off, sent when its info says rdoskip=1
         std::atomic<int>  strip_shape;    // ar8030_strip_shape: per-strip bitrate profile, sent when its info says stripshape=1
         std::atomic<int>  loop_filter;    // ar8030_loop_filter: HEVC loop filter on/off, sent when its info says loopfilter=1
