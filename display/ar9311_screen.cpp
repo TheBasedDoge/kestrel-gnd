@@ -760,7 +760,6 @@ class Ar9311Screen final : public PlaneScreen {
             late_mode_pct_.store(0); late_offset_us_.store(0);
             printf("display: late target DISARMED link-loss gap - offset reverted, re-arm required\n");
         }
-        late_last_judged_us_ = now;
         if (const int lp = late_mode_pending_.exchange(-1); lp >= 0) {
             late_target_.set_mode(lp);
             late_offset_us_.store(0);
@@ -862,6 +861,7 @@ class Ar9311Screen final : public PlaneScreen {
         if (ready.size() < 30) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
         const double interval = double(ready.back() - ready.front()) / double(ready.size() - 1);
         if (std::fabs(interval / panel_period_now(now) - 1) > 0.03) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); cam_lock_bad_second(); return; }
+        late_last_judged_us_ = now;  // judged second anchor (link-loss disarm)
         cam_bad_s_ = 0;
         // A judged second: pictures are flowing 1:1. A mode change
         // since the last one lands here (grace from now, pictures

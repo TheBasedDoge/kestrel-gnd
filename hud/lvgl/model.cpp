@@ -76,7 +76,7 @@ const char* Model::tab_name(int t) {
 }
 std::vector<int> Model::side_tabs() const {
     if (side == 0) return {2, 3, 4, 5};
-    return backend.vrx.connected ? std::vector<int>{0, 1, 7, 6} : std::vector<int>{1, 7, 6};
+    return std::vector<int>{0, 1, 7, 6};  // VIDEO reachable unlinked (Early/Codec held loud)
 }
 int Model::remembered_section() const {
     const auto tabs = side_tabs();
@@ -366,7 +366,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             unavailable("slack_target", "Slack Target", "How long before the commit deadline a picture waits. 7 ms is the safe default (~0.05 repeats a second). 4 ms is ~3 ms less latency and ~0.3 repeats a second on a typical link, one hitch every few seconds. Only takes effect with Beam Racing off."),
             unavailable("fast_settle", "Fast Settle", "How the panel clock lock acquires phase after link-up or a disturbance. STANDARD is today and the safe default (gain 0.02/s, slew 4/1 ppm/s, drift cap 200 ppm; settle ~90-150 s, quiet once locked). FAST retunes the whole loop (gain 0.06, slew 40/2, cap 500; settle ~35-47 s but the settled trim swings ~30-49 ppm). SCHED is gated acquisition only: gain scheduled 0.08-0.22/s by error, braking drift, exponential slew up to 40 ppm/s, and a precision-weighted base prior, then STANDARD tracking bit-for-bit once settled - the settle/acq/overshoot fields on the screen lock log time it. Applies LIVE within a second; flipping to SCHED mid-lock only re-acquires if phase is over 2.5 ms out. Watch the first minute at FAST or SCHED for black flashes (panel re-lock); flip back to STANDARD if the picture flashes."),
             unavailable("commit_lead", "Commit Lead", "How long before the vblank the screen commits the newest picture. 2.0 ms is today's lead and the safe default. 1.2 ms commits 0.8 ms later; the gain comes as the clock lock re-centres the phase on the later deadline over the following seconds - about 0.8 ms less display wait once it has, nothing at the instant you flip it. The margin above the ~0.8 ms cliff (a commit inside it lands on the next vblank) drops from 1.2 ms to 0.4 ms, so a late wake can miss the vblank and repeat a refresh: if repeats or late flips rise, flip it back to 2.0 ms. Applies LIVE - the next commit deadline uses the new lead, no restart or link-up needed."),
-            unavailable("slack_floor", "Slack Floor", "Fixed 4.0 ms (run 88): the adaptive walk holds 4 ms and loosens to 6 ms on a late flip. Sub-4 floors were 540p-only and are deleted with 540p.")};
+            unavailable("slack_floor", "Slack Floor", "Constant 6.0 ms (run 92): tightening walk deleted, safety loosen only, Late Target sole slow mover.")};
     }
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),

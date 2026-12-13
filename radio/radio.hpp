@@ -431,8 +431,8 @@ inline void normalize(Command& c) {
     } else if (auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
         a->mode = a->mode == 1 ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::E2eTs>(&c)) {
-        // OFF / LOG only in stage 1 (no OSD value yet).
-        a->mode = a->mode == 1 ? 1 : 0;
+        // OFF / LOG / OSD (run92 QA: OSD was silently normalized to OFF).
+        a->mode = a->mode == 1 || a->mode == 2 ? a->mode : 0;
     } else if (auto* a = std::get_if<cmd::Binned544>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::Debug540>(&c)) {

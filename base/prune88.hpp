@@ -41,7 +41,7 @@ struct Stored {
     int debug540 = 0;
     int phase_auto = 0;
     int span_target = 0;
-    int slack_floor_us = 4000;
+    int slack_floor_us = 6000;
     int phase_target_ms = 0;
     int front_phase = 0;
 };
@@ -76,7 +76,7 @@ inline Resolved resolve(const Stored& s) {
     count(s.debug540, 0);
     count(s.phase_auto, 0);
     count(s.span_target, 0);
-    count(s.slack_floor_us, 4000);
+    count(s.slack_floor_us, 6000);
     count(s.phase_target_ms, 0);
     count(s.front_phase, 0);
     // Codec Clock split (run 89): one enum, legacy migration.
