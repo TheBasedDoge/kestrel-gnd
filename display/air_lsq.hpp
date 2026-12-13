@@ -1,0 +1,196 @@
+#pragma once
+// Air-side LSQ decomposition (run 86, shadow/log-only, Alex's
+// design): two measurements that must not contaminate each other.
+//
+// 1. AirLsq4s - purely air-side base measurement. Fits ONLY the
+//    air capture stamps (cap_air_us, air clock) against picture
+//    index over a 4 s window: cap = a + period*k. No goggle
+//    ready/decode/TDD/resend timestamp enters, so goggle clock
+//    skew and pipeline jitter cannot tilt it. Residuals are the
+//    camera's own period jitter (plus air stamp quantisation).
+//    period_ppm is period vs nominal 1/60 s, in air-clock terms:
+//    it conflates camera crystal and air clock crystal, which no
+//    ground-side math can separate - that is the honest label.
+//
+// 2. ClockSkewLong - air-to-goggle clock difference, separate
+//    estimator, 60 s window. d = ready_goggle - cap_air over the
+//    paired stamps; the lower envelope (p10 of each half, run
+//    84's tail method stretched to 60 s) rides the delay floor a
+//    resend/TDD tail cannot tilt. Slope = clock skew ppm
+//    (goggle clock gaining on air clock, plus any true pipeline
+//    delay drift - indistinguishable, labelled as such).
+//
+// Neither actuates anything. LSQ stays shadow-only; CURRENT/
+// SCHED untouched.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <utility>
+#include <vector>
+
+namespace display {
+
+struct AirLsq4s {
+    static constexpr double kNominalPeriodUs = 1000000.0 / 60.0;
+    static constexpr uint64_t kWindowUs = 4000000;
+    struct Result {
+        bool valid = false;
+        unsigned n = 0;
+        double span_s = 0, period_us = 0, period_ppm = 0;
+        double resid_rms_us = 0, resid_p95_us = 0, resid_max_us = 0;
+        unsigned gaps = 0, resets = 0;
+    };
+    // cap_air_us stamps, air clock. Zero = missing, skipped.
+    // A stamp that does not advance, or jumps implausibly,
+    // resets the segment (epoch/link change), counted.
+    void feed(uint64_t cap_air_us) {
+        if (!cap_air_us) return;
+        if (!caps_.empty()) {
+            const int64_t d = int64_t(cap_air_us) - int64_t(caps_.back().second);
+            if (d <= 0 || d > 200000) {  // epoch change / long gap
+                caps_.clear();
+                ++resets_;
+                index_ = 0;
+            } else {
+                // Infer dropped pictures from the interval so the
+                // index axis stays true across a lost picture.
+                const long steps = std::lround(double(d) / kNominalPeriodUs);
+                if (steps < 1 || std::fabs(double(d) - steps * kNominalPeriodUs) >
+                                     0.4 * kNominalPeriodUs) {
+                    caps_.clear();
+                    ++resets_;
+                    index_ = 0;
+                } else {
+                    if (steps > 1) gaps_ += unsigned(steps - 1);
+                    index_ += uint64_t(steps);
+                }
+            }
+        }
+        caps_.push_back({index_, cap_air_us});
+        while (caps_.size() > 1 &&
+               cap_air_us - caps_.front().second > kWindowUs)
+            caps_.pop_front();
+    }
+    void reset() { caps_.clear(); index_ = 0; ++resets_; }
+    Result result() const {
+        Result r;
+        r.gaps = gaps_;
+        r.resets = resets_;
+        r.n = unsigned(caps_.size());
+        if (caps_.size() < 120) return r;
+        const double span = double(caps_.back().second - caps_.front().second);
+        r.span_s = span / 1e6;
+        if (span < 2.0e6) return r;
+        // Least squares cap = a + period*k, k rebased to window start.
+        const double k0 = double(caps_.front().first);
+        const double c0 = double(caps_.front().second);
+        double sk = 0, sc = 0, skk = 0, skc = 0;
+        const double n = double(caps_.size());
+        for (const auto& [k, c] : caps_) {
+            const double kk = double(k) - k0, cc = double(c) - c0;
+            sk += kk; sc += cc; skk += kk * kk; skc += kk * cc;
+        }
+        const double denom = n * skk - sk * sk;
+        if (!(denom > 0)) return r;
+        const double period = (n * skc - sk * sc) / denom;
+        const double a = (sc - period * sk) / n;
+        std::vector<double> resid;
+        resid.reserve(caps_.size());
+        double ss = 0;
+        for (const auto& [k, c] : caps_) {
+            const double e = (double(c) - c0) - (a + period * (double(k) - k0));
+            resid.push_back(std::fabs(e));
+            ss += e * e;
+        }
+        std::sort(resid.begin(), resid.end());
+        r.valid = true;
+        r.period_us = period;
+        r.period_ppm = (period / kNominalPeriodUs - 1.0) * 1e6;
+        r.resid_rms_us = std::sqrt(ss / n);
+        r.resid_p95_us = resid[size_t(0.95 * double(resid.size() - 1))];
+        r.resid_max_us = resid.back();
+        return r;
+    }
+
+  private:
+    std::deque<std::pair<uint64_t, uint64_t>> caps_;  // (index, cap_air_us)
+    uint64_t index_ = 0;
+    unsigned gaps_ = 0, resets_ = 0;
+};
+
+struct ClockSkewLong {
+    static constexpr uint64_t kWindowUs = 60000000;  // 60 s
+    struct Result {
+        bool valid = false;
+        unsigned n = 0;
+        double span_s = 0, skew_ppm = 0;
+        double floor_us = 0;      // p10 of d, recent half (offset+floor delay)
+        double resid_p95_us = 0;  // detrended delay spread above floor
+        unsigned resets = 0;
+    };
+    // Paired stamps: air capture, goggle ready (strip-0 decode
+    // end in TEAR). Either zero = skipped.
+    void feed(uint64_t cap_air_us, uint64_t ready_goggle_us) {
+        if (!cap_air_us || !ready_goggle_us) return;
+        if (!pairs_.empty() && cap_air_us <= pairs_.back().first) {
+            pairs_.clear();
+            ++resets_;
+        }
+        pairs_.push_back({cap_air_us, ready_goggle_us});
+        while (pairs_.size() > 1 &&
+               cap_air_us - pairs_.front().first > kWindowUs)
+            pairs_.pop_front();
+    }
+    void reset() { pairs_.clear(); ++resets_; }
+    Result result() const {
+        Result r;
+        r.resets = resets_;
+        r.n = unsigned(pairs_.size());
+        if (pairs_.size() < 600) return r;  // ~10 s minimum to judge
+        const double span = double(pairs_.back().first - pairs_.front().first);
+        r.span_s = span / 1e6;
+        if (span < 10.0e6) return r;
+        // Lower-envelope slope: p10 of d in each half over the
+        // median-cap separation (run 84 tail method, 60 s span).
+        const size_t half = pairs_.size() / 2;
+        const auto p10_d = [&](size_t lo, size_t hi) {
+            std::vector<double> d;
+            d.reserve(hi - lo);
+            for (size_t i = lo; i < hi; ++i)
+                d.push_back(double(int64_t(pairs_[i].second) -
+                                   int64_t(pairs_[i].first)));
+            std::sort(d.begin(), d.end());
+            return d[size_t(0.10 * double(d.size() - 1))];
+        };
+        const double d_early = p10_d(0, half);
+        const double d_late = p10_d(half, pairs_.size());
+        const double cap_early = double(pairs_[half / 2].first);
+        const double cap_late =
+            double(pairs_[half + (pairs_.size() - half) / 2].first);
+        if (!(cap_late > cap_early)) return r;
+        const double slope = (d_late - d_early) / (cap_late - cap_early);
+        r.valid = true;
+        r.skew_ppm = slope * 1e6;
+        r.floor_us = d_late;
+        // Detrended delay above the floor line, p95: pipeline
+        // jitter the skew estimate does not absorb.
+        std::vector<double> resid;
+        resid.reserve(pairs_.size());
+        const double cap0 = double(pairs_.front().first);
+        const double floor0 = d_early - slope * (cap_early - cap0);
+        for (const auto& [cap, ready] : pairs_) {
+            const double d = double(int64_t(ready) - int64_t(cap));
+            resid.push_back(d - (floor0 + slope * (double(cap) - cap0)));
+        }
+        std::sort(resid.begin(), resid.end());
+        r.resid_p95_us = resid[size_t(0.95 * double(resid.size() - 1))];
+        return r;
+    }
+
+  private:
+    std::deque<std::pair<uint64_t, uint64_t>> pairs_;
+    unsigned resets_ = 0;
+};
+
+}  // namespace display

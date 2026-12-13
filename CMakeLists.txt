@@ -301,6 +301,7 @@ if(KESTREL_TESTS)
     kestrel_test(lsq_estimator_test)   # display/lsq_estimator.hpp: header only
     kestrel_test(shadow_pi_test)       # display/shadow_pi.hpp: header only
     kestrel_test(strip_phase_test)     # display/strip_phase.hpp: header only
+    kestrel_test(air_lsq_test)         # display/air_lsq.hpp: header only
     kestrel_test(uplink_power_test)   # system/gnd/uplink_power.hpp: header only
     kestrel_test(ar8030_policy_test base)   # the saved RF policy both launchers load
     kestrel_test(bus_test base)

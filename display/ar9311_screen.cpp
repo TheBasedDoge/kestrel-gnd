@@ -11,6 +11,7 @@
 #include "display/banding_detector.hpp"
 #include "display/shadow_pi.hpp"
 #include "display/strip_phase.hpp"
+#include "display/air_lsq.hpp"
 #include "display/slack_floor.hpp"
 #include "display/span_target.hpp"
 #include "base/ltrace.hpp"
@@ -481,6 +482,14 @@ class Ar9311Screen final : public PlaneScreen {
     // whole-picture adopt beside pic_margin_us_, printed and
     // cleared on the same 5 s window. No control reads it.
     display::StripPhaseStats strip_phase_;
+    // Air-LSQ decomposition (run 86, shadow/log-only,
+    // display/air_lsq.hpp): 4 s fit on air capture stamps only
+    // (camera period/jitter, no goggle timestamps), 60 s
+    // lower-envelope air-to-goggle clock skew, separate. Run
+    // thread only; nothing actuates on either.
+    display::AirLsq4s air_lsq_;
+    display::ClockSkewLong clock_skew_;
+    int skew_event_tag_ = -1;
     // Strip-0 queue delay (queue_frame clock less strip-0 decode
     // end) since the last log line, decoder thread writes under
     // mutex_, run thread reads/resets it in the log block under
@@ -892,13 +901,28 @@ class Ar9311Screen final : public PlaneScreen {
                    (cfgmask & (cfgmask - 1)) ? "+more" : "",
                    clock_lock_.lsq_fit().config_resets);
             shadow_pi_.note_config_reset();  // straddle second: shadow population clears too
-            if (pairs.size() == ready.size())
+            clock_skew_.reset();  // pipeline delay floor steps on a toggle; air stamps do not
+            if (pairs.size() == ready.size()) {
                 clock_lock_.feed_pictures(pairs, false, event_tag_q);
+                for (const auto& pr : pairs) air_lsq_.feed(pr.first);
+            }
             else
                 ++lsq_pairs_mismatch_;
         } else if (pairs.size() == ready.size()) {
             clock_lock_.feed_pictures(pairs, qualified_q, event_tag_q);
             shadow_pi_.feed_pairs(pairs, qualified_q, event_tag_q);
+            // Run 86 decomposition feed: air stamps always (they
+            // are camera truth whatever the ready event is); skew
+            // pairs only qualified, and its floor population
+            // resets when the ready event changes.
+            for (const auto& pr : pairs) air_lsq_.feed(pr.first);
+            if (event_tag_q != skew_event_tag_) {
+                clock_skew_.reset();
+                skew_event_tag_ = event_tag_q;
+            }
+            if (qualified_q)
+                for (const auto& pr : pairs)
+                    clock_skew_.feed(pr.first, pr.second);
         } else
             ++lsq_pairs_mismatch_;
         // LSQ starvation watchdog (see member comment): judged
@@ -1845,6 +1869,19 @@ class Ar9311Screen final : public PlaneScreen {
                         beam_state);
                 printf("%s\n", line);
                 strip_phase_.clear();
+            }
+            {  // Run 86 air-LSQ decomposition (shadow/log-only):
+               // camera period/jitter from air stamps alone vs
+               // 60 s air-to-goggle clock skew, separate lines of
+               // evidence, neither actuates.
+                const auto a = air_lsq_.result();
+                const auto sk = clock_skew_.result();
+                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u\n",
+                       a.valid ? 1 : 0, a.n, a.span_s, a.period_us,
+                       a.period_ppm, a.resid_rms_us, a.resid_p95_us,
+                       a.resid_max_us, a.gaps, a.resets,
+                       sk.valid ? 1 : 0, sk.n, sk.span_s, sk.skew_ppm,
+                       sk.floor_us, sk.resid_p95_us, sk.resets);
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
