@@ -81,6 +81,15 @@ int main() {
         air.feed(1000);  // epoch restart
         CHECK(!air.result().valid);
     }
+    // Constancy: stable period -> tiny range/sd; drift shows.
+    {
+        display::PeriodConstancy pc;
+        for (int i = 0; i < 12; ++i) pc.add(-210 + (i % 2 ? 1 : -1));
+        const auto st = pc.stats();
+        CHECK(st.n == 12 && st.max - st.min == 2 && st.sd < 1.5);
+        for (int i = 0; i < 12; ++i) pc.add(-210 + i * 10);
+        CHECK(pc.stats().max - pc.stats().min > 80);
+    }
     if (fails) { std::printf("%d failures\n", fails); return 1; }
     std::printf("air_lsq_test: all pass\n");
     return 0;

@@ -490,6 +490,7 @@ class Ar9311Screen final : public PlaneScreen {
     display::AirLsq4s air_lsq_;
     display::ClockSkewLong clock_skew_;
     int skew_event_tag_ = -1;
+    display::PeriodConstancy air_period_constancy_;
     // Strip-0 queue delay (queue_frame clock less strip-0 decode
     // end) since the last log line, decoder thread writes under
     // mutex_, run thread reads/resets it in the log block under
@@ -1876,10 +1877,12 @@ class Ar9311Screen final : public PlaneScreen {
                // evidence, neither actuates.
                 const auto a = air_lsq_.result();
                 const auto sk = clock_skew_.result();
-                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u\n",
+                if (a.valid) air_period_constancy_.add(a.period_ppm);
+                const auto pc = air_period_constancy_.stats();
+                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u constancy n %u range %+.1f..%+.1f sd %.1f ppm, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u\n",
                        a.valid ? 1 : 0, a.n, a.span_s, a.period_us,
                        a.period_ppm, a.resid_rms_us, a.resid_p95_us,
-                       a.resid_max_us, a.gaps, a.resets,
+                       a.resid_max_us, a.gaps, a.resets, pc.n, pc.min, pc.max, pc.sd,
                        sk.valid ? 1 : 0, sk.n, sk.span_s, sk.skew_ppm,
                        sk.floor_us, sk.resid_p95_us, sk.resets);
             }

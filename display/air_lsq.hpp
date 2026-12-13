@@ -193,4 +193,33 @@ struct ClockSkewLong {
     unsigned resets_ = 0;
 };
 
+// Window-to-window constancy of the fitted air period (Alex:
+// "the lsq part basically was constant" - this verifies it on
+// device). One sample per 5 s log window, last 12 kept (~60 s):
+// range and sd of period_ppm across windows. The skew estimator
+// is the part expected to move; this should not.
+struct PeriodConstancy {
+    static constexpr size_t kKeep = 12;
+    void add(double period_ppm) {
+        v_.push_back(period_ppm);
+        while (v_.size() > kKeep) v_.pop_front();
+    }
+    struct Stats { unsigned n = 0; double min = 0, max = 0, sd = 0; };
+    Stats stats() const {
+        Stats st;
+        st.n = unsigned(v_.size());
+        if (v_.empty()) return st;
+        st.min = st.max = v_.front();
+        double mean = 0;
+        for (double x : v_) { mean += x; st.min = std::min(st.min, x); st.max = std::max(st.max, x); }
+        mean /= double(v_.size());
+        double ss = 0;
+        for (double x : v_) ss += (x - mean) * (x - mean);
+        st.sd = std::sqrt(ss / double(v_.size()));
+        return st;
+    }
+  private:
+    std::deque<double> v_;
+};
+
 }  // namespace display
