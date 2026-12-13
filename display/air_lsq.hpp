@@ -132,6 +132,21 @@ struct AirLsq4s {
     double last_step_us_ = 0;
 };
 
+// Long-average acquired/tracking base candidate (Alex: SCHED
+// acquired should average longer; clock drift is slow). Ready
+// period in goggle-clock terms from the decomposition:
+// period_ppm_long ~= air period ppm + clock skew ppm (product
+// term negligible at these magnitudes). Compare against actual
+// base (5 s fit, 0.05/s blend in TRACK): if base60 is steadier
+// and phase holds, TRACK slope authority can move to it later.
+// Shadow only; sign is period-vs-nominal, base_ sign convention
+// may differ - judge magnitude/stability, not equality, until
+// device logs pin the relationship.
+inline double long_period_ppm(double air_period_ppm, double skew_ppm) {
+    return air_period_ppm + skew_ppm +
+           air_period_ppm * skew_ppm / 1e6;
+}
+
 struct ClockSkewLong {
     static constexpr uint64_t kWindowUs = 60000000;  // 60 s
     struct Result {

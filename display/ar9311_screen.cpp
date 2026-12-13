@@ -1879,13 +1879,18 @@ class Ar9311Screen final : public PlaneScreen {
                 const auto sk = clock_skew_.result();
                 if (a.valid) air_period_constancy_.add(a.period_ppm);
                 const auto pc = air_period_constancy_.stats();
-                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u constancy n %u range %+.1f..%+.1f sd %.1f ppm steps %u last %+.0f us, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u steps %u last %+.0f us outliers %u\n",
+                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u constancy n %u range %+.1f..%+.1f sd %.1f ppm steps %u last %+.0f us, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u steps %u last %+.0f us outliers %u base60-period %+.1f ppm actual-base %+.1f ppm\n",
                        a.valid ? 1 : 0, a.n, a.span_s, a.period_us,
                        a.period_ppm, a.resid_rms_us, a.resid_p95_us,
                        a.resid_max_us, a.gaps, a.resets, pc.n, pc.min, pc.max, pc.sd, a.steps, a.last_step_us,
                        sk.valid ? 1 : 0, sk.n, sk.span_s, sk.skew_ppm,
                        sk.floor_us, sk.resid_p95_us, sk.resets, sk.steps,
-                       sk.last_step_us, sk.outliers);
+                       sk.last_step_us, sk.outliers,
+                       (a.valid && sk.valid)
+                           ? display::long_period_ppm(a.period_ppm,
+                                                      sk.skew_ppm)
+                           : 0.0,
+                       clock_lock_.base_ppm());
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();

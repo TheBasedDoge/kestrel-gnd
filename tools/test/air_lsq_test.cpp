@@ -125,6 +125,8 @@ int main() {
         CHECK(a.valid && std::fabs(a.period_ppm + 210) < 40);
         CHECK(a.steps == 1 && std::fabs(a.last_step_us - 5000) < 500);
     }
+    // Long base candidate: air -210 + skew +200 -> period ~-10.
+    CHECK(std::fabs(display::long_period_ppm(-210, 200) + 10) < 1);
     if (fails) { std::printf("%d failures\n", fails); return 1; }
     std::printf("air_lsq_test: all pass\n");
     return 0;
