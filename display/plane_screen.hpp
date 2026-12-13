@@ -79,6 +79,12 @@ class PlaneScreen : public hal::FrameSink {
     // severe/torn counting continues. Applies live; other
     // screens ignore it.
     virtual void set_tear_fallback(bool) {}
+    // OSD Overlay (Ar9311Screen only, run 69): ON (default) is
+    // today; OFF commits the ARGB overlay plane fb=0, pricing
+    // its scanout read + blend (display/osd_overlay.hpp). The
+    // caller passes the effective state (menu/gallery force
+    // ON). Applies live; other screens ignore it.
+    virtual void set_osd_overlay(bool) {}
     // Race Mode's raise of the effective Slack Floor (us, 0 none) and
     // its Degraded Hold (seconds, 30 today): the user's Slack Floor
     // is a permission ceiling, the ladder may raise the effective

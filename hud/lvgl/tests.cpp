@@ -497,8 +497,9 @@ int main(int argc, char** argv) {
                 const int at=m.selected;
                 check(at+3<(int)display.size() && display[at].id=="beam_race" &&
                       display[at+1].id=="phase_target" && display[at+2].id=="estimator" &&
-                      display[at+3].id=="tear_fallback",
-                      "Phase Target, Estimator, Tear Fallback follow Beam Racing");
+                      display[at+3].id=="tear_fallback" &&
+                      at+4<(int)display.size() && display[at+4].id=="osd_overlay",
+                      "Phase Target, Estimator, Tear Fallback, OSD Overlay follow Beam Racing");
             }
             check(m.focus_row("phase_target",now) && m.rows(now)[m.selected].id=="phase_target",
                   "Focus finds the Phase Target row");
@@ -506,6 +507,8 @@ int main(int argc, char** argv) {
                   "Focus finds the Estimator row");
             check(m.focus_row("tear_fallback",now) && m.rows(now)[m.selected].id=="tear_fallback",
                   "Focus finds the Tear Fallback row");
+            check(m.focus_row("osd_overlay",now) && m.rows(now)[m.selected].id=="osd_overlay",
+                  "Focus finds the OSD Overlay row");
         }
         {
             // DISPLAY > Brightness: the monitor's (read-only) unless the platform

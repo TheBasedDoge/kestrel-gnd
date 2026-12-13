@@ -28,6 +28,8 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+
+#include "base/dvr_mode.hpp"
 #include <sys/syscall.h>
 #include <type_traits>
 #include <unistd.h>
@@ -323,6 +325,10 @@ struct VideoSink {
     // now: pictures in strips are no one stream, so while this is true the
     // air unit is asked for whole pictures. Polled on the radio thread.
     virtual bool needs_stream() const { return false; }
+    // What REC is recording right now (base/dvr_mode.hpp, run
+    // 69): the settings record names the DVR cell a latency
+    // window ran under. Polled on the radio thread.
+    virtual DvrMode recording_mode() const { return DvrMode::Off; }
 };
 
 }  // namespace bus

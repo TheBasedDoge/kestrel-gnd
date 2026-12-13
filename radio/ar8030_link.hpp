@@ -131,6 +131,10 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // strip-tracks recording, whose sink wants no whole pictures
         // (dvr/dvr_sink.hpp) and keeps the strips.
         std::atomic<bool> rec_stream_{false};
+        // What REC is recording (base/dvr_mode.hpp, run 69), for
+        // the settings record: off/stream/strip/screen. Updated
+        // with rec_stream_ in check_rec_stream.
+        std::atomic<int> dvr_mode_{0};
         void check_rec_stream();
         void drop_pictures() { video_.drop_picture(); if (strips_) strips_->drop_picture(); }
         void vhdr_strip_seen(bool strip);   // the header's strip bit (a change drops the other way's picture)

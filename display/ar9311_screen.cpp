@@ -372,6 +372,12 @@ class Ar9311Screen final : public PlaneScreen {
     // so the log still shows what would have tripped. Menu
     // thread writes, the tick reads it within a second.
     std::atomic<bool> tear_fallback_{true};
+    // OSD Overlay (DISPLAY > ADVANCED, run 69, default ON =
+    // today): the effective plane state (display/osd_overlay.hpp
+    // - the menu/gallery force ON, ascent_main resolves it).
+    // OFF commits the overlay plane fb=0. Menu thread writes,
+    // the commit path reads it every commit.
+    std::atomic<bool> osd_overlay_{true};
     // Per second, run thread only. degrade_torn_ counts SEVERE tears
     // only (margin <= -8 ms, display/span_target.hpp): a shallow
     // negative margin at 1080p span 10-11.6 ms is structural on
@@ -1316,7 +1322,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1391,7 +1397,10 @@ class Ar9311Screen final : public PlaneScreen {
                        ? double(now - last_vblank_us_) / 1000.0 : -1.0,
                    row_time_us_,
                    tear_fallback_.load() ? "on" : "off",
-                   degrade_.inhibit_remaining_s(now));
+                   degrade_.inhibit_remaining_s(now),
+                   // Run 69: the effective overlay state this
+                   // second ran under (menu forces on).
+                   osd_overlay_.load() ? "on" : "off");
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -2093,6 +2102,11 @@ class Ar9311Screen final : public PlaneScreen {
                on ? "2 bad seconds suspend racing into whole-picture timing for the hold, live within 1 s"
                   : "racing never suspends, however deep the severe tears; counting/logging continue, live within 1 s");
     }
+    // OSD Overlay: silent here - ascent_main prints the setting
+    // change; the menu forcing the plane back on is not a
+    // setting change and must not spam the log. The screen-lock
+    // line carries the effective state every second.
+    void set_osd_overlay(bool on) override { osd_overlay_.store(on); }
     void set_race_slack_raise_us(int us) override {
         const double raise = us == 4000 ? 4000.0 : 0.0;
         if (raise == race_slack_raise_us_.exchange(raise)) return;
@@ -2488,7 +2502,13 @@ class Ar9311Screen final : public PlaneScreen {
                     video_changed ? (pending.frame ? pending.fb : blank) : (showing.frame ? showing.fb : blank);
                 Atomic a;
                 a.plane(primary_, crtc_.id, video_fb, next_width, next_height, width_, height_);
-                a.plane(overlay_, crtc_.id, next_ui < 0 ? 0 : ui_[next_ui].fb, width_, height_, width_, height_);
+                // OSD Overlay OFF (run 69): fb=0 disables the
+                // plane outright - the price cell. Commits,
+                // HUD rendering and the video plane run as
+                // today, so the cell isolates scanout+blend.
+                a.plane(overlay_, crtc_.id,
+                        !osd_overlay_.load() || next_ui < 0 ? 0 : ui_[next_ui].fb,
+                        width_, height_, width_, height_);
                 if (frame && ltrace::on()) ltrace::rec(ltrace::kRender, clock_us(), uint32_t(frame->pts), video_fb);
                 // A source-size change may modeset: older firmware needs one
                 // at 720p; fpvOS patch 0034 instead applies it at frame start,

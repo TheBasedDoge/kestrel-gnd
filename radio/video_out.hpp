@@ -102,6 +102,14 @@ public:
             if (s->needs_stream()) return true;
         return false;
     }
+    // What REC is recording right now, over every sink
+    // (base/dvr_mode.hpp): off/stream/strip/screen.
+    bus::DvrMode sinks_dvr_mode() const {
+        bus::DvrMode mode = bus::DvrMode::Off;
+        for (const bus::VideoSink* s : sinks_)
+            mode = bus::merge_dvr_mode(mode, s->recording_mode());
+        return mode;
+    }
 
     // One NAL of video, no start code, its bytes in at recv_us. False: not
     // taken (held back, or not this picture's) - not counted as video.

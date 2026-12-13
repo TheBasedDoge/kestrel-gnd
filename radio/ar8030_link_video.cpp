@@ -61,7 +61,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
@@ -74,6 +74,11 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            // or beam racing - the latency lines above it must not
            // be read as a beam-racing window.
            rec_stream_.load() ? "whole" : "off",
+           // Run 69: the DVR cell itself - off/stream/strip/
+           // screen (base/dvr_mode.hpp). dvr-stream above stays
+           // for continuity; this is the field the off/stream/
+           // screen bench reads.
+           bus::dvr_mode_name(static_cast<bus::DvrMode>(dvr_mode_.load())),
            chan_fixed_mhz.load() ? "fixed" : chan_hop.load() ? "auto-hop" : "auto",
            link_freq_mhz.load(), chan_fixed_mhz.load(), max_bw_mhz.load(),
            bw_auto.load() ? "AUTO" : "off", link_profile.load(), race_eff_profile(),
@@ -518,6 +523,15 @@ void Ar8030Link::consume(const uint8_t* data, size_t len) {
 // pictures, and for its strips again once it stops. A SCREEN recording takes
 // the joined pictures and needs none of this.
 void Ar8030Link::check_rec_stream() {
+    // The DVR cell for the settings record (run 69): track every
+    // mode, not just whole-picture stream - a strip-tracks or
+    // screen window must not read as DVR off. Transitions print
+    // once; the stream start/stop lines below stay as they were.
+    const bus::DvrMode mode = video_.sinks_dvr_mode();
+    if (static_cast<int>(mode) != dvr_mode_.load()) {
+        dvr_mode_ = static_cast<int>(mode);
+        printf("ar8030: dvr-mode %s\n", bus::dvr_mode_name(mode));
+    }
     const bool rec = video_.sinks_need_stream();
     if (rec == rec_stream_) return;
     rec_stream_ = rec;

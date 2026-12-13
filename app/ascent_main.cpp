@@ -6,6 +6,7 @@
 #include "base/thermal_soak.hpp"
 #include "base/video_pool.hpp"
 #include "display/mode_trial.hpp"
+#include "display/osd_overlay.hpp"
 #include "dvr/format_card.hpp"
 #include "display/settings.hpp"
 #include "display/span_target.hpp"
@@ -354,6 +355,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Tear Fallback (saved setting, default ON = today):
         // OFF never suspends racing into whole-picture timing.
         receiver.screen->set_tear_fallback(settings.get(display::setting::tear_fallback) != 0);
+        // OSD Overlay (saved setting, default ON = today): OFF
+        // is the plane price cell; the loop below forces the
+        // plane on in UI scenes, so a stored OFF still shows
+        // the menu (display/osd_overlay.hpp).
+        receiver.screen->set_osd_overlay(settings.get(display::setting::osd_overlay) != 0);
+        if(settings.get(display::setting::osd_overlay) == 0)
+            printf("display: osd overlay OFF (stored) - plane disabled while flying, menu/gallery force it on; DISPLAY > ADVANCED > OSD Overlay to restore\n");
         auto preview_sink=std::make_shared<PreviewSink>(thumbnails,receiver.screen);
         auto source_decoder=std::make_shared<hal::SourceDecoder>([&] {
             return platform::make_software_decoder(o.platform,codec,preview_sink,&stop);
@@ -674,6 +682,19 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_tear_fallback(on);
                 return std::string(on ? "Tear fallback on - live within 1 s: 2 bad seconds suspend racing into whole-picture timing for the hold (no trip in the first 10 s after link-up)"
                                       : "Tear fallback off - live within 1 s: racing never suspends, however deep the severe tears; severe counting/logging continue");
+            }
+            if(id=="osd_overlay") {
+                const bool on = value != 0;
+                settings.set(display::setting::osd_overlay, on ? 1 : 0);
+                settings.flush();
+                // The menu is up, so the plane stays on until it
+                // closes (the loop resolves the effective state);
+                // say so, or OFF looks like it did nothing.
+                receiver.screen->set_osd_overlay(true);
+                printf("display: osd overlay %s (setting; %s)\n", on ? "on" : "off",
+                       on ? "today's plane, live" : "plane disabled once the menu closes, menu/gallery force it on");
+                return std::string(on ? "OSD overlay on - today's HUD plane"
+                                      : "OSD overlay off - no HUD once the menu closes; reopening the menu brings the plane back");
             }
             if(id=="dvr_mode") {
                 const bool on = value != 0;
@@ -1106,6 +1127,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             tear_fallback_control.value=settings.get(display::setting::tear_fallback) != 0 ? 1 : 0;
             tear_fallback_control.text=tear_fallback_control.value ? "ON" : "OFF";
             tear_fallback_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& osd_overlay_control=model.backend.controls["osd_overlay"];
+            osd_overlay_control={}; osd_overlay_control.known=true;
+            osd_overlay_control.enabled=true;
+            osd_overlay_control.value=settings.get(display::setting::osd_overlay) != 0 ? 1 : 0;
+            osd_overlay_control.text=osd_overlay_control.value ? "ON" : "OFF";
+            osd_overlay_control.choices={{0,"OFF"},{1,"ON"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
             dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
@@ -1180,6 +1207,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // menu or the gallery opens) or a recording starts or is saved,
             // not twice a second from boot.
             const bool browsing=model.menu_open || model.scene==kestrel_ui::SceneMode::GalleryBrowse;
+            // OSD Overlay effective state (run 69): the setting,
+            // forced on in any UI scene so the menu/gallery are
+            // always reachable (display/osd_overlay.hpp).
+            receiver.screen->set_osd_overlay(display::osd_overlay_effective(
+                settings.get(display::setting::osd_overlay) != 0,
+                model.menu_open || model.scene != kestrel_ui::SceneMode::Live));
             const int listed_state=(recording.recording?1:0)|(recording.finishing?2:0);
             if((browsing && !was_browsing) || listed_state!=recording_listed) player.refresh();
             was_browsing=browsing; recording_listed=listed_state;

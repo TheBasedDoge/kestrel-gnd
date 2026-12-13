@@ -155,6 +155,14 @@ inline constexpr Setting<int> estimator_mode{"estimator_mode", 0};
 // no trip in the first 10 s after link-up (settle inhibit).
 // Applies live within a second.
 inline constexpr Setting<int> tear_fallback{"tear_fallback", 1};
+// OSD Overlay (DISPLAY > ADVANCED, run 69): the full-screen
+// ARGB overlay plane's price cell (display/osd_overlay.hpp).
+// 1 ON is today's behaviour and the default. 0 OFF commits the
+// plane fb=0 (disabled, not transparent) while flying, pricing
+// its scanout read + blend; the menu/gallery force it back on
+// while up, so OFF is always recoverable and never a flight
+// mode. Applies live.
+inline constexpr Setting<int> osd_overlay{"osd_overlay", 1};
 // Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
 // capture-time grid this screen sends (display/cam_lock.hpp), trimming
 // its frame length instead of the panel chasing it. Off by default -
