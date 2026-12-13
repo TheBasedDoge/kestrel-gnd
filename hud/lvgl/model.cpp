@@ -282,6 +282,33 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "(a brief picture break) - bench/pre-flight. Judge it on the air log's "
                 "strip encode line (chroma, mean/min, coded KB mean/max) plus glass, "
                 "CURRENT-+6-+12-CURRENT. CURRENT is the rollback."));
+        if (backend.controls.count("Queue Reorder"))
+            result.insert(result.begin() + at++, unavailable("Queue Reorder", "Queue Reorder",
+                "SHADOW measurement only - nothing is reordered. OFF is today's "
+                "behaviour exactly and the safe default. SHADOW makes the air unit "
+                "log, every 5 s, how often strip 0 of a picture queues behind the "
+                "previous picture's bottom strips in its local ring (the bytes a "
+                "future reorder could overtake), split from the chip queue which "
+                "cannot be reordered. No picture, timing or bitrate change; safe "
+                "to fly. The data decides: actuation is built only if at least 3% "
+                "of pictures show 1 ms or more of chip-ok opportunity on range "
+                "flights into breakup (plus one clean flight), and killed if "
+                "under 1% reach 0.5 ms at range. Fly it with Predictive MCS "
+                "SHADOW and Debug Info on, Race/Ring Cap/Shape/Geom at flown "
+                "values, and note the settings - the air log's qreorder shadow "
+                "line carries them. OFF is the rollback."));
+        if (backend.controls.count("Predictive MCS"))
+            result.insert(result.begin() + at++, unavailable("Predictive MCS", "Predictive MCS",
+                "SHADOW measurement only - nothing is predicted into the link. OFF "
+                "is today's behaviour exactly and the safe default. SHADOW scores "
+                "three margin/slope rules (A/B/C in the log) against MCS drops "
+                "500 ms later, ground-side and log-only: no MCS cap, no bitrate "
+                "cut, Race untouched. Safe to fly, Race on or off (off gives the "
+                "clean labels). A bitrate pre-cut is built only if a rule reaches "
+                "50% precision at 150 ms median lead over at least 3 range "
+                "flights; otherwise this closes as a measured no. Fly it with "
+                "Queue Reorder SHADOW and Debug Info on, settings noted. OFF is "
+                "the rollback."));
         if (backend.controls.count("HTS Poke"))
             result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
                 "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "

@@ -221,6 +221,25 @@ enum Cmd : uint8_t {
                                   // channel. 0x5b is the next free
                                   // command after Strip Overlap's
                                   // 0x5a.
+    CMD_KA_QUEUE_REORDER  = 0x5c,  // u8 profile: VIDEO > Queue
+                                  // Reorder (0 OFF today, 1
+                                  // SHADOW log-only snapshots,
+                                  // FIFO untouched) -
+                                  // kestrel-air that says
+                                  // qreorder=1 in its info.
+                                  // 0x5c is the next free
+                                  // command after Chroma QP's
+                                  // 0x5b.
+    CMD_KA_PREDICT        = 0x5d,  // u8 profile: VIDEO >
+                                  // Predictive MCS (0 OFF, 1
+                                  // SHADOW; the predictor runs
+                                  // here, the air only records
+                                  // it for log context) -
+                                  // kestrel-air that says
+                                  // predict=1 in its info.
+                                  // 0x5d is the next free
+                                  // command after Queue
+                                  // Reorder's 0x5c.
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

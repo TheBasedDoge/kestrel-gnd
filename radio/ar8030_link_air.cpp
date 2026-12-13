@@ -809,6 +809,8 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_SEARCH_PRUNE: cmd = sky::CMD_KA_SEARCH_PRUNE; name = "search prune profile"; break;
             case CAM_STRIP_OVERLAP: cmd = sky::CMD_KA_STRIP_OVERLAP; name = "strip overlap profile"; break;
             case CAM_CHROMA_QP: cmd = sky::CMD_KA_CHROMA_QP; name = "chroma qp profile"; break;
+            case CAM_QUEUE_REORDER: cmd = sky::CMD_KA_QUEUE_REORDER; name = "queue reorder profile"; break;
+            case CAM_PREDICT: cmd = sky::CMD_KA_PREDICT; name = "predictive mcs profile"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -945,6 +947,17 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Queue Reorder likewise (qreorder=1): one byte profile; a
+        // saved OFF reaching it is today stated.
+        if (item.first == CAM_QUEUE_REORDER && !air_takes_queue_reorder_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Predictive MCS likewise (predict=1).
+        if (item.first == CAM_PREDICT && !air_takes_predict_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Binned 544 likewise (binned544=1): only to an air unit
         // whose info says it takes it. One byte, with those below;
         // a saved OFF reaching it is the scaler path stated.
@@ -1017,7 +1030,8 @@ void Ar8030Link::apply_pending_settings() {
                    item.first == CAM_RDO_SKIP || item.first == CAM_STRIP_SHAPE ||
                    item.first == CAM_LOOP_FILTER || item.first == CAM_STRIP_GEOM ||
                    item.first == CAM_SEARCH_PRUNE || item.first == CAM_STRIP_OVERLAP ||
-                   item.first == CAM_CHROMA_QP ||
+                   item.first == CAM_CHROMA_QP || item.first == CAM_QUEUE_REORDER ||
+                   item.first == CAM_PREDICT ||
                    item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
@@ -1400,6 +1414,31 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (cq) request_setting(CAM_CHROMA_QP, chroma_qp.load());
         }
     }
+    // Queue Reorder (qreorder=1): likewise a bool of its own. The
+    // saved value (OFF by default) is sent when its info first says
+    // it takes it; the menu row is gated on it
+    // (UnitState.queue_reorder).
+    {
+        bool qr = false;
+        for (const auto &e : kv)
+            if (e.first == "qreorder" && e.second == "1") qr = true;
+        if (qr != air_takes_queue_reorder_) {
+            air_takes_queue_reorder_ = qr;
+            model_.update_unit([&](air::UnitState &a) { a.queue_reorder = qr; });
+            if (qr) request_setting(CAM_QUEUE_REORDER, queue_reorder.load());
+        }
+    }
+    // Predictive MCS (predict=1): likewise (UnitState.predict_mcs).
+    {
+        bool pr = false;
+        for (const auto &e : kv)
+            if (e.first == "predict" && e.second == "1") pr = true;
+        if (pr != air_takes_predict_) {
+            air_takes_predict_ = pr;
+            model_.update_unit([&](air::UnitState &a) { a.predict_mcs = pr; });
+            if (pr) request_setting(CAM_PREDICT, predict_mcs.load());
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1507,6 +1546,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_search_prune_) request_setting(CAM_SEARCH_PRUNE, search_prune.load());
                 if (air_takes_strip_overlap_) request_setting(CAM_STRIP_OVERLAP, strip_overlap.load());
                 if (air_takes_chroma_qp_) request_setting(CAM_CHROMA_QP, chroma_qp.load());
+                if (air_takes_queue_reorder_) request_setting(CAM_QUEUE_REORDER, queue_reorder.load());
+                if (air_takes_predict_) request_setting(CAM_PREDICT, predict_mcs.load());
                 // TEMPORARY HTS Poke is NOT resent: the restarted
                 // air runs 2240, so the row resets to match.
                 if (hts_poke.load() != 2240)
@@ -1918,5 +1959,226 @@ void Ar8030Link::race_housekeeping() {
                    ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
                race_eff_profile(), race_eff_max_mcs(), race_eff_max_bw(),
                air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off", absent_why);
+    }
+}
+
+// Predictive MCS shadow (run 66, radio/predict_mcs.hpp): its own
+// 100 ms tick on the stats thread beside race_housekeeping - it
+// cannot ride Race's, which returns at once when Race is OFF, and
+// the clean labels need Race-off flights. OFF returns on the one
+// atomic read (after printing totals once if it was on): today
+// exactly, Race scoring/ladder/caps untouched. SHADOW actuates
+// nothing: no MCS cap (send_caps re-forms the link - rejected
+// permanently), no bitrate scale. It scores the three candidate
+// rules against MCS label drops within 500 ms, fire and verdict
+// both logged so the outcome is part of the record.
+void Ar8030Link::predict_reset_totals() {
+    predict_ticks_ = predict_valid_ = 0;
+    for (int i = 0; i < predict::kRuleCount; i++)
+        predict_fires_[i] = predict_hits_[i] = predict_false_[i] = 0;
+    predict_drops_ = predict_drops_hit_ = 0;
+    predict_lead_sum_ms_ = 0;
+    predict_lead_n_ = 0;
+    predict_w_ticks_ = predict_w_valid_ = predict_w_fires_ = 0;
+    predict_w_drops_ = predict_w_hit_ = predict_w_false_ = 0;
+    for (auto& p : predict_pending_) p.used = false;
+    predict_last_fire_any_ms_ = 0;
+}
+
+void Ar8030Link::predict_print_totals(const char* why) {
+    unsigned fires = 0, hits = 0, false_ = 0;
+    for (int i = 0; i < predict::kRuleCount; i++) {
+        fires += predict_fires_[i];
+        hits += predict_hits_[i];
+        false_ += predict_false_[i];
+    }
+    if (!predict_ticks_ && !fires && !predict_drops_) return;
+    printf("ar8030: predict shadow totals (%s): ticks %u valid %u fires A/B/C %u/%u/%u "
+           "hits %u/%u/%u false %u/%u/%u drops %u predicted %u lead mean %.0f ms n=%u\n",
+           why, predict_ticks_, predict_valid_,
+           predict_fires_[0], predict_fires_[1], predict_fires_[2],
+           predict_hits_[0], predict_hits_[1], predict_hits_[2],
+           predict_false_[0], predict_false_[1], predict_false_[2],
+           predict_drops_, predict_drops_hit_,
+           predict_lead_n_ ? (double)predict_lead_sum_ms_ / predict_lead_n_ : -1.0,
+           predict_lead_n_);
+    (void)fires; (void)hits; (void)false_;
+}
+
+void Ar8030Link::predict_housekeeping() {
+    const bool on = predict_mcs.load() == 1;
+    if (!on) {
+        if (predict_was_on_) {
+            predict_print_totals("toggle off");
+            predict_reset_totals();
+            predict_hist_.reset();
+            predict_prev_valid_ = false;
+            predict_was_on_ = false;
+            predict_was_linked_ = false;
+        }
+        return;
+    }
+    const uint64_t t = now_ms();
+    if (t - predict_tick_ms_ < 100) return;
+    predict_tick_ms_ = t;
+    if (!predict_was_on_) {
+        predict_was_on_ = true;
+        predict_reset_totals();
+        predict_hist_.reset();
+        predict_prev_valid_ = false;
+        predict_log_ms_ = t;
+        printf("ar8030: predict shadow on (rules A margin<4 slope<-4 resent, "
+               "B margin<2 slope<-2, C margin<6 slope<-6 resent/fec; log-only)\n");
+    }
+    const bool linked = link_state_.load() == 2;
+    if (linked && !predict_was_linked_) {
+        predict_reset_totals();
+        predict_hist_.reset();
+        predict_prev_valid_ = false;
+        predict_last_label_ = -99;
+    } else if (!linked && predict_was_linked_) {
+        predict_print_totals("link loss");
+        predict_reset_totals();
+        predict_hist_.reset();
+        predict_prev_valid_ = false;
+        predict_last_label_ = -99;
+    }
+    predict_was_linked_ = linked;
+    predict_ticks_++;
+    predict_w_ticks_++;
+
+    const uint32_t blocks = rs_blocks_.load(), known = rs_known_.load(),
+                   stalls = rs_stalls_.load();
+    const int snr_x10 = race_snr_x10_.load();
+    const int label = race_mcs_label_.load();
+    const int bw = last_bw_idx.load();
+    const int fec_raw = race_fec_x10000_.load();
+    if (fec_raw != predict_fec_prev_) {
+        predict_fec_prev_ = fec_raw;
+        predict_fec_seen_ms_ = t;
+    }
+    const uint64_t fec_age = predict_fec_seen_ms_ ? t - predict_fec_seen_ms_ : 99999;
+
+    // Label drop = the primary label. Counted whether or not a rule
+    // fired (recall's denominator); a drop within 500 ms of any fire
+    // is predicted, and stamps the pending verdicts it satisfies.
+    if (linked && label > -90 && predict_last_label_ > -90 &&
+        label < predict_last_label_) {
+        predict_drops_++;
+        predict_w_drops_++;
+        if (predict_last_fire_any_ms_ &&
+            t - predict_last_fire_any_ms_ <= predict::kVerdictMs)
+            predict_drops_hit_++;
+        for (auto& p : predict_pending_)
+            if (p.used && p.drop_at_ms < 0 && label < p.fire_label &&
+                t > p.fire_ms && t - p.fire_ms <= predict::kVerdictMs)
+                p.drop_at_ms = (int64_t)(t - p.fire_ms);
+    }
+    // Margin history resets on a label or bandwidth change: margin
+    // jumps up when the row drops, a slope across that is fiction.
+    if (label != predict_last_label_ || bw != predict_last_bw_)
+        predict_hist_.reset();
+    predict_last_label_ = label;
+    predict_last_bw_ = bw;
+
+    // Verdicts due: +500 ms after each fire, from the pending ring.
+    for (auto& p : predict_pending_) {
+        if (!p.used || t - p.fire_ms < predict::kVerdictMs) continue;
+        p.used = false;
+        const bool hit = p.drop_at_ms >= 0;
+        if (hit) {
+            predict_hits_[p.rule]++;
+            predict_w_hit_++;
+            predict_lead_sum_ms_ += (uint64_t)p.drop_at_ms;
+            predict_lead_n_++;
+        } else {
+            predict_false_[p.rule]++;
+            predict_w_false_++;
+        }
+        const uint32_t dk = known > p.known && blocks >= p.blocks &&
+                            stalls >= p.stalls ? known - p.known : 0;
+        printf("ar8030: predict shadow verdict rule %c +500ms mcs %d->%d %s "
+               "resent %.1f%% stall %.1f%% race %s\n",
+               predict::kRules[p.rule].name, p.fire_label, label,
+               hit ? ("drop_at +" + std::to_string(p.drop_at_ms) + "ms").c_str()
+                   : "no drop",
+               dk ? 100.0 * (blocks - p.blocks) / dk : -1.0,
+               dk ? 100.0 * (stalls - p.stalls) / dk : -1.0,
+               race_mode_.load() == 0 ? "off"
+                   : ("R" + std::to_string(p.fire_rung) + "->R" +
+                      std::to_string(race_rung_.load())).c_str());
+    }
+
+    predict::Sample s;
+    const bool counters_ok = linked && radio_fw == 1 && resend_known_.load() &&
+        predict_prev_valid_ && known > predict_prev_known_ &&
+        blocks >= predict_prev_blocks_ && stalls >= predict_prev_stalls_;
+    if (counters_ok && predict::margin_inputs_valid(snr_x10, label)) {
+        s.valid = true;
+        s.margin_db = race::margin_db(snr_x10 / 10.0, label);
+        s.resent_rate = (double)(blocks - predict_prev_blocks_) /
+                        (known - predict_prev_known_);
+        s.fec_valid = predict::fec_usable(fec_raw, fec_age);
+        s.fec = s.fec_valid ? fec_raw / 10000.0 : 0;
+        predict_hist_.push(t, s.margin_db);
+        s.slope_valid = predict_hist_.slope(s.slope_db_s);
+        predict_last_margin_ = s.margin_db;
+        predict_last_slope_ = s.slope_valid ? s.slope_db_s : 0.0;
+        predict_valid_++;
+        predict_w_valid_++;
+    }
+    predict_prev_blocks_ = blocks;
+    predict_prev_known_ = known;
+    predict_prev_stalls_ = stalls;
+    predict_prev_valid_ = linked && radio_fw == 1 && resend_known_.load();
+
+    if (s.valid) {
+        for (int i = 0; i < predict::kRuleCount; i++) {
+            if (!predict::fires(predict::kRules[i], s)) continue;
+            if (predict_last_fire_ms_[i] &&
+                t - predict_last_fire_ms_[i] < predict::kRefractoryMs)
+                continue;
+            predict_last_fire_ms_[i] = t;
+            predict_last_fire_any_ms_ = t;
+            predict_fires_[i]++;
+            predict_w_fires_++;
+            for (auto& p : predict_pending_) {
+                if (p.used) continue;
+                p.used = true;
+                p.rule = i;
+                p.fire_ms = t;
+                p.fire_label = label;
+                p.fire_rung = race_rung_.load();
+                p.drop_at_ms = -1;
+                p.blocks = blocks; p.known = known; p.stalls = stalls;
+                break;
+            }
+            printf("ar8030: predict shadow fire rule %c margin %.1f dB slope %.1f dB/s "
+                   "snr %.1f mcs %d bw %d fec %s resent %.1f%% race %s\n",
+                   predict::kRules[i].name, s.margin_db, s.slope_db_s,
+                   snr_x10 / 10.0, label, bw,
+                   s.fec_valid ? (std::to_string(fec_raw / 100.0) + "%").c_str()
+                               : "absent",
+                   s.resent_rate * 100,
+                   race_mode_.load() == 0 ? "off"
+                       : ("R" + std::to_string(race_rung_.load()) + " score " +
+                          std::to_string(race_score_.load())).c_str());
+        }
+    }
+
+    if (t - predict_log_ms_ >= 5000) {
+        predict_log_ms_ = t;
+        printf("ar8030: predict shadow 5s ticks %u valid %u fires %u drops %u hit %u "
+               "false %u fec_age_ms %llu margin %.1f slope %.1f rules A/B/C cum fires "
+               "%u/%u/%u hits %u/%u/%u drops %u predicted %u\n",
+               predict_w_ticks_, predict_w_valid_, predict_w_fires_,
+               predict_w_drops_, predict_w_hit_, predict_w_false_,
+               (unsigned long long)fec_age, predict_last_margin_,
+               predict_last_slope_,
+               predict_fires_[0], predict_fires_[1], predict_fires_[2],
+               predict_hits_[0], predict_hits_[1], predict_hits_[2],
+               predict_drops_, predict_drops_hit_);
+        predict_w_ticks_ = predict_w_valid_ = predict_w_fires_ = 0;
+        predict_w_drops_ = predict_w_hit_ = predict_w_false_ = 0;
     }
 }

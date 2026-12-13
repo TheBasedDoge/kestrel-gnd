@@ -305,6 +305,8 @@ if(KESTREL_TESTS)
     kestrel_test(thermal_soak_test)   # base/thermal_soak.hpp: header only
     kestrel_test(e2e_stats_test)      # base/e2e_stats.hpp + slice split: header only
     kestrel_test(park_watch_test)     # radio/park_watch.hpp: header only
+    kestrel_test(predict_mcs_test)    # radio/predict_mcs.hpp: header only
+    kestrel_test(late_strip_test)     # radio/late_strip.hpp: header only
     kestrel_test(hevc_repair_test dvr)
     kestrel_test(model_test radio)
     kestrel_test(mode_pick_test)

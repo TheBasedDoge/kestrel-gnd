@@ -462,6 +462,7 @@ void Ar8030Link::stats_run() {
         if (!native_sdio_) poll_ap_time();
         poll_resends();
         race_housekeeping();   // 100 ms score/ladder (OFF: returns at once)
+        predict_housekeeping(); // 100 ms predictive shadow (OFF: returns at once)
         lk.lock();
         stats_cv.wait_for(lk, std::chrono::milliseconds(35), [this] { return stats_stop; });
     }
@@ -501,6 +502,9 @@ void Ar8030Link::update_stats(size_t frame_size) {
             // ends): blocks sent again / radio frames its map covered, and
             // frames it stalled in; -1 without the map.
             static uint32_t rs_b0 = 0, rs_k0 = 0, rs_s0 = 0;
+            static unsigned long long late0 = 0;   // late strips since the last line (run 66 soak: 0 under FIFO)
+            const unsigned long long late_d = late_strips_ - late0;
+            late0 = late_strips_;
             const uint32_t rs_b = rs_blocks_.load(), rs_k = rs_known_.load(), rs_s = rs_stalls_.load();
             const bool rs_ok = resend_known_.load() && rs_k >= rs_k0;
             const long rs_db = rs_ok ? (long)(rs_b - rs_b0) : -1, rs_dk = rs_ok ? (long)(rs_k - rs_k0) : -1;
@@ -510,7 +514,7 @@ void Ar8030Link::update_stats(size_t frame_size) {
                    " msp=%llu mcs=%d bw=%s MHz bwauto=%s link=%.2f Mbps video=%.2f Mbps dist=%d"
                    " air=%.1fms stale=%llu foreign=%llu snr=%.1fdB freq=%d ant-gain=%d/%d"
                    " peer-gain=%d/%d lfs-lo=%u,%d/%d lfs-hi=%u,%d/%d lna=%d rf1tx=%d"
-                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld\n",
+                   " damaged=%llu/%llu resent=%ld/%ld stalled=%ld late-strips=%llu\n",
                    total_bytes, nal_count, (unsigned long long)video_.frames_seen(), frames_lost,
                    ctrl_bytes,
                    msp_bytes, mcs >= 0 ? ar_mcs_label(mcs) : -99, gnd::bw_step_label(last_bw_idx.load()),
@@ -525,7 +529,7 @@ void Ar8030Link::update_stats(size_t frame_size) {
                    stat_lfs_snr_.load() >> 16, (int)(stat_ant_.load() >> 32 & 255),
                    (int)(stat_ant_.load() >> 40 & 255),
                    (int)(stat_ant_.load() >> 48 & 255), (int)(stat_ant_.load() >> 56 & 255),
-                   (unsigned long long)xor_bad_, (unsigned long long)xor_checked_, rs_db, rs_dk, rs_ds);
+                   (unsigned long long)xor_bad_, (unsigned long long)xor_checked_, rs_db, rs_dk, rs_ds, late_d);
         }
         bytes_received = 0;
     }

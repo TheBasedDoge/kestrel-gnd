@@ -105,6 +105,19 @@ inline constexpr Setting<int> ar8030_strip_overlap{"ar8030_strip_overlap", 0};
 // channel. Sent once its info says chromaqp=1. Bench first gate:
 // the PPS offset parsed out of a DVR capture - absent kills it.
 inline constexpr Setting<int> ar8030_chroma_qp{"ar8030_chroma_qp", 0};
+// VIDEO > Queue Reorder (run 66, shadow stage Q0): cross-picture
+// radio queue reordering measurement (0: OFF, the default, today
+// exactly; 1: SHADOW - the air unit logs ring-composition snapshots
+// at strip 0/1, FIFO untouched, nothing reordered). Actuation
+// profiles are not offered in this build. Sent once its info says
+// qreorder=1. Gate/kill in round12/queue-predictive.md.
+inline constexpr Setting<int> ar8030_queue_reorder{"ar8030_queue_reorder", 0};
+// VIDEO > Predictive MCS (run 66, shadow stage P1): margin/slope
+// MCS-drop predictor scoring (0: OFF, the default, today exactly;
+// 1: SHADOW - ground log-only fire/verdict lines, no MCS cap, no
+// bitrate scale, Race untouched). Sent once its info says
+// predict=1 (the air records it for log context only).
+inline constexpr Setting<int> ar8030_predict_mcs{"ar8030_predict_mcs", 0};
 // VIDEO > E2E Timestamps (run 64, stage 1): ground-only,
 // log-only end-to-end stage timing (0: OFF, the default -
 // today's behaviour and log lines exactly; 1: LOG - the

@@ -48,6 +48,7 @@ public:
         bool measured = false;
         uint64_t first_recv_us = 0, last_recv_us = 0;
         uint32_t air_us = 0, enc_us = 0;
+        int64_t pic = -1;   // the strip picture number (SliceHeader.pic), -1 whole
     };
     class Source {
     public:
@@ -164,6 +165,7 @@ private:
     uint8_t au_nal_type_ = 0;        // its key-ness (IDR vs trailing)
     bool au_open_ = false;
     int au_hseq_ = -1;               // the picture's counter, as the radio said it
+    int64_t au_pic_no_ = -1;         // SliceHeader.pic of the picture being built
     // Arrival of its first slice (the zero point for glass to glass on the
     // ground side) and of its newest (reassembly is the span between).
     uint64_t au_first_recv_us_ = 0, au_last_recv_us_ = 0;

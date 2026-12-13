@@ -32,6 +32,7 @@
 #include "radio/frame_clock.hpp"
 #include "radio/ar8030_sky.hpp"
 #include "radio/race_mode.hpp"
+#include "radio/predict_mcs.hpp"
 
 // Direct AR8030 video source.
 //
@@ -253,6 +254,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  search_prune;   // ar8030_search_prune: encoder search prune, sent when its info says searchprune=1
         std::atomic<int>  strip_overlap;  // ar8030_strip_overlap: strip overlap rows profile, sent when its info says stripoverlap=1
         std::atomic<int>  chroma_qp;      // ar8030_chroma_qp: PPS chroma QP offset profile, sent when its info says chromaqp=1
+        std::atomic<int>  queue_reorder;  // ar8030_queue_reorder: queue reorder shadow, sent when its info says qreorder=1
+        std::atomic<int>  predict_mcs;    // ar8030_predict_mcs: predictive MCS shadow, sent when its info says predict=1
         std::atomic<int>  hts_poke;       // TEMPORARY HTS poke: session-only, sent only when the row moves
         std::atomic<int>  binned544;      // ar8030_binned544: bench variant on/off, sent when its info says binned544=1
         std::atomic<int>  debug540;       // TEMPORARY ar8030_debug540 packed, sent when its info says debug540=1
@@ -288,6 +291,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_search_prune_{false};  // written by the info, read by apply()
         std::atomic<bool> air_takes_strip_overlap_{false}; // written by the info, read by apply()
         std::atomic<bool> air_takes_chroma_qp_{false};     // written by the info, read by apply()
+        std::atomic<bool> air_takes_queue_reorder_{false}; // written by the info, read by apply()
+        std::atomic<bool> air_takes_predict_{false};       // written by the info, read by apply()
         std::atomic<bool> air_takes_hts_poke_{false};     // TEMPORARY, written by the info, read by apply()
         // Its info said binned544=1: likewise a bool of its own.
         std::atomic<bool> air_takes_binned544_{false};      // written by the info, read by apply()
@@ -332,6 +337,42 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
             return race_active() && race_width_cap_.load() ? std::min(m == 0 ? 40 : m, 20) : m;
         }
         void race_housekeeping();   // stats thread: score, ladder, logs
+        void predict_housekeeping(); // stats thread: predictive MCS shadow (run 66)
+        // Stats-thread predictor state (predict_housekeeping alone).
+        // OFF returns on the one atomic read: today exactly, Race
+        // untouched. SHADOW is log-only - no cap, no scale.
+        struct PredictPending {
+            bool used = false;
+            int rule = 0;
+            uint64_t fire_ms = 0;
+            int fire_label = -99, fire_rung = -1;
+            int64_t drop_at_ms = -1;   // first label drop after the fire
+            uint32_t blocks = 0, known = 0, stalls = 0;
+        };
+        predict::History predict_hist_;
+        PredictPending predict_pending_[8];
+        uint64_t predict_tick_ms_ = 0, predict_log_ms_ = 0;
+        uint32_t predict_prev_blocks_ = 0, predict_prev_known_ = 0, predict_prev_stalls_ = 0;
+        bool predict_prev_valid_ = false, predict_was_on_ = false, predict_was_linked_ = false;
+        int predict_last_label_ = -99, predict_last_bw_ = -1;
+        int predict_fec_prev_ = -1;
+        uint64_t predict_fec_seen_ms_ = 0;
+        uint64_t predict_last_fire_ms_[predict::kRuleCount] = {};
+        uint64_t predict_last_fire_any_ms_ = 0;
+        double predict_last_margin_ = 99.0, predict_last_slope_ = 0.0;
+        // Cumulative since link-up/toggle-on (printed on toggle-off
+        // and link loss) and the 5 s window beside them.
+        unsigned predict_ticks_ = 0, predict_valid_ = 0;
+        unsigned predict_fires_[predict::kRuleCount] = {};
+        unsigned predict_hits_[predict::kRuleCount] = {};
+        unsigned predict_false_[predict::kRuleCount] = {};
+        unsigned predict_drops_ = 0, predict_drops_hit_ = 0;
+        uint64_t predict_lead_sum_ms_ = 0;
+        unsigned predict_lead_n_ = 0;
+        unsigned predict_w_ticks_ = 0, predict_w_valid_ = 0, predict_w_fires_ = 0;
+        unsigned predict_w_drops_ = 0, predict_w_hit_ = 0, predict_w_false_ = 0;
+        void predict_reset_totals();
+        void predict_print_totals(const char* why);
         void race_send_pending();   // radio thread: the parked rung frame
         // Stats-thread ladder state (race_housekeeping alone).
         race::Ladder race_ladder_;
@@ -804,6 +845,14 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         uint16_t hdr_seq_ = 0;           // the last header's counter, stale or not
         bool     hdr_seq_valid_ = false;
         unsigned long long stale_pics = 0;
+        // Late strips (run 66, radio/late_strip.hpp): the newest
+        // picture counter seen. A header one behind it with strip
+        // index >= 1 is a late strip - decoded and counted, never
+        // stale-dropped, never a new picture. Under FIFO late_strips
+        // must read 0; that is the soak proof before air reorders.
+        uint16_t max_hseq_ = 0;
+        bool     max_hseq_valid_ = false;
+        unsigned long long late_strips_ = 0;
         // A new clock - the air unit rebooted - also reads as not newer, but
         // runs forward from where it restarted, uninterrupted by live
         // pictures. That many in a row and it is the live stream.

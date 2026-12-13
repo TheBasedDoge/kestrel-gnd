@@ -26,6 +26,8 @@ struct EncoderState {
     int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
     int strip_overlap = 0;         // strip overlap rows (0: 16 today, 1: 8)
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
+    int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
+    int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
@@ -191,6 +193,18 @@ static const int kArStripOverlapCount = 2;
 static const int kArChromaQpVals[]     = { 0, 1, 2 };
 static const char* kArChromaQpLabels[] = { "CURRENT", "+6", "+12" };
 static const int kArChromaQpCount = 3;
+// Queue Reorder (run 66, shadow Q0): OFF is today exactly, SHADOW
+// logs ring-composition snapshots air-side, FIFO untouched. No
+// actuation cell exists in this build. Only qreorder=1.
+static const int kArQueueReorderVals[]     = { 0, 1 };
+static const char* kArQueueReorderLabels[] = { "OFF", "SHADOW" };
+static const int kArQueueReorderCount = 2;
+// Predictive MCS (run 66, shadow P1): OFF is today exactly, SHADOW
+// scores margin/slope rules ground-side, log-only. No bitrate or
+// MCS-cap cell exists in this build. Only predict=1.
+static const int kArPredictMcsVals[]     = { 0, 1 };
+static const char* kArPredictMcsLabels[] = { "OFF", "SHADOW" };
+static const int kArPredictMcsCount = 2;
 // E2E Timestamps (run 64, stage 1): ground-only log gate
 // (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG: the
 // renderer's 5 s per-strip stage line). No OSD value in
@@ -255,6 +269,8 @@ public:
     virtual Ticket set_search_prune(int profile) = 0;   // VIDEO > Search Prune (one that says searchprune=1)
     virtual Ticket set_strip_overlap(int profile) = 0;  // VIDEO > Strip Overlap (one that says stripoverlap=1)
     virtual Ticket set_chroma_qp(int profile) = 0;      // VIDEO > Chroma QP (one that says chromaqp=1)
+    virtual Ticket set_queue_reorder(int profile) = 0;  // VIDEO > Queue Reorder (one that says qreorder=1)
+    virtual Ticket set_predict_mcs(int profile) = 0;    // VIDEO > Predictive MCS (one that says predict=1)
     virtual Ticket set_e2e_ts(int mode) = 0;            // VIDEO > E2E Timestamps (ground only)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)

@@ -74,6 +74,8 @@ struct Ar8030Config {
     int search_prune = 0;            // ar8030_search_prune: encoder search prune, sent once its info says searchprune=1
     int strip_overlap = 0;           // ar8030_strip_overlap: strip overlap rows profile, sent once its info says stripoverlap=1
     int chroma_qp = 0;               // ar8030_chroma_qp: PPS chroma QP offset profile, sent once its info says chromaqp=1
+    int queue_reorder = 0;           // ar8030_queue_reorder: queue reorder shadow, sent once its info says qreorder=1
+    int predict_mcs = 0;             // ar8030_predict_mcs: predictive MCS shadow, sent once its info says predict=1
     int e2e_ts = 0;                  // ar8030_e2e_ts: E2E Timestamps 0 OFF / 1 LOG, ground only
     int hts_poke = 2240;             // TEMPORARY HTS poke: session-only, NOT read from settings, never resent
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1

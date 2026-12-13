@@ -95,6 +95,14 @@ Ticket EncoderPart::set_chroma_qp(int profile) {
     const CommandMsg m = m_.post(cmd::ChromaQp{profile});
     return ticket(m, std::get<cmd::ChromaQp>(m.c).profile);
 }
+Ticket EncoderPart::set_queue_reorder(int profile) {
+    const CommandMsg m = m_.post(cmd::QueueReorder{profile});
+    return ticket(m, std::get<cmd::QueueReorder>(m.c).profile);
+}
+Ticket EncoderPart::set_predict_mcs(int profile) {
+    const CommandMsg m = m_.post(cmd::PredictMcs{profile});
+    return ticket(m, std::get<cmd::PredictMcs>(m.c).profile);
+}
 Ticket EncoderPart::set_e2e_ts(int mode) {
     const CommandMsg m = m_.post(cmd::E2eTs{mode});
     return ticket(m, std::get<cmd::E2eTs>(m.c).mode);
@@ -220,6 +228,10 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_strip_overlap, a->profile); // sent when its info says stripoverlap=1
     } else if (const auto* a = std::get_if<cmd::ChromaQp>(&c)) {
         s.set(setting::ar8030_chroma_qp, a->profile);     // sent when its info says chromaqp=1
+    } else if (const auto* a = std::get_if<cmd::QueueReorder>(&c)) {
+        s.set(setting::ar8030_queue_reorder, a->profile); // sent when its info says qreorder=1
+    } else if (const auto* a = std::get_if<cmd::PredictMcs>(&c)) {
+        s.set(setting::ar8030_predict_mcs, a->profile);   // sent when its info says predict=1
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
         s.set(setting::ar8030_e2e_ts, a->mode);           // ground only; never sent to the air unit
     } else if (std::get_if<cmd::HtsPoke>(&c)) {
@@ -335,6 +347,8 @@ void Model::held(const State& h) {
     encoder_s_.search_prune = h.search_prune;
     encoder_s_.strip_overlap = h.strip_overlap;
     encoder_s_.chroma_qp = h.chroma_qp;
+    encoder_s_.queue_reorder = h.queue_reorder;
+    encoder_s_.predict_mcs = h.predict_mcs;
     encoder_s_.e2e_ts = h.e2e_ts;
     encoder_s_.hts_poke = h.hts_poke;  // TEMPORARY, session-only
     encoder_s_.binned544 = h.binned544;

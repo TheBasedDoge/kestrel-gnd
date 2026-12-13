@@ -83,13 +83,15 @@ private:
     Strip strip_[kMax];
     bus::VideoSink* strip_sinks_[kMax] = {};   // one recorder per strip, or null
     std::atomic<int> n_{0};          // strips a picture has (the last one's index + 1)
-    int64_t pic_ = -1;               // the picture number, counted on from the header's 16 bits
-    // The picture's capture, timed for its first strip to arrive, for the rest.
-    int64_t timed_pic_ = -1;
-    uint64_t timed_recv_us_ = 0;
-    VideoOut::PictureTiming timed_;
-    // Its top strip's arrival, until the bottom strip's completes the picture.
-    int64_t done_pic_ = -1;
-    VideoOut::PictureDone done_;
+    int64_t pic_ = -1;               // newest picture number, counted on from the header's 16 bits
+    int64_t pending_pic_ = -1;       // picture of the NAL being handed to a strip's VideoOut
+    // Capture timing / top-strip arrival, keyed by picture (run 66):
+    // a late bottom strip of N arrives after strip 0 of N+1, so one
+    // global slot would time/complete the wrong picture. Two slots
+    // (N and N+1) are all reorder can interleave.
+    struct Timed { int64_t pic = -1; uint64_t recv_us = 0; VideoOut::PictureTiming t; };
+    Timed timed_[2];
+    struct Done { int64_t pic = -1; VideoOut::PictureDone d; };
+    Done done_[2];
 };
 }  // namespace radio

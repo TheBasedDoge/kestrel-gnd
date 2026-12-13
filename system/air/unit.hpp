@@ -108,6 +108,8 @@ struct UnitState {
     bool search_prune = false;   // takes VIDEO > Search Prune (its info's searchprune=1)
     bool strip_overlap = false;  // takes VIDEO > Strip Overlap (its info's stripoverlap=1)
     bool chroma_qp = false;      // takes VIDEO > Chroma QP (its info's chromaqp=1)
+    bool queue_reorder = false;  // takes VIDEO > Queue Reorder (its info's qreorder=1)
+    bool predict_mcs = false;    // takes VIDEO > Predictive MCS (its info's predict=1)
     bool hts_poke = false;       // TEMPORARY: takes VIDEO > HTS Poke (its info's htspoke=1, sc231ai only)
     bool binned544 = false;      // takes VIDEO > Binned 544 (its info's binned544=1)
     bool debug540 = false;       // TEMPORARY: takes the debug540 rows (its info's debug540=1)

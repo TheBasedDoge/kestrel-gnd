@@ -427,6 +427,7 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
                 // durations).
                 au_cap_us_ = pt.cap_us;
                 au_pts_ = pic >= 0 ? pic : frame_pts_;
+                au_pic_no_ = pic;
                 au_nal_type_ = nal_type;   // picture key-ness (IDR vs trailing)
                 au_pic_->keyframe = keyframe_nal(codec_, nal_type);
                 au_first_recv_us_ = recv_us;  // zero point for this picture
@@ -823,6 +824,7 @@ void VideoOut::flush_access_unit(uint64_t recv_us) {
         d.last_recv_us = au_last_recv_us_;
         d.air_us = au_air_us_;
         d.enc_us = au_enc_us_;
+        d.pic = au_pic_no_;
         src_.picture_done(d);
         frame_pts_++;
 

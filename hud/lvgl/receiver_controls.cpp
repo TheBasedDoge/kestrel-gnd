@@ -158,6 +158,12 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Chroma QP: only where the air unit takes it (chromaqp=1).
     if(linked && u.chroma_qp)
         choice("Chroma QP",e.chroma_qp,true,true,table(air::kArChromaQpVals,air::kArChromaQpLabels,air::kArChromaQpCount));
+    // Queue Reorder: only where the air unit takes it (qreorder=1).
+    if(linked && u.queue_reorder)
+        choice("Queue Reorder",e.queue_reorder,true,true,table(air::kArQueueReorderVals,air::kArQueueReorderLabels,air::kArQueueReorderCount));
+    // Predictive MCS: only where the air unit takes it (predict=1).
+    if(linked && u.predict_mcs)
+        choice("Predictive MCS",e.predict_mcs,true,true,table(air::kArPredictMcsVals,air::kArPredictMcsLabels,air::kArPredictMcsCount));
     // E2E Timestamps: ground only, always listed/editable
     // (OFF must be reachable without a link; nothing is sent
     // to the air unit either way).
@@ -272,6 +278,8 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Search Prune") encoder_.set_search_prune(value);
     else if(id=="Strip Overlap") encoder_.set_strip_overlap(value);
     else if(id=="Chroma QP") encoder_.set_chroma_qp(value);
+    else if(id=="Queue Reorder") encoder_.set_queue_reorder(value);
+    else if(id=="Predictive MCS") encoder_.set_predict_mcs(value);
     else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
     else if(id=="Binned 544") encoder_.set_binned544(value);

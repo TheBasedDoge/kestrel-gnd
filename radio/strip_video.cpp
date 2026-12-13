@@ -1,4 +1,5 @@
 #include "radio/strip_video.hpp"
+#include "radio/late_strip.hpp"
 #include <cstdio>
 
 namespace radio {
@@ -62,26 +63,37 @@ void StripVideo::set_strip_sink(int k, bus::VideoSink* s) {
 bool StripVideo::nal(const uint8_t* nal, size_t len, uint64_t recv_us, VideoOut::SliceHeader& hdr) {
     const int k = hdr.idx;
     if (k < 0 || k >= kMax || !make_strip(k)) return false;
-    if (hdr.last) n_ = k + 1;
-    // The picture's number on: the header has its low 16 bits.
+    // The packet's own picture number (run 66): the header has its
+    // low 16 bits, unwrapped against the newest picture anchor. A
+    // late bottom strip of N keeps N; it does not drag the anchor
+    // back, and only a forward picture advances it. Per-strip decode
+    // order is untouched either way - strip k of N still precedes
+    // strip k of N+1; only cross-strip interleave changes.
+    int64_t this_pic = pic_;
     if (hdr.hseq >= 0) {
         if (pic_ < 0) pic_ = (uint16_t)hdr.hseq;
-        else pic_ += (int16_t)((uint16_t)hdr.hseq - (uint16_t)pic_);
+        this_pic = late_strip::packet_pic(pic_, (uint16_t)hdr.hseq);
+        if (late_strip::advances_anchor(pic_, (uint16_t)hdr.hseq))
+            pic_ = this_pic;
     }
+    // Strip count only from a forward/current picture's last strip:
+    // a late last strip says nothing about the current picture.
+    if (hdr.last && this_pic == pic_) n_ = k + 1;
     {
         std::lock_guard<std::mutex> lk(said_m_);
-        Said& s = said_[k][(uint64_t)pic_ % kSaid];
-        s.pic = pic_;
+        Said& s = said_[k][(uint64_t)this_pic % kSaid];
+        s.pic = this_pic;
         s.last = hdr.last;
         s.ov = hdr.strip_ov;
     }
-    joiner_->arriving(k, pic_, hdr.last, hdr.strip_ov);
+    joiner_->arriving(k, this_pic, hdr.last, hdr.strip_ov);
     // To the strip's own stream a picture is one slice, which ends it.
     VideoOut::SliceHeader h = hdr;
     h.idx = 0;
     h.last = true;
     h.ends = true;
-    h.pic = pic_;
+    h.pic = this_pic;
+    pending_pic_ = this_pic;
     const bool taken = strip_[k].out->nal(nal, len, recv_us, h);
     // What the strip's VideoOut used up (with a slice), used up here too.
     hdr.hseq = h.hseq;
@@ -104,35 +116,47 @@ bool StripVideo::said_of(int k, int64_t pic, Said& out) {
 
 void StripVideo::picture_start(int k, uint64_t recv_us, VideoOut::PictureTiming& t) {
     (void)k;
-    // The first strip of a picture to arrive has its capture timed by the
-    // radio; the rest have the same capture.
-    if (timed_pic_ != pic_) {
+    // The first strip of a picture to arrive has its capture timed by
+    // the radio; the rest have the same capture - keyed by the
+    // packet's picture (pending_pic_), so a late strip of N reuses
+    // N's timing after N+1 has been timed, and never consumes
+    // N+1's capture figure. A late picture never timed (its strip 0
+    // lost) is unmeasured rather than mistimed.
+    const int64_t pic = pending_pic_;
+    Timed& slot = timed_[(uint64_t)(pic < 0 ? 0 : pic) % 2];
+    if (slot.pic != pic) {
+        if (pic != pic_) { t = VideoOut::PictureTiming{}; t.pic_seq = (int)(pic & 0xffff); return; }
         src_.picture_start(recv_us, t);
-        timed_ = t;
-        timed_pic_ = pic_;
-        timed_recv_us_ = recv_us;
+        t.pic_seq = (int)(pic & 0xffff);
+        slot.pic = pic;
+        slot.recv_us = recv_us;
+        slot.t = t;
         return;
     }
-    t = timed_;
-    if (t.measured || t.air_us) t.air_us += (uint32_t)(recv_us - timed_recv_us_);
+    t = slot.t;
+    if (t.measured || t.air_us) t.air_us += (uint32_t)(recv_us - slot.recv_us);
 }
 
 void StripVideo::picture_done(int k, const VideoOut::PictureDone& d) {
-    // One picture for the radio's figures: from its top strip's first byte
-    // to its bottom strip's last.
+    // One picture for the radio's figures: from its top strip's first
+    // byte to its bottom strip's last - keyed by the picture the
+    // strip belonged to (d.pic), so N completing late after N+1's
+    // strip 0 still reports N's figures, exactly once.
+    const int64_t pic = d.pic >= 0 ? d.pic : pic_;
+    Done& slot = done_[(uint64_t)(pic < 0 ? 0 : pic) % 2];
     if (k == 0) {
-        done_ = d;
-        done_pic_ = pic_;
+        slot.d = d;
+        slot.pic = pic;
     }
     if (k != n_.load() - 1) return;
     VideoOut::PictureDone p = d;
-    if (done_pic_ == pic_) {
-        p.measured = done_.measured;
-        p.first_recv_us = done_.first_recv_us;
-        p.air_us = done_.air_us;
-        p.enc_us = done_.enc_us;
+    if (slot.pic == pic) {
+        p.measured = slot.d.measured;
+        p.first_recv_us = slot.d.first_recv_us;
+        p.air_us = slot.d.air_us;
+        p.enc_us = slot.d.enc_us;
+        slot.pic = -1;
     }
-    done_pic_ = -1;
     src_.picture_done(p);
 }
 
@@ -145,7 +169,9 @@ void StripVideo::drop_picture() {
     for (Strip& s : strip_)
         if (s.out) s.out->drop_picture();
     if (joiner_) joiner_->drop();
-    timed_pic_ = done_pic_ = -1;
+    for (auto& s : timed_) s.pic = -1;
+    for (auto& s : done_) s.pic = -1;
+    pending_pic_ = -1;
 }
 
 void StripVideo::whole_pictures() {

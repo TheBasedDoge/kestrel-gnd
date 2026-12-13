@@ -25,7 +25,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_floor_us(cfg.air_floor_us), uplink_(cfg.uplink), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
-      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(cfg.codec_clock), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
+      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(cfg.codec_clock), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), tdd_phase(cfg.tdd_phase), air_logs(cfg.air_logs),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -86,7 +86,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 36, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 38, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -210,6 +210,17 @@ void Ar8030Link::apply(const radio::Command& c) {
         // recreates. CURRENT is untouched air-side.
         chroma_qp = a->profile < 0 ? 0 : a->profile > 2 ? 2 : a->profile;
         request_setting(CAM_CHROMA_QP, chroma_qp.load());
+    } else if (const auto* a = std::get_if<cmd::QueueReorder>(&c)) {
+        // Shadow only (run 66): OFF today exactly, SHADOW log-only
+        // air-side. No actuation profile exists to send.
+        queue_reorder = a->profile == 1 ? 1 : 0;
+        request_setting(CAM_QUEUE_REORDER, queue_reorder.load());
+    } else if (const auto* a = std::get_if<cmd::PredictMcs>(&c)) {
+        // Shadow only: the predictor runs here (predict_
+        // housekeeping); the sky command only tells the air unit
+        // for its log context. Nothing actuates either end.
+        predict_mcs = a->profile == 1 ? 1 : 0;
+        request_setting(CAM_PREDICT, predict_mcs.load());
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
         // Ground only: the renderer's 5 s E2E line. No sky
         // command, no air caps, no control consumer.
@@ -334,6 +345,8 @@ radio::State Ar8030Link::held() const {
     s.search_prune = search_prune;
     s.strip_overlap = strip_overlap;
     s.chroma_qp = chroma_qp;
+    s.queue_reorder = queue_reorder;
+    s.predict_mcs = predict_mcs;
     s.e2e_ts = e2e_ts.load();
     s.hts_poke = hts_poke;  // TEMPORARY, session-only
     s.binned544 = binned544;
@@ -581,6 +594,7 @@ void Ar8030Link::run() {
                         // keyframe from the new link.
                         drop_pictures();
                         live_cap_valid_  = false;   // a new link may be a new clock
+                        max_hseq_valid_  = false;   // ...and a new picture counter
                         hdr_stale_       = false;
                         resync_          = true;
                         resync_live_     = 0;

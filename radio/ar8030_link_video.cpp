@@ -1,6 +1,7 @@
 // The AR8030 link's video: the stream from the baseband (or a replay) split
 // into slices for VideoOut, the pictures' timing and keyframes.
 #include "radio/ar8030_link_detail.hpp"
+#include "radio/late_strip.hpp"
 #include "hal/wifi_ap.hpp"
 
 using namespace radio;
@@ -60,7 +61,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d e2e-ts %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d e2e-ts %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
@@ -68,7 +69,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),
            debug540.load(), binning_filter.load(), rdo_skip.load(), strip_shape.load(),
-           loop_filter.load(), hts_poke.load(), strip_geom.load(), search_prune.load(), strip_overlap.load(), chroma_qp.load(), e2e_ts.load(),
+           loop_filter.load(), hts_poke.load(), strip_geom.load(), search_prune.load(), strip_overlap.load(), chroma_qp.load(), queue_reorder.load(), predict_mcs.load(), e2e_ts.load(),
            // Run 45: a whole-picture DVR window runs without strips
            // or beam racing - the latency lines above it must not
            // be read as a beam-racing window.
@@ -186,12 +187,6 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
                                        ((uint32_t)nal[20] << 16) | ((uint32_t)nal[21] << 24);
                 if (ltrace::on())
                     ltrace::rec(ltrace::kHdr, now_us(), hseq, cap32, nal, len);
-                // The header repeats for each slice of a picture, so anything
-                // measured per picture has to be gated on the counter changing.
-                const bool new_pic = !hdr_seq_valid_ || hseq != hdr_seq_;
-                hdr_seq_ = hseq;
-                hdr_seq_valid_ = true;
-                vhdr_.hseq = hseq;
                 // [32]: the slice's number in the picture | 0x20 more follow |
                 // 0x40 the last. Neither flag: not said.
                 const bool numbered = len >= 33 && (nal[32] & 0x60);
@@ -199,6 +194,31 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
                 vhdr_.last = numbered && (nal[32] & 0x40);
                 // 0x80, kestrel-air's: the slice is a strip, its own stream.
                 const bool strip = numbered && (nal[32] & 0x80) && len >= 42 && nal[33] == 0x4B;
+                // Late strips (run 66, radio/late_strip.hpp): classify
+                // against the newest picture seen, not the last header.
+                // One behind with strip index >= 1 and an older capture
+                // is a late strip: not a new picture, not stale, its
+                // NALs decode, and frames-lost / capture unwrap /
+                // resync pace below all skip it. Anything else behind
+                // keeps today's stale path exactly, restart adoption
+                // included. Under FIFO nothing is ever late.
+                const int hdelta = max_hseq_valid_
+                    ? late_strip::delta_of(hseq, max_hseq_) : 1;
+                const bool cap_older = live_cap_valid_ &&
+                    (int32_t)(cap32 - live_cap_) < 0;
+                const late_strip::Kind hkind = late_strip::classify(
+                    hdelta, strip, vhdr_.idx, cap_older);
+                const bool late = hkind == late_strip::Kind::Late;
+                // The header repeats for each slice of a picture, so
+                // anything measured per picture is gated on a forward
+                // picture (Behind keeps today's counter-changed gate,
+                // so a repeated stale header stays stale).
+                const bool new_pic = hkind == late_strip::Kind::Forward ||
+                    (hkind == late_strip::Kind::Behind &&
+                     (!hdr_seq_valid_ || hseq != hdr_seq_));
+                hdr_seq_ = hseq;
+                hdr_seq_valid_ = true;
+                vhdr_.hseq = hseq;
                 vhdr_strip_seen(strip);
                 // [8], a strip's: the rows it codes past each of its joins.
                 vhdr_.strip_ov = strip ? nal[8] : 0;
@@ -206,7 +226,22 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
                 vhdr_.ends = vhdr_.last && air_kestrel_;
                 // A picture from the past, and everything up to the next
                 // header with it: nothing it says about the link is true.
-                if (new_pic) hdr_stale_ = stale_picture(cap32);
+                // A late strip is the one exception: its picture is the
+                // previous one, still being joined.
+                if (late) {
+                    hdr_stale_ = false;
+                    late_strips_++;
+                } else if (new_pic) {
+                    hdr_stale_ = stale_picture(cap32);
+                    if (!hdr_stale_ && hkind == late_strip::Kind::Behind) {
+                        // Adopted (a restart's new clock/counter): the
+                        // newest picture is this one from here.
+                        max_hseq_ = hseq;
+                        max_hseq_valid_ = true;
+                        last_hseq = hseq;
+                        hseq_valid = true;
+                    }
+                }
                 if (hdr_stale_) return;
                 // kestrel-air tags every header (byte 33 'K', 10 protocol, 11 features).
                 if (len >= 42 && nal[33] == 0x4B) {
@@ -238,23 +273,28 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
                 // the range was taken for one: an air unit restarted after its
                 // 36th minute moved the recording's time on by up to 36 min.
                 const uint64_t local_us = now_us();
-                if (cap_valid && cap32 < cap_last32) {
+                // A late strip's capture is the previous picture's:
+                // the unwrap only advances on forward stamps.
+                if (!late && cap_valid && cap32 < cap_last32) {
                     const uint64_t across = (uint32_t)(cap32 - cap_last32);
                     const uint64_t here = local_us - cap_last_local_us;
                     if (across <= here + 2000000 + here / 50) cap_wraps++;
                 }
-                cap_last32 = cap32;
-                cap_last_local_us = local_us;
-                cap_us64 = ((uint64_t)cap_wraps << 32) | cap32;
-                cap_valid = true;
+                if (!late) {
+                    cap_last32 = cap32;
+                    cap_last_local_us = local_us;
+                    cap_us64 = ((uint64_t)cap_wraps << 32) | cap32;
+                    cap_valid = true;
+                }
                 hdr_fps = fps;
-                if (new_pic) {
-                    if (hseq_valid) {
-                        uint16_t gap = (uint16_t)(hseq - last_hseq);
-                        if (gap > 1 && gap < 1000) {
-                            frames_lost += (gap - 1);
-                        }
-                    }
+                // Frames lost counts forward jumps of the newest
+                // picture only; a late strip neither inflates it nor
+                // regresses the base the next jump is measured from.
+                if (hkind == late_strip::Kind::Forward) {
+                    if (max_hseq_valid_ && hdelta > 1 && hdelta < 1000)
+                        frames_lost += (unsigned long long)(hdelta - 1);
+                    max_hseq_ = hseq;
+                    max_hseq_valid_ = true;
                     last_hseq = hseq;
                     hseq_valid = true;
                 }
