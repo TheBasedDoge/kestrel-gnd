@@ -770,10 +770,12 @@ class ClockLock {
                !pending_target_step_us_.compare_exchange_weak(cur, step_us)) {
         }
     }
-    // Phase AUTO steps are 0.5 ms, under the >1 ms target-step
-    // re-acquire bar above, but they are known deliberate steps:
-    // without ACQUIRE, Standard tracking gain would take ~50 s to
-    // slew 0.5 ms and AUTO would judge the slew, not the target.
+    // Phase AUTO setpoint steps are slew-limited (<=0.5 ms), under
+    // the >1 ms target-step re-acquire bar above, but they are
+    // known deliberate steps: without ACQUIRE, Standard tracking
+    // gain would take ~50 s to slew 0.5 ms and the outer loop
+    // would judge the slew, not the setpoint. It freezes in
+    // ACQUIRE, so this cannot fight the inner loop.
     // Screen thread (the AUTO tick) or menu thread; consumed at
     // the next qualified second. No-op outside SCHED TRACK.
     void request_reacquire() { reacquire_requested_.store(true); }

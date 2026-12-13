@@ -402,12 +402,13 @@ class Ar9311Screen final : public PlaneScreen {
     // Span Target is ignored in TEAR front mode; gated keeps it
     // and ignores this.
     std::atomic<int> phase_target_ms_{0};
-    // Phase AUTO (DISPLAY > ADVANCED, run 76, default MANUAL):
-    // adaptive absolute beam target under a severe/banding budget
-    // (display/phase_auto.hpp). Menu thread writes the atomic; the
-    // controller itself is run-thread only. While AUTO runs in TEAR
-    // front mode it replaces the manual dial (stored untouched);
-    // gated/OFF/degraded/camlock hold it ineligible, never probing.
+    // Phase AUTO (DISPLAY > ADVANCED, run 77, default MANUAL):
+    // margin-regulator outer loop - the beam-slack setpoint is
+    // computed from span p95 + margin tail, slew-limited, frozen
+    // during SCHED ACQUIRE (display/phase_auto.hpp). Menu thread
+    // writes the atomic; the controller itself is run-thread only.
+    // While AUTO runs in TEAR front mode it replaces the manual
+    // dial (stored untouched); gated/OFF/degraded/camlock freeze it.
     std::atomic<bool> phase_auto_{false};
     display::PhaseAuto phase_auto_ctl_;
     double phase_auto_applied_us_ = -1;  // run thread: last AUTO target applied
@@ -1104,7 +1105,7 @@ class Ar9311Screen final : public PlaneScreen {
             if (auto_on && !phase_auto_ctl_.enabled()) {
                 phase_auto_ctl_.enable(double(now) / 1e6, p95);
                 phase_auto_applied_us_ = -1;
-                printf("display: phase auto on - target %.1f ms from span p95 %.1f ms, probing closer under severe/banding budget (manual dial %+d ms stored, ignored)\n",
+                printf("display: phase auto on - target %.1f ms from span p95 %.1f ms, margin regulator (span p95 + margin tail setpoint, slew-limited, frozen in ACQUIRE; manual dial %+d ms stored, ignored)\n",
                        phase_auto_ctl_.target_us() / 1000.0,
                        p95 >= 0 ? p95 / 1000.0 : -1.0, phase_ms);
             } else if (!auto_on && phase_auto_ctl_.enabled()) {
@@ -1113,19 +1114,19 @@ class Ar9311Screen final : public PlaneScreen {
                 printf("display: phase auto off - manual phase target %+d ms resumes\n",
                        phase_ms);
             }
-            // 1 s emergency path: this second's severe count alone
-            // can back AUTO off before the 5 s aggregate judges.
+            // 1 s emergency guard: this second's severe count alone
+            // can raise the setpoint before the 5 s window judges.
             if (auto_on && phase_auto_ctl_.enabled()) {
                 const bool eligible = racing_live() &&
                                       !cam_sender_.engaged() &&
                                       estimator_mode_.load() == 0;
                 const auto ev = phase_auto_ctl_.tick_second(
                     double(now) / 1e6, eligible, degrade_torn_);
-                if (ev.action == display::PhaseAuto::Action::Backoff)
-                    printf("screen lock: phase auto backoff %.1f -> %.1f ms (%s, severe %u in 1 s, floor %.1f ms)\n",
+                if (ev.action == display::PhaseAuto::Action::Adjust)
+                    printf("screen lock: phase auto adjust %.2f -> %.2f ms (%s, severe %u in 1 s, desired %.2f ms)\n",
                            ev.from_us / 1000.0, ev.to_us / 1000.0,
                            display::phase_auto_reason_name(ev.reason),
-                           degrade_torn_, ev.floor_us / 1000.0);
+                           degrade_torn_, ev.desired_us / 1000.0);
             }
             const double eff = auto_on && phase_auto_ctl_.enabled()
                 ? phase_auto_ctl_.target_us()
@@ -1134,8 +1135,9 @@ class Ar9311Screen final : public PlaneScreen {
                       front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
-            // AUTO steps are deliberate 0.5 ms target steps: ask
-            // SCHED to re-acquire rather than slew at tracking gain.
+            // AUTO steps are deliberate slew-limited setpoint steps:
+            // ask SCHED to re-acquire rather than crawl at tracking
+            // gain (the outer loop then freezes until TRACK).
             if (auto_on && eff != phase_auto_applied_us_) {
                 if (phase_auto_applied_us_ >= 0)
                     clock_lock_.request_reacquire();
@@ -1409,13 +1411,17 @@ class Ar9311Screen final : public PlaneScreen {
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear-front" : "on");
             const auto pacing = pacing_.finalize();
             const auto presented_win = presented_stats_.finalize();
-            double margin_p50 = -1, margin_min = -1, r0_commit_mean = -1,
-                   commit_flip_mean = -1;
+            double margin_p50 = -1, margin_min = -1, margin_p10 = 1e18,
+                   r0_commit_mean = -1, commit_flip_mean = -1;
             if (!pic_margin_us_.empty()) {
                 std::vector<double> m = pic_margin_us_;
                 std::sort(m.begin(), m.end());
                 margin_p50 = m[m.size() / 2];
                 margin_min = m.front();
+                // Margin tail for the Phase AUTO regulator: p10,
+                // deep enough to price tearing headroom, shallow
+                // enough to not be one resend outlier (min is).
+                margin_p10 = m[size_t(0.10 * double(m.size() - 1))];
             }
             const auto mean_of = [](const std::vector<double>& v) {
                 if (v.empty()) return -1.0;
@@ -1440,13 +1446,13 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            // Phase AUTO 5 s budget judgement (run 76): severe,
-            // presented repeat/burst (banding proxy), margin p50
-            // and span p95 from this window. Steps apply at the
-            // next tick's beam-target block; the event line here
-            // is the audit trail. Settled means SCHED TRACK on
-            // CURRENT - AUTO never probes on an unheld phase.
-            char phase_auto_state[96];
+            // Phase AUTO 5 s regulator window (run 77): span p95 +
+            // margin p10 price the desired setpoint; severe/repeat
+            // only guard the lowering direction. Steps apply at
+            // the next tick's beam-target block; the event line is
+            // the audit trail. Settled means SCHED TRACK on
+            // CURRENT - the outer loop freezes in ACQUIRE.
+            char phase_auto_state[128];
             if (!phase_auto_.load()) {
                 std::snprintf(phase_auto_state, sizeof(phase_auto_state),
                               "manual");
@@ -1464,33 +1470,32 @@ class Ar9311Screen final : public PlaneScreen {
                 o.settled = settle_mode_.load() == 2 &&
                             clock_lock_.settle_track();
                 o.span_p95_us = span_p95;
-                o.margin_p50_us = margin_p50;
+                o.margin_tail_us = margin_p10;
                 o.slack_error_us = at(0.5) - shown_target_us;
-                o.refresh_us = P;
                 o.severe = severe_win_;
                 o.pictures = unsigned(pic_margin_us_.size());
                 o.presented_total = presented_win.one + presented_win.two +
                                     presented_win.many + presented_win.burst;
                 o.presented_repeat = presented_win.two + presented_win.many;
-                o.presented_burst = presented_win.burst;
                 const auto ev = phase_auto_ctl_.tick(double(now) / 1e6, o);
-                if (ev.action == display::PhaseAuto::Action::Probe ||
-                    ev.action == display::PhaseAuto::Action::Backoff)
-                    printf("screen lock: phase auto %s %.1f -> %.1f ms (%s, severe %u, repeat %u/%u, margin p50 %.0f us, span p95 %.1f ms, floor %.1f ms)\n",
-                           ev.action == display::PhaseAuto::Action::Probe
-                               ? "probe" : "backoff",
+                if (ev.action == display::PhaseAuto::Action::Adjust)
+                    printf("screen lock: phase auto adjust %.2f -> %.2f ms (%s, desired %.2f ms, span-ema %.1f ms, margin-tail-ema %.0f us, severe %u, repeat %u/%u)\n",
                            ev.from_us / 1000.0, ev.to_us / 1000.0,
                            display::phase_auto_reason_name(ev.reason),
+                           ev.desired_us / 1000.0,
+                           ev.span_ema_us >= 0 ? ev.span_ema_us / 1000.0 : -1.0,
+                           ev.margin_tail_ema_us > 1e17 ? -1.0
+                                                         : ev.margin_tail_ema_us,
                            severe_win_, o.presented_repeat,
-                           o.presented_total, margin_p50,
-                           span_p95 >= 0 ? span_p95 / 1000.0 : -1.0,
-                           ev.floor_us / 1000.0);
+                           o.presented_total);
                 std::snprintf(phase_auto_state, sizeof(phase_auto_state),
-                              "on target %.1f floor %.1f clean %u bad %u %s",
+                              "on target %.2f desired %.2f span-ema %.1f tail-ema %.0f %s",
                               phase_auto_ctl_.target_us() / 1000.0,
-                              phase_auto_ctl_.floor_us(span_p95) / 1000.0,
-                              phase_auto_ctl_.clean_windows(),
-                              phase_auto_ctl_.bad_windows(),
+                              phase_auto_ctl_.desired_us() / 1000.0,
+                              phase_auto_ctl_.span_ema_us() >= 0
+                                  ? phase_auto_ctl_.span_ema_us() / 1000.0 : -1.0,
+                              phase_auto_ctl_.margin_tail_ema_us() > 1e17
+                                  ? -1.0 : phase_auto_ctl_.margin_tail_ema_us(),
                               display::phase_auto_reason_name(
                                   phase_auto_ctl_.last_reason()));
             }
@@ -2282,7 +2287,7 @@ class Ar9311Screen final : public PlaneScreen {
     void set_phase_auto(bool on) override {
         if (on == phase_auto_.exchange(on)) return;
         printf("display: phase auto %s (%s)\n", on ? "on" : "off",
-               on ? "adaptive TEAR phase under severe/banding budget, live within 1 s; use Fast Settle SCHED + CURRENT"
+               on ? "margin-regulator TEAR phase from span p95 + margin tail, slew-limited, frozen in ACQUIRE, live within 1 s; use Fast Settle SCHED + CURRENT"
                   : "manual Phase Target dial resumes, live within 1 s");
     }
     // Estimator: live within a second (the tick reads the mode;

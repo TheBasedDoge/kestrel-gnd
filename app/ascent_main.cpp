@@ -351,8 +351,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             receiver.screen->set_phase_target_ms(phase_ms);
         }
         // Phase AUTO (saved setting, default MANUAL = today):
-        // adaptive absolute TEAR target under a severe/banding
-        // budget (display/phase_auto.hpp). The manual dial above
+        // margin-regulator absolute TEAR target from span p95 +
+        // margin tail (display/phase_auto.hpp). The manual dial above
         // stays stored and resumes when AUTO is switched off.
         receiver.screen->set_phase_auto(
             settings.get(display::setting::phase_auto) != 0);
@@ -681,7 +681,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.flush();
                 receiver.screen->set_phase_auto(value != 0);
                 return std::string(value
-                    ? "Phase AUTO on - live within 1 s: seeks the closest TEAR phase under a severe/banding budget, backing off with hysteresis; use Fast Settle SCHED + CURRENT, Camera Lock off; watch phase-auto on the screen lock log"
+                    ? "Phase AUTO on - live within 1 s: margin regulator computes the TEAR setpoint from span p95 + margin tail, slew-limited, frozen in ACQUIRE; use Fast Settle SCHED + CURRENT, Camera Lock off; watch phase-auto on the screen lock log"
                     : "Phase AUTO off - manual Phase Target dial resumes within 1 s");
             }
             if(id=="estimator") {

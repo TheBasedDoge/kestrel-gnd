@@ -127,12 +127,12 @@ inline constexpr Setting<int> span_target{"span_target", 0};
 // worsened tearing flown there); gated mode keeps Span Target
 // and ignores this. Applies live within a second.
 inline constexpr Setting<int> phase_target_ms{"phase_target_ms", 0};
-// Phase AUTO (DISPLAY > ADVANCED, run 76): adaptive TEAR phase.
-// 0 MANUAL is today's behaviour and the default - the Phase Target
-// dial above runs exactly. 1 AUTO (gated) owns an absolute beam
-// target and seeks the closest phase subject to severe/banding/
-// margin/span budgets, backing off with hysteresis
-// (display/phase_auto.hpp). The manual dial is stored untouched
+// Phase AUTO (DISPLAY > ADVANCED, run 77): margin-regulator TEAR
+// phase. 0 MANUAL is today's behaviour and the default - the Phase
+// Target dial above runs exactly. 1 AUTO (gated) owns an absolute
+// beam target computed from measured span p95 + margin tail,
+// slew-limited, frozen during SCHED ACQUIRE (display/phase_auto.hpp).
+// No probing into tearing. The manual dial is stored untouched
 // while AUTO runs and returns when AUTO is switched off.
 inline constexpr Setting<int> phase_auto{"phase_auto", 0};
 // Front Phase, the run 25 fixed +3.0 ms toggle Phase Target
