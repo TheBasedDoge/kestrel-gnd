@@ -552,19 +552,18 @@ class ClockLock {
         const double fine_slew = c_.fine_slew_ppm_per_s.load();
         const double max_drift = c_.max_drift_ppm.load();
         const double gain = c_.gain_per_s.load();
-        double err = target_us() - slack_us;
-        // Near the 0 / refresh_us wrap boundary, phase jitter can flip slack
-        // across 0 and reverse err's sign every second, pinning the loop on
-        // the worst phase. Latch one escape direction until clear of the edge.
-        // (Upstream f23dfe8's wrap-escape latch, both presets; its 2:1
-        // cadence, per-ratio rates and unconditional slew are not taken.)
+        // Run92 circular slack error (Alex): shortest wrap
+        // [-refresh/2, refresh/2), target equivalence frame
+        // shift - big jump pushes next frame, never long way.
+        // Escape latch deleted.
+        auto wrap_err = [&](double e) {
+            e = std::fmod(e + refresh_us * 0.5, refresh_us);
+            if (e < 0) e += refresh_us;
+            return e - refresh_us * 0.5;
+        };
+        double err = wrap_err(target_us() - slack_us);
         const double edge = refresh_us * 0.15;
-        if (slack_us < edge || slack_us > refresh_us - edge) {
-            if (escape_dir_ == 0) escape_dir_ = (err >= 0) ? 1 : -1;
-            err = escape_dir_ * (refresh_us * 0.5);
-        } else if (std::fabs(err) < refresh_us * 0.30) {
-            escape_dir_ = 0;
-        }
+        escape_dir_ = 0;
         // SCHED state machine (run 74): judged
         // on the raw err, not the escape-forced one. Exit to
         // TRACK needs 5 consecutive qualified seconds with
@@ -575,12 +574,12 @@ class ClockLock {
         // 2.5 ms for 3 consecutive qualified seconds, so one
         // jitter second or a degrade flap never re-enters.
         // Escape seconds never count toward settle.
-        const double raw_err = target_us() - slack_us;
+        const double raw_err = err;  // circular, settle/watchdog/ema
         const bool escaping = slack_us < edge || slack_us > refresh_us - edge;
         const bool sched_acquire = sched();
         if (sched_acquire) {
             err_ema_us_ = err_ema_valid_
-                ? err_ema_us_ + 0.3 * (raw_err - err_ema_us_) : raw_err;
+                ? err_ema_us_ + 0.3 * wrap_err(raw_err - err_ema_us_) : raw_err;
             err_ema_valid_ = true;
             if (settle_state_ == AcqState::Acquire) {
                 ++acq_qualified_s_;
@@ -687,9 +686,7 @@ class ClockLock {
             // term exactly on the deadline side (audit 6.4,
             // scoped to SCHED acquisition; other cells and
             // TRACK keep today's forced err bit-for-bit).
-            const double err_use = escaping
-                ? escape_dir_ * std::min(std::fabs(raw_err), refresh_us * 0.5)
-                : raw_err;
+            const double err_use = raw_err;  // circular shortest
             const double err_pred = err_use - 0.7 * drift_ppm_;
             const double room =
                 std::sqrt(2 * 40.0 * std::fabs(err_pred)) * 0.7;

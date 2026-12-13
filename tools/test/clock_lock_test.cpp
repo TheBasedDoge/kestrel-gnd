@@ -295,8 +295,8 @@ int main() {
         struct Golden { int s; double trim, base, drift; };
         const Golden kStd[] = {
             {29, 84.951423752226006, 198.84381432056003, 32.076915755365334},
-            {59, 204.95142375222599, 237.99125420855535, 166.67000000000002},
-            {89, 324.95142375222599, 272.62871942481161, 166.67000000000002},
+            {59, 204.95142375222599, 237.99125420855535, 97.47120347387667},
+            {89, 324.95142375222599, 272.62871942481161, 90.735992817364746},
             {119, 320.8088465565753, 277.38800483986608, 36.301001646127411},
             {149, 269.8088465565753, 254.08977019137581, 9.2369516489240784},
             {179, 258.79163537581167, 253.47870939699965, 3.6481377727599464},
@@ -808,6 +808,17 @@ int main() {
             if (trial == 0) first_corr = j.jump_correction_us();
             else CHECK(std::fabs(j.jump_correction_us() - first_corr) < 1,
                        "repeated jump not identical");
+        }
+        // Circular wrap boundary: slack 16000 target6000 err
+        // +6667 next frame (drift positive), slack12000 err
+        // -6000 (drift negative), never escape long-way.
+        for (auto [sl, sign] : {std::pair{16000.0,1},{12000.0,-1},{1000.0,1}}) {
+            ClockLock w(-190); w.set_beam_race(true);
+            w.set_beam_target_us(6000); w.set_settle_mode(2);
+            w.seed_saved_rate(-190);
+            for (int sec=0;sec<60;++sec) w.update(sec,6000,16667,true,2);
+            w.update(60,sl,16667,true,2);
+            CHECK((sign>0)==(w.drift_ppm()>0),"wrap slack %.0f drift %.1f",sl,w.drift_ppm());
         }
         // Far err sustained in TRACK: no automatic ACQUIRE.
         ClockLock f(-190); f.set_beam_race(true);
