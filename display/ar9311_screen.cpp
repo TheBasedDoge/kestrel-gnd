@@ -602,7 +602,7 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<int> settle_mode_{0};
     // SCHED event-line counters last logged (tick thread).
     unsigned settle_events_logged_ = 0, reacquire_logged_ = 0,
-             prior_released_logged_ = 0;
+             prior_released_logged_ = 0, acq_trap_logged_ = 0;
     // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
     // before the vblank the commit goes, us (display/commit_lead.hpp) -
     // 2000 (today's lead, the default) or 1200. Atomic: set_commit_lead_us
@@ -1364,6 +1364,15 @@ class Ar9311Screen final : public PlaneScreen {
                 reacquire_logged_ = clock_lock_.reacquire_count();
                 printf("screen lock: settle re-ACQUIRE #%u (median slack %.0f us, target %.0f us)\n",
                        reacquire_logged_, median, clock_lock_.target_us());
+            }
+            if (clock_lock_.acq_trap_count() != acq_trap_logged_) {
+                acq_trap_logged_ = clock_lock_.acq_trap_count();
+                printf("screen lock: settle ACQUIRE trap #%u (median slack %.0f us, target %.0f us, base %+.1f ppm, trim %+.1f ppm) - %s\n",
+                       acq_trap_logged_, median, clock_lock_.target_us(),
+                       clock_lock_.base_ppm(), clock_lock_.trim_ppm(),
+                       acq_trap_logged_ == 1
+                           ? "prior released, base reseeded from LSQ shadow, ACQUIRE restarts"
+                           : "giving up acquisition to Standard tracking");
             }
             if (clock_lock_.prior_released_count() != prior_released_logged_) {
                 prior_released_logged_ = clock_lock_.prior_released_count();

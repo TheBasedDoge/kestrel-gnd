@@ -895,7 +895,9 @@ int main() {
         for (int sec = 0; sec < 30; ++sec) l7.update(sec, 100, 16667, true, 2);
         CHECK(!l7.settle_track(), "escape seconds never settle");
 
-        // Watchdog reset enters ACQUIRE with prior = trim.
+        // Watchdog reset enters ACQUIRE; run 78 reseeds
+        // base/prior from the LSQ shadow rate, not
+        // clamp(trim) (that reseeded the trap flown).
         // (The clamp watchdog cannot fire here: SCHED's
         // precision base walks off the clamp instead of
         // pinning - the off-target watchdog is the one that
@@ -906,8 +908,8 @@ int main() {
         for (int sec = 0; sec < 60 && !l8.diverged(); ++sec)
             l8.update(sec, 12748, 16667, true, 0);
         CHECK(l8.diverged() >= 1 && !l8.settle_track() &&
-              l8.prior_ppm() == -300 && l8.prior_sigma_ppm() == 150,
-              "watchdog enters ACQUIRE, prior seeded at clamped trim (prior %.1f)",
+              l8.prior_ppm() == 0 && l8.prior_sigma_ppm() == 150,
+              "watchdog enters ACQUIRE, prior from LSQ shadow (prior %.1f)",
               l8.prior_ppm());
 
         // Copy/assign carry settle state, prior, metrics, shadow.
@@ -985,6 +987,60 @@ int main() {
         CHECK(lg.estimated() && std::fabs(lg.base_ppm() + 160) < 5 &&
               std::fabs(lg.prior_ppm() + 160) < 5 && !lg.settle_track(),
               "gap rearm preserves base as prior, re-acquires (base %.1f)", lg.base_ppm());
+    }
+
+
+    {
+        using display::ClockLock;
+        // Run 78 trap: near-uniform slack distribution, median
+        // pinned near refresh/2 insensitive to trim (flown:
+        // slack ~8.5 ms vs 6 target, base -300 clamp, drift
+        // -300, trim -600, ACQUIRE 119 s, clamp watchdog
+        // diverged, reset reseeded the trap). The median fit
+        // reads phantom base ~= trim; prior seeded at the
+        // clamp must not be tight, censored fit must not
+        // confirm it, want must stay bounded, and the
+        // anti-trap timeout must break the loop without a
+        // divergence reset.
+        ClockLock lp(0);
+        lp.set_settle_mode(2);
+        lp.seed_saved_rate(-298);
+        CHECK(lp.prior_sigma_ppm() >= 150,
+              "prior at clamp is loose, not tight (sigma %.0f)",
+              lp.prior_sigma_ppm());
+        ClockLock lt(-160);
+        lt.set_beam_race(true);          // beam target 4000
+        lt.set_settle_mode(2);
+        lt.seed_saved_rate(-160);
+        // LSQ shadow evidence: timestamps at true rate -160.
+        std::mt19937 rng(5);
+        std::normal_distribution<double> noise(0, 400);
+        double min_trim = 0;
+        for (int sec = 0; sec < 300; ++sec) {
+            std::vector<std::pair<uint64_t, uint64_t>> pairs;
+            for (int i = 0; i < 60; ++i) {
+                const uint64_t k = uint64_t(sec * 60 + i);
+                pairs.push_back({1000000000ULL + k * 16667ULL,
+                                 10030000ULL + uint64_t(k * 16667.0 * (1 - 160e-6))});
+            }
+            lt.feed_pictures(pairs, true, 2);
+            // Median pinned at 6500 (err -2500) whatever trim does.
+            const double trim = lt.update(sec, 6500 + noise(rng), 16667,
+                                          true, 2, 6500);
+            min_trim = std::min(min_trim, trim);
+        }
+        std::printf("trap sim: min trim %.1f base %.1f traps %u diverged %u track %d\n",
+                    min_trim, lt.base_ppm(), lt.acq_trap_count(),
+                    lt.diverged(), int(lt.settle_track()));
+        CHECK(min_trim > -550,
+              "trap: trim bounded, never -600 (min %.1f)", min_trim);
+        CHECK(lt.acq_trap_count() >= 1,
+              "trap: anti-trap fired (count %u)", lt.acq_trap_count());
+        CHECK(lt.diverged() == 0,
+              "trap: no clamp-watchdog divergence (count %u)",
+              lt.diverged());
+        CHECK(lt.settle_track(),
+              "trap: acquisition eventually gives up to TRACK");
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);
