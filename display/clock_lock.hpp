@@ -459,8 +459,8 @@ class ClockLock {
                 // only settled-ish err, 15 s streak.
                 if (prior_valid_ && !prior_released_ && sigma < 25 &&
                     std::fabs(fit - prior_ppm_) > 80 &&
-                    std::fabs(err_ema_us_) < 1500) {
-                    if (++stale_prior_streak_ >= 15) {
+                    std::fabs(err_ema_us_) < 2500) {
+                    if (++stale_prior_streak_ >= 10) {
                         prior_sigma_ppm_ = 150;
                         prior_released_ = true;
                         ++prior_released_count_;
@@ -475,7 +475,7 @@ class ClockLock {
                 }
                 const double before = base_;
                 const double base_cap =
-                    (prior_valid_ && !prior_released_) ? 5.0 : 25.0;
+                    (prior_valid_ && !prior_released_) ? 10.0 : 25.0;
                 base_ += std::clamp(combined - base_, -base_cap, base_cap);
                 if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
                 base_ = std::clamp(base_, -300.0, 300.0);
