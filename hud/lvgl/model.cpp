@@ -317,13 +317,24 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "own - 10 ms before any gain, up to 16.5 ms in the dark. Saved here and resent "
                 "at link-up; the air unit does not store it."));
         if (backend.controls.count("Anti-Flicker"))
-            result.insert(result.begin() + at, unavailable("Anti-Flicker", "Anti-Flicker",
+            result.insert(result.begin() + at++, unavailable("Anti-Flicker", "Anti-Flicker",
                 "Stops mains lighting from flickering or banding in the picture by holding the camera's "
                 "exposure at whole mains half-cycles. Pick your mains frequency (50 Hz: Europe, most of Asia; "
                 "60 Hz: the Americas). Latency: none on the P1 Air and AIO, which only shorten the exposure; "
                 "the Ascent Lite lengthens a short one to a half-cycle indoors: up to 4 ms more at 60 Hz, "
                 "5 ms at 50 Hz, and more motion blur. No effect in bright light, or with Max Exposure under "
                 "10 ms (50 Hz) or 8 ms (60 Hz)."));
+        // Last VIDEO row, appended not inserted: an always-on
+        // diagnostic must not shift the camera rows above it.
+        if (backend.controls.count("E2E Timestamps"))
+            result.push_back(unavailable("E2E Timestamps", "E2E Timestamps",
+                "Ground-only end-to-end stage timing, log only. OFF is today's behaviour "
+                "and log lines exactly. LOG adds a 5 s line per strip (enc, air queue, "
+                "radio, header parse, decode wait and work, display) with unified "
+                "percentiles, picture sequence range and clock quality, plus glass "
+                "age-at-lit bands with panel response excluded and named. Nothing is "
+                "sent to the air unit and no control loop reads it. No OSD readout in "
+                "stage 1. OFF is the rollback."));
         return result;
     }
     if (tab == 1) {

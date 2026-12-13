@@ -27,6 +27,7 @@
 #include "radio/video_out.hpp"
 #include "radio/strip_video.hpp"
 #include "hal/strip_joiner.hpp"
+#include "base/e2e_stats.hpp"
 #include "base/slice_times.hpp"
 #include "radio/frame_clock.hpp"
 #include "radio/ar8030_sky.hpp"
@@ -745,6 +746,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         uint64_t air_known_ms_ = 0;          // the last picture with an air figure
         bool     fc_verified_ = false;       // the frame clock's count checked by the slices since it was made
         uint32_t pic_enc_us_ = 0;        // and capture -> its first slice out of the encoder
+        uint8_t pic_clock_q_ = 0;       // e2e::ClockQ of that picture's split
+        std::atomic<int> e2e_ts{0};     // VIDEO > E2E Timestamps: 0 OFF, 1 LOG (ground only)
         uint32_t hdr_height_ = 0, hdr_fps_ = 0;     // the picture size and rate the header says
         // The sensor's readout as the air unit says it (its info, "readout",
         // us; kestrel-air from 2026-10-12): used instead of the learned one,
@@ -772,7 +775,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<uint32_t> rs_blocks_{0}, rs_known_{0}, rs_stalls_{0};
         void bw_poll();                  // /tmp/bw.req: the video link's bandwidth, an experiment
         void send_caps();                // Open8030: the menu's caps, from the stats thread
-        void note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic);
+        void note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic, uint64_t rx_us);
         // An intra refresh stream has no keyframes to join on: ask for one.
         uint64_t idr_asked_ms_ = 0;
         void request_air_idr();

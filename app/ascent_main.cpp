@@ -246,6 +246,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.loop_filter=settings.get(radio::setting::ar8030_loop_filter);
         o.link.strip_geom=settings.get(radio::setting::ar8030_strip_geom);
         o.link.search_prune=settings.get(radio::setting::ar8030_search_prune);
+        o.link.e2e_ts=settings.get(radio::setting::ar8030_e2e_ts);
         o.link.hts_poke=2240;  // TEMPORARY HTS Poke: session-only, never from settings
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540

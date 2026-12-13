@@ -202,6 +202,10 @@ void VdecV4l2::enqueue(const uint8_t *data, int len, const bus::PictureRef *pic,
     }
     p.pts = pts;
     p.timing = {recv, now_us(), enc, proc, key, next_slice_times_};
+    // E2E stage 1: dec_wait's feed stamp on the whole-picture
+    // path too (queued here; the decode thread's QBUF is the
+    // work side - wait therefore includes this queue).
+    slices_to_decoder(next_slice_times_.get(), p.timing.decode_start_us);
     if (p.pic) ++held_;
     else if (pic) ++copied_;
     packets_.push_back(std::move(p));

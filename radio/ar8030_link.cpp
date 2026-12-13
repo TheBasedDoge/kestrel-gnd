@@ -33,6 +33,10 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       video_dump_path(cfg.video_dump_path), decode_enabled(cfg.decode_enabled),
       mode_w(cfg.mode_w), mode_h(cfg.mode_h), mode_fps(cfg.mode_fps), mode_chn(cfg.mode_chn),
       probe_modes(cfg.probe_modes), probe_rf(cfg.probe_rf) {
+    // E2E Timestamps (run 64): ground-only gate, applied here
+    // and on the menu command; nothing goes to the air unit.
+    e2e_ts = cfg.e2e_ts == 1 ? 1 : 0;
+    e2e::mode().store(e2e_ts.load(), std::memory_order_relaxed);
     if (cfg.peer) {
         peers_ = {*cfg.peer};
         session_peer_ = true;
@@ -82,7 +86,7 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 33, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    static_assert(std::variant_size_v<Command> == 34, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
         air_logs = a->on;
         request_setting(CAM_AIR_LOGS, a->on);
@@ -196,6 +200,12 @@ void Ar8030Link::apply(const radio::Command& c) {
         // CURRENT is vendor exactly (controls untouched air-side).
         search_prune = a->profile < 0 ? 0 : a->profile > 3 ? 3 : a->profile;
         request_setting(CAM_SEARCH_PRUNE, search_prune.load());
+    } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
+        // Ground only: the renderer's 5 s E2E line. No sky
+        // command, no air caps, no control consumer.
+        e2e_ts = a->mode == 1 ? 1 : 0;
+        e2e::mode().store(e2e_ts.load(), std::memory_order_relaxed);
+        printf("ar8030: e2e timestamps %s\n", e2e_ts.load() ? "LOG" : "OFF");
     } else if (const auto* a = std::get_if<cmd::Binned544>(&c)) {
         // Asked now of an air unit that takes it (the switch in
         // ar8030_link_air.cpp keeps it otherwise); the saved value is
@@ -312,6 +322,7 @@ radio::State Ar8030Link::held() const {
     s.loop_filter = loop_filter;
     s.strip_geom = strip_geom;
     s.search_prune = search_prune;
+    s.e2e_ts = e2e_ts.load();
     s.hts_poke = hts_poke;  // TEMPORARY, session-only
     s.binned544 = binned544;
     s.debug540 = debug540;  // TEMPORARY debug540

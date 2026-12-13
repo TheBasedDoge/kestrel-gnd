@@ -20,6 +20,7 @@ extern "C" {
 #include "display/display_lock.hpp"
 #include "base/scheduling_helper.hpp"
 #include "base/time_util.h"
+#include "base/e2e_stats.hpp"
 #include "base/slice_times.hpp"
 #include <functional>
 #include "utils/Queue.hpp"
@@ -231,6 +232,26 @@ class Renderer : public display::Presenter {
             uint32_t slowest[3] = {0, 0, 0};  // first, middle, last
             uint64_t since = 0;
         } slice_log_;
+        // E2E Timestamps LOG (run 64): per-strip stage series
+        // + glass bands, sampled only while the gate is on.
+        struct {
+            // enc, queue, radio, parse, dec_wait, dec_work,
+            // disp, total, write_prev
+            e2e::Series stage[SliceTimes::kMax][9];
+            e2e::Series glass[3];   // top, mid, bottom age at lit + exposure/2, panel excl
+            unsigned pics = 0;
+            int seq_first = -1, seq_last = -1;
+            unsigned clock_n[4] = {0, 0, 0, 0};
+            unsigned queue_unknown = 0, parse_unknown = 0,
+                     dec_wait_unknown = 0, queue_clamped = 0;
+            void clear() {
+                for (auto& per : stage) for (auto& s : per) s.clear();
+                for (auto& g : glass) g.clear();
+                pics = 0; seq_first = seq_last = -1;
+                for (auto& c : clock_n) c = 0;
+                queue_unknown = parse_unknown = dec_wait_unknown = queue_clamped = 0;
+            }
+        } e2e_log_;
         void add_latency_sample(uint64_t enc, uint64_t rf, uint64_t dec, uint64_t disp,
                                 uint64_t total, bool key, unsigned skipped = 0,
                                 const float* slice_ms = nullptr, int nslices = 0,

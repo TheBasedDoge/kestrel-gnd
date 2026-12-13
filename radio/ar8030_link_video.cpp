@@ -60,7 +60,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d e2e-ts %d dvr-stream %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
@@ -68,7 +68,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),
            debug540.load(), binning_filter.load(), rdo_skip.load(), strip_shape.load(),
-           loop_filter.load(), hts_poke.load(), strip_geom.load(), search_prune.load(),
+           loop_filter.load(), hts_poke.load(), strip_geom.load(), search_prune.load(), e2e_ts.load(),
            // Run 45: a whole-picture DVR window runs without strips
            // or beam racing - the latency lines above it must not
            // be read as a beam-racing window.
@@ -121,6 +121,8 @@ void Ar8030Link::picture_start(uint64_t recv_us, radio::VideoOut::PictureTiming&
     const bool bench = !t.measured && !replay_path.empty();
     t.frame_cap_us = t.measured ? pic_cap_us_ : bench ? recv_us : 0;
     t.height = hdr_height_;
+    t.pic_seq = hdr_seq_valid_ ? (int)hdr_seq_ : -1;
+    t.clock_q = pic_clock_q_;
     t.readout_us = air_readout_us_.load();
     t.exposure_us = air_exposure_us_.load();
     t.cap_us = cap_valid ? cap_us64 : 0;
@@ -227,7 +229,7 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
                 }
                 if (air_kestrel_ && (air_feat_ & kAirFeatLatInfo) && len >= 42)
                     note_air_latency(nal);
-                note_ap_delay(nal, len, new_pic);
+                note_ap_delay(nal, len, new_pic, read_rx_us);
                 // The capture stamp, unwrapped: 32 bits of microseconds last
                 // 71.6 minutes. A wrap is a step back whose way forward across
                 // the top of the range took as long here as it says (an outage

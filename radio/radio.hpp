@@ -217,6 +217,7 @@ struct State {
     int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal, session-only)
     int strip_geom = 0;            // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
     int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
+    int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG; ground only, no sky cmd)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -239,7 +240,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.bw_auto == b.bw_auto && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -269,6 +270,7 @@ struct LoopFilter { int on; };          // HEVC loop filter (1: on/today, 0: off
 struct HtsPoke { int hts; };            // TEMPORARY HTS poke (2240 normal .. 1960, session-only)
 struct StripGeom { int profile; };      // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
 struct SearchPrune { int profile; };    // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
+struct E2eTs { int mode; };             // E2E Timestamps (0 OFF, 1 LOG; ground only)
 struct Binned544 { int on; };           // the bench binned 960x544 variant (0: off, 1: on)
 struct Debug540 { int packed; };        // TEMPORARY debug540 packed variant+pokes
 struct RaceMode { int mode; };          // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -294,7 +296,7 @@ using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
                              cmd::BinningFilter, cmd::Binned544, cmd::Debug540, cmd::CodecClock,
                              cmd::RdoSkip, cmd::StripShape, cmd::LoopFilter,
                              cmd::HtsPoke, cmd::StripGeom,
-                             cmd::SearchPrune>;
+                             cmd::SearchPrune, cmd::E2eTs>;
 
 // A command as the radio's queue holds it: numbered in the order it was
 // asked (from 1; 0 is no command).
@@ -366,6 +368,9 @@ inline void normalize(Command& c) {
     } else if (auto* a = std::get_if<cmd::SearchPrune>(&c)) {
         // The menu's four profiles only: CURRENT..BOTH.
         a->profile = a->profile >= 1 && a->profile <= 3 ? a->profile : 0;
+    } else if (auto* a = std::get_if<cmd::E2eTs>(&c)) {
+        // OFF / LOG only in stage 1 (no OSD value yet).
+        a->mode = a->mode == 1 ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::Binned544>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::Debug540>(&c)) {

@@ -418,6 +418,8 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
                     au_times_->readout_us = pt.readout_us;
                     au_times_->exposure_us = pt.exposure_us;
                     au_times_->key = keyframe_nal(codec_, nal_type);
+                    au_times_->pic_seq = pt.pic_seq;
+                    au_times_->clock_q = pt.clock_q;
                     au_times_->pts = pic >= 0 ? pic : (int64_t)frame_pts_;
                 }
                 // The air unit's capture stamp of this picture: its clock, not
@@ -713,6 +715,9 @@ void VideoOut::drop_au() {
 void VideoOut::note_slice(int addr, bool first_slice, uint64_t recv_us, SliceHeader& hdr) {
     const uint64_t out = hdr.out_us;
     hdr.out_us = 0;
+    const int32_t queue_us = hdr.queue_us, write_prev_us = hdr.write_prev_us,
+                  parse_us = hdr.parse_us;
+    hdr.queue_us = hdr.write_prev_us = hdr.parse_us = -1;
     const bool gop_start = first_slice && ps_since_pic_;   // parameter sets came just before it
     if (first_slice) ps_since_pic_ = false;
     SliceTimes *st = au_times_.get();
@@ -752,6 +757,9 @@ void VideoOut::note_slice(int addr, bool first_slice, uint64_t recv_us, SliceHea
     s.cap_us = st->frame_cap_us + (uint64_t)ro * row / st->height;
     s.out_us = out;
     s.here_us = recv_us;
+    s.queue_us = queue_us;
+    s.write_prev_us = write_prev_us;
+    s.parse_us = parse_us;
     st->n.store(i + 1);
     const bool last = last_slice_addr_ > 0 && addr == last_slice_addr_;
     if (last) st->complete.store(true);

@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "base/e2e_stats.hpp"
 #include "base/video_codec.hpp"
 #include "hal/strip_joiner.hpp"
 #include "hal/vdec.hpp"
@@ -222,6 +223,9 @@ private:
     unsigned long loops_ = 0, woke_[kMax + 1] = {};
     short woke_ev_[kMax + 1] = {};
     uint64_t decode_us_ = 0, log_us_ = 0;
+    // E2E stage 1: queue->reap per strip (flight_us -> DQBUF
+    // reap), sampled only while E2E LOG is on.
+    e2e::Series reap_[kMax];
 };
 
 }  // namespace hal

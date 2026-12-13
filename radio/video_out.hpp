@@ -40,6 +40,8 @@ public:
         // (our clock; 0: not timed), the picture's height and the sensor's.
         uint64_t frame_cap_us = 0;
         uint32_t height = 0, readout_us = 0, exposure_us = 0;
+        int pic_seq = -1;          // the header's picture counter (E2E join key)
+        uint8_t clock_q = 0;       // e2e::ClockQ for the enc/rf split
     };
     // A picture handed to the decoder, for the radio's latency figures.
     struct PictureDone {
@@ -75,6 +77,10 @@ public:
         // header byte 8), cut off again where the strips are joined.
         int strip_ov = 0;
         uint64_t out_us = 0;
+        // E2E stage 1 (run 64): the header's air queue and
+        // previous-slice write, and the header parse delay
+        // (us; -1: not said). Taken once, with out_us.
+        int32_t queue_us = -1, write_prev_us = -1, parse_us = -1;
         uint32_t fps = 0;
     };
 

@@ -92,6 +92,14 @@ inline constexpr Setting<int> ar8030_strip_geom{"ar8030_strip_geom", 0};
 // change recreates the air encoder channel. Sent once its info
 // says searchprune=1.
 inline constexpr Setting<int> ar8030_search_prune{"ar8030_search_prune", 0};
+// VIDEO > E2E Timestamps (run 64, stage 1): ground-only,
+// log-only end-to-end stage timing (0: OFF, the default -
+// today's behaviour and log lines exactly; 1: LOG - the
+// renderer's 5 s E2E line, per strip, unified percentiles).
+// No OSD value in stage 1 (design stage 3, not built), no
+// sky command, nothing sent to the air unit, no control
+// consumer. Saved like the other VIDEO rows.
+inline constexpr Setting<int> ar8030_e2e_ts{"ar8030_e2e_ts", 0};
 // VIDEO > HTS Poke (run 62) deliberately has NO setting here: it
 // is a session-only bench poke (2240 normal at every start, never
 // saved, never resent - a saved trim would reapply uncommanded at

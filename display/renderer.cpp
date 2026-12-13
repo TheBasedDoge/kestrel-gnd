@@ -1564,6 +1564,47 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
             }
             nslices = all ? m : 0;
         }
+        // E2E LOG (run 64): every slice, not the HUD's sampled
+        // few. OFF: nothing sampled, lines unchanged.
+        if (e2e::log_on() && n >= 1) {
+            int mid = 0;
+            for (int i = 0; i < n; i++)
+                if (st.height && st.s[i].row <= st.height / 2) mid = i;
+            bool any = false;
+            for (int i = 0; i < n; i++) {
+                SliceLatency e;
+                if (!slice_latency(st, i, period, rows, row_us, e)) continue;
+                any = true;
+                auto& per = e2e_log_.stage[i];
+                per[0].add(e.enc);
+                if (e.queue >= 0) { per[1].add((uint32_t)e.queue); per[2].add((uint32_t)e.radio); }
+                else e2e_log_.queue_unknown++;
+                if (e.queue_clamped) e2e_log_.queue_clamped++;
+                if (e.parse >= 0) per[3].add((uint32_t)e.parse);
+                else e2e_log_.parse_unknown++;
+                if (e.dec_wait_known) per[4].add(e.dec_wait);
+                else e2e_log_.dec_wait_unknown++;
+                per[5].add(e.dec_work);
+                per[6].add(e.disp);
+                per[7].add(e.total());
+                if (e.write_prev >= 0) per[8].add((uint32_t)e.write_prev);
+                // Glass band: age at lit of the band's first
+                // row + exposure/2 (centred), panel response
+                // excluded and named in the print.
+                const uint32_t glass = e.total() + e.exposure / 2;
+                if (i == 0) e2e_log_.glass[0].add(glass);
+                if (i == mid) e2e_log_.glass[1].add(glass);
+                if (i == n - 1) e2e_log_.glass[2].add(glass);
+            }
+            if (any) {
+                e2e_log_.pics++;
+                if (st.pic_seq >= 0) {
+                    if (e2e_log_.seq_first < 0) e2e_log_.seq_first = st.pic_seq;
+                    e2e_log_.seq_last = st.pic_seq;
+                }
+                if (st.clock_q < 4) e2e_log_.clock_n[st.clock_q]++;
+            }
+        }
         if (slowest_slice(st, period, rows, row_us, l, &which)) {
             add_latency_sample(l.enc, l.rf, l.dec, l.disp, l.total(), st.key, skipped_pending_ + f.skipped,
                                slice_ms, nslices, &l, sl, st.lit_vblank(0), st.frame_cap_us);
@@ -1626,6 +1667,54 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
             printf("renderer: shown pictures with no latency figure: %u no slice, %u a slice not decoded, "
                    "%u rows never up, %u stamps missing or out of order, %u decoded 4+ refreshes late\n",
                    slice_fail_[0], slice_fail_[1], slice_fail_[2], slice_fail_[3], slice_fail_[4]);
+        if (e2e::log_on() && e2e_log_.pics) {
+            // One dialect everywhere: p10/p50/p90/p99/max,
+            // index q*(n-1). Stage medians do not sum to the
+            // total median. Parse is inside dec_wait, not
+            // added. Total/glass need no clock offset; only
+            // the enc/queue/radio split rests on clock_q.
+            printf("renderer: e2e pic seq %d..%d n=%u clock coarse %u unverified %u verified %u exact %u "
+                   "no-figure %u queue-unknown %u parse-unknown %u dec-wait-unknown %u queue-clamped %u\n",
+                   e2e_log_.seq_first, e2e_log_.seq_last, e2e_log_.pics,
+                   e2e_log_.clock_n[0], e2e_log_.clock_n[1], e2e_log_.clock_n[2],
+                   e2e_log_.clock_n[3],
+                   slice_fail_[0] + slice_fail_[1] + slice_fail_[2] + slice_fail_[3] + slice_fail_[4],
+                   e2e_log_.queue_unknown, e2e_log_.parse_unknown,
+                   e2e_log_.dec_wait_unknown, e2e_log_.queue_clamped);
+            static const char* names[9] = {"enc", "queue", "radio", "parse",
+                                           "dec-wait", "dec-work", "disp", "total", "write-prev"};
+            for (int i = 0; i < SliceTimes::kMax; i++) {
+                if (!e2e_log_.stage[i][7].n()) continue;
+                for (int half = 0; half < 2; half++) {
+                    printf("renderer: e2e strip %d", i);
+                    for (int j = half * 4; j < half * 4 + 4 && j < 8; j++) {
+                        auto& sr = e2e_log_.stage[i][j];
+                        sr.finalize();
+                        printf(" %s n=%zu %.2f/%.2f/%.2f/%.2f/%.2f", names[j], sr.n(),
+                               sr.pct_ms(100), sr.pct_ms(500), sr.pct_ms(900),
+                               sr.pct_ms(990), sr.pct_ms(1000));
+                    }
+                    if (half == 1) {
+                        auto& sr = e2e_log_.stage[i][8];
+                        sr.finalize();
+                        printf(" %s n=%zu p50 %.2f p99 %.2f", names[8], sr.n(),
+                               sr.pct_ms(500), sr.pct_ms(990));
+                    }
+                    printf(" ms (p10/p50/p90/p99/max)\n");
+                }
+            }
+            static const char* bands[3] = {"top", "mid", "bot"};
+            printf("renderer: e2e glass age-at-lit +exp/2, panel excl:");
+            for (int b = 0; b < 3; b++) {
+                auto& g = e2e_log_.glass[b];
+                g.finalize();
+                printf(" %s n=%zu %.2f/%.2f/%.2f/%.2f/%.2f", bands[b], g.n(),
+                       g.pct_ms(100), g.pct_ms(500), g.pct_ms(900),
+                       g.pct_ms(990), g.pct_ms(1000));
+            }
+            printf(" ms (p10/p50/p90/p99/max)\n");
+        }
+        e2e_log_.clear();
         for (unsigned &c : slice_fail_) c = 0;
         printf("renderer: latency samples in 5 s: %u timed slice by slice, %u as whole pictures, "
                "%u pictures up again not counted again, %u taken at 100 ms with a slice missing\n",

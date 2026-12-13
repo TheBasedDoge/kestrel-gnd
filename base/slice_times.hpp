@@ -20,6 +20,8 @@ struct SliceTimes {
     uint32_t readout_us = 0;                   // the sensor's readout of all its rows (air unit's; 0: not known)
     uint32_t exposure_us = 0;                  // each row's exposure, ending at its capture (air unit's; 0: not known)
     bool key = false;                          // a keyframe
+    int pic_seq = -1;                          // the air header's picture counter (join key, -1: none)
+    uint8_t clock_q = 0;                       // e2e::ClockQ the enc/rf split rests on
     int64_t pts = -1;                          // the decoder's picture number
     std::atomic<bool> counted{false};          // its latency sample is taken (once per picture)
     int expected = 0;                          // slices a picture had, as learned when it started
@@ -36,6 +38,14 @@ struct SliceTimes {
         uint64_t here_us = 0;                  // received here
         std::atomic<uint64_t> in_us{0};        // handed to the decoder (0: not yet)
         std::atomic<uint64_t> done_us{0};      // its rows decoded
+        // E2E stage 1 (run 64), from the slice's own header:
+        // the air ring queue and the previous slice's radio
+        // write (10 us units on the wire), and this unit's
+        // header parse delay (parse time - kernel rx stamp).
+        // -1: not said (stock air / no kernel stamp).
+        int32_t queue_us = -1;
+        int32_t write_prev_us = -1;
+        int32_t parse_us = -1;
     } s[kMax];
     // The flips that put rows of this picture up: rows [from, to) from vblank
     // on. Kept as rows, not slices, so a slice that arrives after its rows
@@ -89,8 +99,18 @@ struct SliceLatency {
     // added to it): the slice waiting for the rest of its picture before the
     // decoder takes it, the decoded rows waiting for the refresh that shows
     // them. Enc has none: the sensor reading out the slice's rows is the work
-    // that makes them. The radio's is not known per slice (0).
+    // that makes them. RF's is the air ring queue (run 64; 0 where unsaid).
     uint32_t enc_wait = 0, rf_wait = 0, dec_wait = 0, disp_wait = 0;
+    // E2E stage 1 split (run 64): rf = queue + radio (rf kept
+    // whole for the HUD), dec = dec_wait + dec_work where the
+    // feed stamp exists. queue/radio/parse/write_prev are
+    // -1 where the header/kernel did not say; parse is a
+    // subset of dec_wait, never added to the total. Stage
+    // medians do not sum to the total median.
+    int32_t queue = -1, radio = -1, parse = -1, write_prev = -1;
+    uint32_t dec_work = 0;
+    bool dec_wait_known = false;
+    bool queue_clamped = false;   // header queue exceeded rf (clock disagreement)
     // Enc's sensor part (within it): the sensor reading the slice's rows, its
     // first to its last; the rest is the ISP, scaling and the encoder. 0: the
     // readout is not known.
@@ -123,6 +143,20 @@ bool slice_latency(const SliceTimes& st, int i, double period_us,
     out.enc = (uint32_t)(s.out_us - s.cap_us);
     out.rf = (uint32_t)(s.here_us - s.out_us);
     out.dec = (uint32_t)(done - s.here_us);
+    out.dec_work = out.dec;
+    // RF split: the header's queue is part of rf, not radio.
+    // Clamped to rf - a queue past it is the two clocks
+    // disagreeing, said by queue_clamped, never a negative
+    // radio. rf_wait is the queue: known now, where it read
+    // 0 before run 64.
+    if (s.queue_us >= 0) {
+        out.queue_clamped = (uint32_t)s.queue_us > out.rf;
+        out.queue = (int32_t)std::min<uint32_t>((uint32_t)s.queue_us, out.rf);
+        out.radio = (int32_t)(out.rf - (uint32_t)out.queue);
+        out.rf_wait = (uint32_t)out.queue;
+    }
+    out.parse = s.parse_us;
+    out.write_prev = s.write_prev_us;
     out.disp = (uint32_t)(lit - (double)done);
     out.exposure = st.exposure_us;
     // Enc's read: the sensor's readout over the slice's rows (they end where
@@ -135,9 +169,15 @@ bool slice_latency(const SliceTimes& st, int i, double period_us,
         if (end > s.row && end <= st.height)
             out.enc_read = std::min<uint32_t>(out.enc, (uint32_t)((uint64_t)st.readout_us * (end - s.row) / st.height));
     }
-    // Dec's wait: here until the decoder had it (unknown: at once).
+    // Dec's wait: here until the decoder had it. Unknown
+    // (no feed stamp) stays dec_wait 0 with dec_wait_known
+    // false - the honesty is the flag, not a fake split.
     uint64_t in = s.in_us.load();
-    if (in >= s.here_us && in <= done) out.dec_wait = (uint32_t)(in - s.here_us);
+    if (in >= s.here_us && in <= done) {
+        out.dec_wait = (uint32_t)(in - s.here_us);
+        out.dec_work = (uint32_t)(done - in);
+        out.dec_wait_known = true;
+    }
     // Disp's wait: decoded until its frame started; the rest is the scan-out
     // reaching its row.
     const double frame_start = lit - row_us(srow);

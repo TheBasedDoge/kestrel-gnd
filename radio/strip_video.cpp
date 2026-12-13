@@ -86,6 +86,9 @@ bool StripVideo::nal(const uint8_t* nal, size_t len, uint64_t recv_us, VideoOut:
     // What the strip's VideoOut used up (with a slice), used up here too.
     hdr.hseq = h.hseq;
     hdr.out_us = h.out_us;
+    hdr.queue_us = h.queue_us;
+    hdr.write_prev_us = h.write_prev_us;
+    hdr.parse_us = h.parse_us;
     if (h.idx < 0) { hdr.idx = -1; hdr.last = false; hdr.ends = false; }
     return taken;
 }

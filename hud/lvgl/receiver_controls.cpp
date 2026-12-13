@@ -152,6 +152,14 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Search Prune: only where the air unit takes it (searchprune=1).
     if(linked && u.search_prune)
         choice("Search Prune",e.search_prune,true,true,table(air::kArSearchPruneVals,air::kArSearchPruneLabels,air::kArSearchPruneCount));
+    // E2E Timestamps: ground only, always listed/editable
+    // (OFF must be reachable without a link; nothing is sent
+    // to the air unit either way).
+    choice("E2E Timestamps",e.e2e_ts,true,true,table(air::kArE2eTsVals,air::kArE2eTsLabels,air::kArE2eTsCount));
+    { auto& rc = controls_["E2E Timestamps"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = e.e2e_ts == 0 ? "Off is today's behaviour and log lines exactly."
+        : "LOG: 5 s per-strip stage line in the ground log (enc/queue/radio/parse/dec wait+work/disp, glass bands panel-excluded). Nothing sent to the air unit; no OSD in stage 1."; }
     // TEMPORARY HTS Poke: only where the air unit takes it
     // (htspoke=1, sc231ai only). Session-only; the reason carries
     // the warning where it is seen before the row moves.
@@ -256,6 +264,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Loop Filter") encoder_.set_loop_filter(value);
     else if(id=="Strip Geom") encoder_.set_strip_geom(value);
     else if(id=="Search Prune") encoder_.set_search_prune(value);
+    else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
     else if(id=="Binned 544") encoder_.set_binned544(value);
     // TEMPORARY debug540: merge the row's field into the packed value.

@@ -24,6 +24,7 @@ struct EncoderState {
     int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal; session-only, never saved)
     int strip_geom = 0;            // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
     int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
+    int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -171,6 +172,13 @@ static const int kArStripGeomCount = 3;
 static const int kArSearchPruneVals[]     = { 0, 1, 2, 3 };
 static const char* kArSearchPruneLabels[] = { "CURRENT", "MERGE1", "TMVP0", "BOTH" };
 static const int kArSearchPruneCount = 4;
+// E2E Timestamps (run 64, stage 1): ground-only log gate
+// (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG: the
+// renderer's 5 s per-strip stage line). No OSD value in
+// stage 1, nothing sent to the air unit.
+static const int kArE2eTsVals[] = { 0, 1 };
+static const char* kArE2eTsLabels[] = { "OFF", "LOG" };
+static const int kArE2eTsCount = 2;
 
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
@@ -226,6 +234,7 @@ public:
     virtual Ticket set_hts_poke(int hts) = 0;           // TEMPORARY VIDEO > HTS Poke (one that says htspoke=1)
     virtual Ticket set_strip_geom(int profile) = 0;     // VIDEO > Strip Geom (one that says stripgeom=1)
     virtual Ticket set_search_prune(int profile) = 0;   // VIDEO > Search Prune (one that says searchprune=1)
+    virtual Ticket set_e2e_ts(int mode) = 0;            // VIDEO > E2E Timestamps (ground only)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)

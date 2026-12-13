@@ -743,6 +743,13 @@ bool Wave5Strips::exact_feed(int k) {
         p = std::move(in_[k].packets.front());
         in_[k].packets.pop_front();
     }
+    // E2E stage 1 (run 64): the feed stamp dec_wait was
+    // missing on this path - in_us was never set, so dec
+    // read as all work. Stamped at the queue call: wait is
+    // here->fed, work is fed->reap (reap, not hardware
+    // completion - poll delay stays in work, named so).
+    const uint64_t fed_us = get_time_us();
+    slices_to_decoder(p.timing.slices.get(), fed_us);
     if (!queue_slot(d.fd, (unsigned)s, slot_[s].fd, layout_.bytes()) ||
         !queue_packet(d.fd, d.out, d.out_size, p.bytes, p.pts, &d.out_on)) {
         fprintf(stderr, "strips: strip %d to its decoder: %s - set up again\n", k, strerror(errno));
@@ -830,6 +837,8 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
     if (ltrace::on()) ltrace::rec(ltrace::kStripOut, now, (uint32_t)pic, (uint64_t)k);
     decodes_++;
     decode_us_ += now - d.flight_us;
+    if (e2e::log_on() && k >= 0 && k < kMax && now >= d.flight_us)
+        reap_[k].add((uint32_t)(now - d.flight_us));
     d.flight = -1;
     d.flight_slot = -1;
     last_frame_us_ = now;
@@ -925,6 +934,8 @@ void Wave5Strips::emit_early(Slot& s, uint64_t now) {
         st->exposure_us = t0->exposure_us;
         st->key = key;
         st->pts = s.pic;
+        st->pic_seq = t0->pic_seq;
+        st->clock_q = t0->clock_q;
         st->expected = n_;
         for (int k = 0; k < n_; k++) {
             const uint32_t y = k ? l.origin[k] + (uint32_t)ov_ : 0;
@@ -936,6 +947,9 @@ void Wave5Strips::emit_early(Slot& s, uint64_t now) {
                 sl.out_us = t->s[0].out_us;
                 sl.here_us = t->s[0].here_us;
                 sl.in_us.store(t->s[0].in_us.load());
+                sl.queue_us = t->s[0].queue_us;
+                sl.write_prev_us = t->s[0].write_prev_us;
+                sl.parse_us = t->s[0].parse_us;
             }
             sl.done_us.store(k == 0 ? s.done_us[k] : 0);  // the rest is not decoded yet
         }
@@ -1006,6 +1020,8 @@ void Wave5Strips::finish(Slot& s) {
         st->exposure_us = t0->exposure_us;
         st->key = key;
         st->pts = s.pic;
+        st->pic_seq = t0->pic_seq;
+        st->clock_q = t0->clock_q;
         st->expected = n_;
         for (int k = 0; k < n_; k++) {
             const uint32_t y = k ? l.origin[k] + (uint32_t)ov_ : 0;
@@ -1017,6 +1033,9 @@ void Wave5Strips::finish(Slot& s) {
                 sl.out_us = t->s[0].out_us;
                 sl.here_us = t->s[0].here_us;
                 sl.in_us.store(t->s[0].in_us.load());
+                sl.queue_us = t->s[0].queue_us;
+                sl.write_prev_us = t->s[0].write_prev_us;
+                sl.parse_us = t->s[0].parse_us;
             }
             sl.done_us.store(s.done_us[k]);
         }
@@ -1071,6 +1090,16 @@ void Wave5Strips::log_stats() {
         for (int k = 0; k < n_; k++) printf(", strip %d's decoder %lu (events 0x%x)", k, woke_[k + 1], woke_ev_[k + 1]);
         printf("\n");
     }
+    if (e2e::log_on()) {
+        for (int k = 0; k < n_ && k < kMax; k++) {
+            if (!reap_[k].n()) continue;
+            reap_[k].finalize();
+            printf("strips: e2e strip %d queue->reap n=%zu p10 %.2f p50 %.2f p90 %.2f p99 %.2f max %.2f ms\n",
+                   k, reap_[k].n(), reap_[k].pct_ms(100), reap_[k].pct_ms(500),
+                   reap_[k].pct_ms(900), reap_[k].pct_ms(990), reap_[k].pct_ms(1000));
+        }
+    }
+    for (auto& r : reap_) r.clear();
     loops_ = 0;
     for (auto& w : woke_) w = 0;
     for (auto& e : woke_ev_) e = 0;

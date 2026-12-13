@@ -87,6 +87,10 @@ Ticket EncoderPart::set_search_prune(int profile) {
     const CommandMsg m = m_.post(cmd::SearchPrune{profile});
     return ticket(m, std::get<cmd::SearchPrune>(m.c).profile);
 }
+Ticket EncoderPart::set_e2e_ts(int mode) {
+    const CommandMsg m = m_.post(cmd::E2eTs{mode});
+    return ticket(m, std::get<cmd::E2eTs>(m.c).mode);
+}
 Ticket EncoderPart::set_hts_poke(int hts) {  // TEMPORARY, session-only
     const CommandMsg m = m_.post(cmd::HtsPoke{hts});
     return ticket(m, std::get<cmd::HtsPoke>(m.c).hts);
@@ -204,6 +208,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_strip_geom, a->profile);    // sent when its info says stripgeom=1
     } else if (const auto* a = std::get_if<cmd::SearchPrune>(&c)) {
         s.set(setting::ar8030_search_prune, a->profile);  // sent when its info says searchprune=1
+    } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
+        s.set(setting::ar8030_e2e_ts, a->mode);           // ground only; never sent to the air unit
     } else if (std::get_if<cmd::HtsPoke>(&c)) {
         // TEMPORARY HTS Poke: deliberately NOT saved (session-only
         // bench poke; 2240 at every start, never resent).
@@ -315,6 +321,7 @@ void Model::held(const State& h) {
     encoder_s_.loop_filter = h.loop_filter;
     encoder_s_.strip_geom = h.strip_geom;
     encoder_s_.search_prune = h.search_prune;
+    encoder_s_.e2e_ts = h.e2e_ts;
     encoder_s_.hts_poke = h.hts_poke;  // TEMPORARY, session-only
     encoder_s_.binned544 = h.binned544;
     encoder_s_.debug540 = h.debug540;  // TEMPORARY debug540

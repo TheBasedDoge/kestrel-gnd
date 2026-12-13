@@ -624,9 +624,10 @@ void Ar8030Link::poll_ap_time() {
 // header: kestrel-air's encoder time (bytes 35..36, 10 us), or stock's byte
 // 30 (whole ms). Without byte 2 both ends read the clock in whole ms, so a
 // picture is good to about 1 ms; with it, to the two offsets' noise.
-void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
+void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic, uint64_t rx_us) {
     if (new_pic) { pic_cap_us_ = 0; pic_air_unknown_ = false; }
     vhdr_.out_us = 0;
+    vhdr_.queue_us = vhdr_.write_prev_us = vhdr_.parse_us = -1;
     if (len >= 18) {
         const uint32_t h = (uint32_t)(hdr[16] | (hdr[17] << 8)), fps = hdr[9];
         // A new video mode (100 <-> 60 fps is 2 <-> 4 slices at the same size):
@@ -651,9 +652,19 @@ void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
     const bool fine = ka && (air_feat_ & kAirFeatApClock);
     const uint32_t rt = (uint32_t)hdr[26] | ((uint32_t)hdr[27] << 8) |
                         ((uint32_t)hdr[28] << 16) | ((uint32_t)hdr[29] << 24);
-    const uint64_t here = now_us();
-    // The radio clock now: on the frame's edges when known (both ends read
-    // it there, radio/frame_clock.hpp), else our coarse offset to it.
+    // E2E stage 1 parse anchor (run 64, blind spot 3): out_us
+    // and capture anchor to the kernel rx stamp of the read
+    // that brought this header - the same instant here_us
+    // uses for the slice - not to parse time. Before, parse
+    // delay subtracted from rf and understated the total by
+    // the same amount. Parse delay itself is recorded
+    // (vhdr_.parse_us) so the correction's size is measured.
+    // No kernel stamp (stock path/replay): anchor is parse
+    // time as before, parse unknown (-1).
+    const uint64_t parse_now = now_us();
+    const uint64_t here = rx_us ? rx_us : parse_now;
+    if (rx_us && parse_now >= rx_us)
+        vhdr_.parse_us = (int32_t)std::min<uint64_t>(parse_now - rx_us, 1000000);
     uint64_t ap_us;
     const bool on_frame = frame_clock_.ap_us(here, &ap_us);
     if (!on_frame) ap_us = here - (uint64_t)ap_off_us_.load(std::memory_order_relaxed);
@@ -768,8 +779,18 @@ void Ar8030Link::note_ap_delay(const uint8_t *hdr, size_t len, bool new_pic) {
     // kestrel-air's stamp is when the encoder handed this slice out; stock's,
     // when it built the packet - just after, to the whole ms.
     if (d >= 0 && (uint64_t)d < here) vhdr_.out_us = here - (uint64_t)d;
+    if (ka) {
+        vhdr_.queue_us = (int32_t)u16(37);
+        vhdr_.write_prev_us = (int32_t)u16(39);
+    }
     if (new_pic && d + enc > 0 && (uint64_t)(d + enc) < here) {
         pic_cap_us_ = here - (uint64_t)(d + enc);
         pic_enc_us_ = (uint32_t)enc;
+        // The split's clock quality, for the E2E line. The
+        // total needs none of it (capture is here-(d+enc)).
+        pic_clock_q_ = !on_frame ? e2e::kClockCoarse
+                       : frame_clock_.exact() ? e2e::kClockExact
+                       : fc_verified_ ? e2e::kClockVerified
+                                      : e2e::kClockCounted;
     }
 }
