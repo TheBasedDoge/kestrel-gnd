@@ -58,6 +58,11 @@ class PlaneScreen : public hal::FrameSink {
     // old Front Phase toggle ON. Applies live; other screens
     // ignore it.
     virtual void set_phase_target_ms(int) {}
+    // Late-band target (run 90): 0 OFF today, 2 or 5 percent,
+    // session-only gated integral. Other screens ignore it.
+    virtual void set_late_target_pct(int) {}
+    virtual int late_target_pct() const { return 0; }
+    virtual double late_target_offset_us() const { return 0; }
     // Estimator (Ar9311Screen only): 0 CURRENT (today's stack),
     // 1 LSQ-4S (4 s least squares over camera timestamps).
     // Applies live; other screens ignore it.

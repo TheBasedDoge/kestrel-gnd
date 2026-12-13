@@ -99,6 +99,16 @@ int main() {
     CHECK(dual.n == 1 && std::fabs(dual.mean_delta_us()) > 100,
           "dual delta %.0f", dual.mean_delta_us());
 
+    // Sparse TEAR UI flips (run90): seconds apart, k>>3, EMA
+    // must still measure (was frozen nominal, mismatch -400ppm).
+    {
+        RefreshMeasure rm4; unsigned missed4 = 0;
+        rm4.note_real_flip(1000000, nominal, period, true, &missed4);
+        rm4.note_real_flip(1000000 + uint64_t(300 * period),
+                           nominal, period, true, &missed4);
+        CHECK(std::fabs(rm4.ema_us - period) < 1.0,
+              "sparse flip EMA %.2f vs %.2f", rm4.ema_us, period);
+    }
     if (failures) std::printf("%d failures\n", failures);
     return failures ? 1 : 0;
 }

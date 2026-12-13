@@ -733,6 +733,36 @@ int main() {
         CHECK(ks.rate_trusted_for_save(), "sane saved rate trusted for save");
     }
 
+    {
+        // Run 89 replay (run 90): noisy median ~6.3 ms vs 6 ms
+        // target, exit criteria jointly unmet, slack-floor
+        // target step 6->4 at 20 s. ACQUIRE must bound by
+        // ~35 qualified s (TRACK or give-up), no trap solely
+        // from the target step, never 160 s.
+        using display::ClockLock;
+        ClockLock lr(-190);
+        lr.set_beam_race(true);
+        lr.set_beam_target_us(6000);
+        lr.set_settle_mode(2);
+        lr.seed_saved_rate(-190);
+        std::mt19937 rng(89);
+        std::normal_distribution<double> noise(0, 700);
+        int track_s = -1;
+        for (int sec = 0; sec < 120; ++sec) {
+            if (sec == 20) {
+                lr.note_target_step(-2000);
+                lr.set_beam_target_us(4000);
+            }
+            lr.update(sec, 6300 + noise(rng), 16667, true, 2);
+            if (track_s < 0 && lr.settle_track()) track_s = sec;
+        }
+        std::printf("run89 replay: track %d s traps %u acq %u\n",
+                    track_s, lr.acq_trap_count(),
+                    lr.acq_qualified_s());
+        CHECK(track_s >= 0 && track_s <= 50,
+              "run89 replay TRACK/give-up bounded (%d s)", track_s);
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

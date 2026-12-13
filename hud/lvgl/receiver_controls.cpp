@@ -126,6 +126,16 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Strips: only where both ends can (the feature bit), not listed otherwise.
     if(linked && (u.features & air::kFeatStrips))
         choice("Strips",e.strips,true,true,table(air::kArStripsVals,air::kArStripsLabels,air::kArStripsCount));
+    // Early Strip dial restored run 90 (Alex): 50-80% step 5,
+    // default 65 persisted loud. Air 500 raises stale-row floor.
+    if(linked && u.early_frac) {
+        choice("Early Strip",e.early_strip_frac,true,true,table(air::kArEarlyVals,air::kArEarlyLabels,air::kArEarlyCount));
+        auto& ec = controls_["Early Strip"];
+        ec.known = true; ec.enabled = true;
+        const bool air_raised = e.codec_clock == 2 || e.codec_clock == 3 || e.codec_clock == 5;
+        ec.reason = std::string("How far into each strip the air encoder starts, % of strip rows. 65% default/today. Lower = earlier strips, stale-row seam risk below floor; higher = later, span/banding risk.")
+            + (air_raised ? " AIR 500 RAISED: stale-row floor rises, 65% margin assumed - judge forced submits/seam, try 70% cell." : " Codec DEFAULT floor measured ~50-55 clean historically; 55% seam cell.");
+    }
     // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
     if(linked && u.ring_cap)
         choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
@@ -143,7 +153,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         const bool goggle_raised = e.codec_clock == 1 || e.codec_clock == 3 || e.codec_clock == 4 || e.codec_clock == 5;
         const bool goggle600 = e.codec_clock == 4 || e.codec_clock == 5;
         cc.reason = std::string("States: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Defaults both DEFAULT (actual bootloader MHz unknown). Air 600 gated/refused; span win unmeasured; 100 C reverts that end to 300 actual.")
-            + (air_raised ? " AIR 500: Early Strip stale-row floor rises (fixed 65% margin assumed; judge forced submits/seam)." : "")
+            + (air_raised ? " AIR 500: Early Strip stale-row floor rises (dial default 65%; judge forced submits/seam, 70% cell)." : "")
             + (goggle600 ? " GOGGLE 600 BENCH ONLY: better cooling there is hypothesis; bench before flight, no BUFFER, kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + BUFFER core contention; no Early coupling." : "")
             + (air_raised && !(linked && u.codec_clock) ? " AIR HELD not-running: air capability codecclock absent/unlinked; goggle half still applies." : "");
     }
@@ -271,6 +281,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     if(id=="bind") {ground_.bind();return "Binding requested";}
     if(id=="Max Bitrate") encoder_.set_max_bitrate(value);
     else if(id=="Strips") encoder_.set_strips(value);
+    else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
     else if(id=="Bitrate Share") encoder_.set_bitrate_share(value);
     else if(id=="Codec Clock") encoder_.set_codec_clock_split(value);

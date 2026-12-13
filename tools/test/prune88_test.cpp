@@ -50,11 +50,10 @@ int main() {
         s.phase_auto = 1; s.span_target = 1; s.slack_floor_us = 2000;
         s.phase_target_ms = 2; s.front_phase = 1;
         const auto r = resolve(s);
-        CHECK(r.rewrites == 16, "all-nondefault rewrites %d", r.rewrites);
-        CHECK(same(r.value, resolve(Stored{}).value),
-              "migrated converges to fresh tuple");
+        CHECK(r.rewrites == 15, "all-nondefault rewrites %d (early dial honoured run90)", r.rewrites);
+        CHECK(r.value.early_strip_frac == 550, "early dial 550 honoured run90");
         CHECK(r.value.loop_filter == 1, "loop filter polarity 0->1");
-        CHECK(r.value.early_strip_frac == 650, "early fixed 650");
+        CHECK(r.value.early_strip_frac == 550, "early dial restored");
         CHECK(r.value.debug540 == 0, "debug540 packed zero");
         CHECK(r.value.phase_auto == 0, "AUTO -> MANUAL");
     }

@@ -995,25 +995,29 @@ void Wave5Strips::emit_early(Slot& s, uint64_t now) {
     du->buf_epoch = epoch_;
     const SliceTimes* t0 = top.slices.get();
     if (t0) du->cap_air_us = t0->cap_air_us;  // even without frame_cap_us: LSQ/camlock anchor
-    if (t0 && t0->frame_cap_us && t0->height) {
+    // Run 90: slices ALWAYS (rows/done are layout/decoder
+    // truth); frame_cap_us is e2e-only and gating on it made
+    // strip-phase/late population empty at e2e OFF (run89 log:
+    // pics 0, adopted 0, superseded-only denominator).
+    if (true) {
         auto st = std::make_shared<SliceTimes>();
         st->height = l.h;
-        st->frame_cap_us = t0->frame_cap_us;
-        st->cap_air_us = t0->cap_air_us;
+        st->frame_cap_us = t0 ? t0->frame_cap_us : 0;
+        st->cap_air_us = t0 ? t0->cap_air_us : 0;
         du->cap_air_us = t0->cap_air_us;
-        st->readout_us = t0->readout_us;
-        st->exposure_us = t0->exposure_us;
+        st->readout_us = t0 ? t0->readout_us : 0;
+        st->exposure_us = t0 ? t0->exposure_us : 0;
         st->key = key;
         st->pts = s.pic;
-        st->pic_seq = t0->pic_seq;
-        st->clock_q = t0->clock_q;
+        st->pic_seq = t0 ? t0->pic_seq : 0;
+        st->clock_q = t0 ? t0->clock_q : 0;
         st->expected = n_;
         for (int k = 0; k < n_; k++) {
             const uint32_t y = k ? l.origin[k] + (uint32_t)ov_ : 0;
             const SliceTimes* t = s.t[k].slices.get();
             SliceTimes::Slice& sl = st->s[k];
             sl.row = y;
-            sl.cap_us = t0->frame_cap_us + (l.h ? (uint64_t)y * t0->readout_us / l.h : 0);
+            sl.cap_us = t0 ? t0->frame_cap_us + (l.h ? (uint64_t)y * t0->readout_us / l.h : 0) : 0;
             if (k == 0 && t && t->n.load() > 0) {
                 sl.out_us = t->s[0].out_us;
                 sl.here_us = t->s[0].here_us;
@@ -1081,25 +1085,29 @@ void Wave5Strips::finish(Slot& s) {
     du->buf_epoch = epoch_;
     const SliceTimes* t0 = top.slices.get();
     if (t0) du->cap_air_us = t0->cap_air_us;  // even without frame_cap_us: LSQ/camlock anchor
-    if (t0 && t0->frame_cap_us && t0->height) {
+    // Run 90: slices ALWAYS (rows/done are layout/decoder
+    // truth); frame_cap_us is e2e-only and gating on it made
+    // strip-phase/late population empty at e2e OFF (run89 log:
+    // pics 0, adopted 0, superseded-only denominator).
+    if (true) {
         auto st = std::make_shared<SliceTimes>();
         st->height = l.h;
-        st->frame_cap_us = t0->frame_cap_us;
-        st->cap_air_us = t0->cap_air_us;
+        st->frame_cap_us = t0 ? t0->frame_cap_us : 0;
+        st->cap_air_us = t0 ? t0->cap_air_us : 0;
         du->cap_air_us = t0->cap_air_us;
-        st->readout_us = t0->readout_us;
-        st->exposure_us = t0->exposure_us;
+        st->readout_us = t0 ? t0->readout_us : 0;
+        st->exposure_us = t0 ? t0->exposure_us : 0;
         st->key = key;
         st->pts = s.pic;
-        st->pic_seq = t0->pic_seq;
-        st->clock_q = t0->clock_q;
+        st->pic_seq = t0 ? t0->pic_seq : 0;
+        st->clock_q = t0 ? t0->clock_q : 0;
         st->expected = n_;
         for (int k = 0; k < n_; k++) {
             const uint32_t y = k ? l.origin[k] + (uint32_t)ov_ : 0;
             const SliceTimes* t = s.t[k].slices.get();
             SliceTimes::Slice& sl = st->s[k];
             sl.row = y;
-            sl.cap_us = t0->frame_cap_us + (l.h ? (uint64_t)y * t0->readout_us / l.h : 0);
+            sl.cap_us = t0 ? t0->frame_cap_us + (l.h ? (uint64_t)y * t0->readout_us / l.h : 0) : 0;
             if (t && t->n.load() > 0) {
                 sl.out_us = t->s[0].out_us;
                 sl.here_us = t->s[0].here_us;

@@ -65,6 +65,8 @@ struct RefreshMeasure {
     double ema_us = 0;          // flip-measured period EMA, 0 = none yet
     uint64_t last_flip_us = 0;  // last real flip vblank (goggle clock)
     unsigned real_ticks = 0;    // window counters (caller resets)
+    unsigned accepted = 0;      // EMA samples accepted (window)
+    double last_k = 0;          // frames in last accepted gap
     unsigned predicted_ticks = 0;
     // Last real flip vs where the previous anchor + trim-derived
     // period predicted it: the bench residual (T2). -1 = none.
@@ -85,10 +87,17 @@ struct RefreshMeasure {
             const double k = std::round(d / nominal_us);
             if (k >= 2 && k <= 3 && video_active && missed_vblanks)
                 ++*missed_vblanks;
-            if (k >= 1 && k <= 3) {
+            if (k >= 1) {
+                // Run 90: sparse UI flips in TEAR are seconds
+                // apart (k>>3); rejecting them froze EMA at
+                // nominal and mismatch read -94..-416 ppm
+                // while flip-resid stayed small. d/k over a
+                // long gap is a precise sample: weight by k.
                 const double sample = d / k;
-                ema_us = ema_us ? ema_us + 0.02 * (sample - ema_us)
+                const double alpha = std::min(1.0, 0.02 * k);
+                ema_us = ema_us ? ema_us + alpha * (sample - ema_us)
                                 : sample;
+                ++accepted; last_k = k;
             }
             if (period_us > 0 && k >= 1) {
                 const double predicted =
@@ -104,7 +113,7 @@ struct RefreshMeasure {
     }
     void note_predicted_tick() { ++predicted_ticks; }
     void reset_window() {
-        real_ticks = predicted_ticks = 0;
+        real_ticks = predicted_ticks = 0; accepted = 0;
         max_abs_residual_us = 0;
     }
     // Age of the flip measurement at now_us, seconds; -1 none.

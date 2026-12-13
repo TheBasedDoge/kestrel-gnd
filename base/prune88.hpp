@@ -15,7 +15,8 @@
 //
 // Standard geometry (at 4 strips): CURRENT 5/4/4/4, joins
 // 320/576/832, coded 336/288/288/264, overlap 16, row-proportional
-// bits, vendor encoder defaults, Early Strip fixed 650 per mille.
+// bits, vendor encoder defaults. Early Strip dial restored
+// run 90 (Alex): 500..800 step 50, default 650, persisted loud.
 // Codec Clock KEPT+SPLIT (run 89): one four-state enum; legacy
 // 500 -> both-500 loud, invalid -> both-DEFAULT loud. Manual Phase is a session-only bench
 // override: persisted phase_target_ms/front_phase rewrite to 0.
@@ -58,7 +59,11 @@ inline Resolved resolve(const Stored& s) {
     auto count = [&](int stored, int standard) {
         if (stored != standard) ++r.rewrites;
     };
-    count(s.early_strip_frac, 650);
+    // Early dial: valid honoured, invalid -> 650 loud rewrite.
+    if (s.early_strip_frac >= 500 && s.early_strip_frac <= 800 &&
+        s.early_strip_frac % 50 == 0)
+        r.value.early_strip_frac = s.early_strip_frac;
+    else if (s.early_strip_frac != 650) ++r.rewrites;
     count(s.binning_filter, 0);
     count(s.rdo_skip, 0);
     count(s.strip_shape, 0);

@@ -90,6 +90,9 @@ static const int kArStripsCount = 4;
 // whose coded rows land slower (run 38: the air unit also guards the
 // effective value - SCALER/BIN GATE >= 90%, binned/ROW-BIN >= 80% - and
 // logs requested vs effective). A change takes effect at the next picture.
+static const int kArEarlyVals[]     = { 500, 550, 600, 650, 700, 750, 800 };
+static const char* kArEarlyLabels[] = { "50%", "55%", "60%", "65%", "70%", "75%", "80%" };
+static const int kArEarlyCount = 7;
 // Ring Cap: the age bound on the air unit's packet ring (ar8030_ring_cap_ms;
 // OFF: today's depth-only bound, some four pictures). 8 ms first: 4 ms can
 // pause on normal TDD jitter and cost frame rate. A kestrel-air that says

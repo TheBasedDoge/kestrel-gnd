@@ -135,6 +135,10 @@ inline constexpr Setting<int> phase_target_ms{"phase_target_ms", 0};
 // No probing into tearing. The manual dial is stored untouched
 // while AUTO runs and returns when AUTO is switched off.
 inline constexpr Setting<int> phase_auto{"phase_auto", 0};
+// Late-band target (run 90): session-only gated arm, never
+// persisted armed. Key exists only so a stored ON is loudly
+// rewritten OFF at startup; handler never writes nonzero.
+inline constexpr Setting<int> late_target_pct{"late_target_pct", 0};
 // Front Phase, the run 25 fixed +3.0 ms toggle Phase Target
 // replaces. The key stays for migration and rollback: a stored
 // 1 with no phase_target_ms stored migrates to +3 at startup,

@@ -346,6 +346,15 @@ class ClockLock {
             }
             const double step = pending_target_step_us_.exchange(0);
             const bool reacquire = reacquire_requested_.exchange(false);
+            if (sched() && std::fabs(step) > 1000 &&
+                settle_state_ == AcqState::Acquire) {
+                // Run 90: known target step (slack-floor walk
+                // 6->4) must not fire anti-trap solely: err_ema
+                // restarts, trap grace 10 qualified s. Timer
+                // NOT reset (acquisition stays bounded below).
+                err_ema_valid_ = false;
+                trap_grace_s_ = 10;
+            }
             if (sched() && (std::fabs(step) > 1000 || reacquire) &&
                 settle_state_ == AcqState::Track) {
                 ++reacquire_count_;
@@ -517,7 +526,19 @@ class ClockLock {
                 // that cannot see phase. A later far-err
                 // re-acquire starts the count over only via
                 // reset/seed; settle to TRACK clears it.
-                if (acq_qualified_s_ > 35 &&
+                if (trap_grace_s_ > 0) --trap_grace_s_;
+                // Run 90 bound: ACQUIRE never exceeds 35
+                // qualified s (run89: 160 s, tearing start).
+                // Exit criteria jointly unmet by then = give
+                // up to Standard tracking, loud via trap log.
+                if (acq_qualified_s_ > 35 && trap_grace_s_ == 0 &&
+                    true) {  // any err: bound, no restart
+                    ++acq_trap_count_;
+                    last_acq_s_ = int(acq_qualified_s_);
+                    settle_state_ = AcqState::Track;
+                    acq_giveup_ = true;
+                    settle_streak_ = far_streak_ = 0;
+                } else if (acq_qualified_s_ > 35 && trap_grace_s_ == 0 &&
                     std::fabs(err_ema_us_) > 1500) {
                     ++acq_trap_count_;
                     if (acq_trap_count_ == 1) {
@@ -552,7 +573,13 @@ class ClockLock {
                     }
                 } else settle_streak_ = 0;
             } else {
-                if (std::fabs(raw_err) <= 1500) acq_giveup_ = false;
+                // Give-up latch: clear only after 10
+                // consecutive in-band seconds, else noisy
+                // median re-acquires in cycles (run89 replay).
+                if (std::fabs(raw_err) <= 1500) {
+                    if (++giveup_clear_streak_ >= 10)
+                        acq_giveup_ = false;
+                } else giveup_clear_streak_ = 0;
                 if (!acq_giveup_ && std::fabs(raw_err) > 2500) {
                     if (++far_streak_ >= 3) {
                         ++reacquire_count_;
@@ -912,6 +939,8 @@ class ClockLock {
     bool prior_valid_ = false, prior_released_ = false;
     unsigned prior_released_count_ = 0, stale_prior_streak_ = 0;
     unsigned acq_trap_count_ = 0; bool acq_giveup_ = false;
+    unsigned trap_grace_s_ = 0;  // target-step trap exemption
+    unsigned giveup_clear_streak_ = 0;
     double base_move_ppm_ = 0;
     Watchdog last_watchdog_ = Watchdog::None;
     double last_watchdog_err_us_ = 0, last_watchdog_drift_ppm_ = 0;
