@@ -10,6 +10,7 @@
 #include "display/phase_auto.hpp"
 #include "display/banding_detector.hpp"
 #include "display/shadow_pi.hpp"
+#include "display/strip_phase.hpp"
 #include "display/slack_floor.hpp"
 #include "display/span_target.hpp"
 #include "base/ltrace.hpp"
@@ -473,6 +474,13 @@ class Ar9311Screen final : public PlaneScreen {
     // last strip beat the beam), strip0-ready -> commit, commit ->
     // flip vblank. Summary on the screen-lock line.
     std::vector<double> pic_margin_us_, pic_r0_commit_us_, pic_commit_flip_us_;
+    // Per-strip phase (run 86, log-only, display/strip_phase.hpp):
+    // phase_i = beam reach of strip i's first row less its decode
+    // done stamp, same vblank as pic margin (+ ahead of beam,
+    // - beam already passed). Run thread only, sampled at the
+    // whole-picture adopt beside pic_margin_us_, printed and
+    // cleared on the same 5 s window. No control reads it.
+    display::StripPhaseStats strip_phase_;
     // Strip-0 queue delay (queue_frame clock less strip-0 decode
     // end) since the last log line, decoder thread writes under
     // mutex_, run thread reads/resets it in the log block under
@@ -581,7 +589,8 @@ class Ar9311Screen final : public PlaneScreen {
     std::vector<std::pair<uint64_t, uint64_t>> ready_pairs_;
     double row_time_us_ = 0;  // the beam's row time, from the mode (ctor)
     uint64_t early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
-    bool early_boundary_valid_ = false;  // boundary from a fresh vblank (run 35: a >1 s stale vblank must not judge margin/tearing)
+    bool early_boundary_valid_ = false;
+    uint64_t early_vblank_us_ = 0;  // vblank early_boundary_us_ was derived from (run 86 strip phase)  // boundary from a fresh vblank (run 35: a >1 s stale vblank must not judge margin/tearing)
     uint64_t ui_defer_since_us_ = 0;  // when the current UI-only deferral window started (run thread only)
     std::atomic<uint64_t> early_shown_{0}, early_adopted_{0}, early_late_{0}, early_refused_{0};
     int64_t last_refused_pts_ = -1;  // run thread only: the refused picture, counted once
@@ -1802,6 +1811,41 @@ class Ar9311Screen final : public PlaneScreen {
                 }
                 if (any) printf("%s\n%s\n", strip_line, strip_min);
             }
+            {  // Run 86 per-strip phase (log-only): p05/p50/p95 us
+               // per strip, + ahead of beam / - beam passed, same
+               // 5 s window as screen lock above. na = no samples
+               // (non-TEAR, degraded, startup, missing strips).
+                char line[512];
+                int at = std::snprintf(line, sizeof(line),
+                    "strip phase us p05/p50/p95 (+ahead):");
+                for (int i = 0; i < 4; ++i) {
+                    const auto sm = strip_phase_.summary(i);
+                    if (sm.valid)
+                        at += std::snprintf(line + at, sizeof(line) - size_t(at),
+                            " s%d %+.0f/%+.0f/%+.0f n %u miss %u", i,
+                            sm.p05, sm.p50, sm.p95, sm.n,
+                            strip_phase_.missing[i]);
+                    else
+                        at += std::snprintf(line + at, sizeof(line) - size_t(at),
+                            " s%d na n 0 miss %u", i,
+                            strip_phase_.missing[i]);
+                }
+                double wp = 0;
+                const int worst = strip_phase_.worst_strip(&wp);
+                if (worst >= 0)
+                    at += std::snprintf(line + at, sizeof(line) - size_t(at),
+                        ", worst s%d p05 %+.0f min %+.0f, pics %u invalid %u beam %s",
+                        worst, wp, strip_phase_.summary(worst).min,
+                        strip_phase_.pictures, strip_phase_.invalid,
+                        beam_state);
+                else
+                    at += std::snprintf(line + at, sizeof(line) - size_t(at),
+                        ", worst na, pics %u invalid %u beam %s",
+                        strip_phase_.pictures, strip_phase_.invalid,
+                        beam_state);
+                printf("%s\n", line);
+                strip_phase_.clear();
+            }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
             pic_r0_commit_us_.clear();
@@ -1993,6 +2037,7 @@ class Ar9311Screen final : public PlaneScreen {
         // early_late_.
         if (int64_t(eta) + int64_t(kBeamMarginUs) < int64_t(reach)) {
             early_boundary_us_ = reach;
+            early_vblank_us_ = v;
             early_boundary_valid_ = true;
             return true;
         }
@@ -2616,6 +2661,7 @@ class Ar9311Screen final : public PlaneScreen {
         pic_margin_us_.reserve(128);
         pic_r0_commit_us_.reserve(128);
         pic_commit_flip_us_.reserve(128);
+        strip_phase_.reserve(384);
         latency_samples_.reserve(256);
         lock_slacks_.reserve(128);
         try {
@@ -2682,6 +2728,25 @@ class Ar9311Screen final : public PlaneScreen {
                                                         int64_t(frame->dec_end_ts));
                         if (early_boundary_valid_)
                             pic_margin_us_.push_back(margin_us);
+                        // Run 86 per-strip phase, same picture and
+                        // vblank as the margin above. Whole picture
+                        // in hand, so every strip's done stamp is
+                        // final; missing ones count as missing.
+                        if (early_boundary_valid_ && early_vblank_us_ &&
+                            frame->slices) {
+                            uint32_t rows[4] = {};
+                            uint64_t done[4] = {};
+                            const int exp = frame->slices->expected;
+                            const int n = exp < 4 ? exp : 4;
+                            for (int i = 0; i < n; ++i) {
+                                rows[i] = frame->slices->s[i].row;
+                                done[i] = frame->slices->s[i].done_us.load();
+                            }
+                            strip_phase_.add_picture(
+                                early_vblank_us_, rows, done, exp,
+                                frame->height, uint32_t(height_),
+                                row_time_us_);
+                        }
                         if (early_boundary_valid_ &&
                             frame->dec_end_ts > early_boundary_us_) {
                             ++early_late_;
@@ -2717,6 +2782,7 @@ class Ar9311Screen final : public PlaneScreen {
                         ++front_shown_;
                         const uint64_t v = vblank_for(frame->dec_end_ts);
                         early_boundary_valid_ = v != 0;
+                        early_vblank_us_ = v;
                         if (v) {
                             early_boundary_us_ = v;
                             if (frame->slices && frame->slices->expected >= 2 &&
@@ -2837,6 +2903,7 @@ class Ar9311Screen final : public PlaneScreen {
                     if (beam_tear_) {
                         const uint64_t v = vblank_for(clock_us());
                         early_boundary_valid_ = v != 0;
+                        early_vblank_us_ = v;
                         if (v) {
                             early_boundary_us_ = v;
                             if (frame->slices && frame->slices->expected >= 2 &&
