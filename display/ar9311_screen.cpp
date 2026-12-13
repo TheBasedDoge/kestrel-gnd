@@ -8,6 +8,7 @@
 #include "display/commit_lead.hpp"
 #include "display/pacing_stats.hpp"
 #include "display/phase_auto.hpp"
+#include "display/banding_detector.hpp"
 #include "display/slack_floor.hpp"
 #include "display/span_target.hpp"
 #include "base/ltrace.hpp"
@@ -410,6 +411,7 @@ class Ar9311Screen final : public PlaneScreen {
     // While AUTO runs in TEAR front mode it replaces the manual
     // dial (stored untouched); gated/OFF/degraded/camlock freeze it.
     std::atomic<bool> phase_auto_{false};
+    mutable std::mutex phase_status_mu_; std::string phase_status_; display::BandingDetector banding_; std::string banding_state_="off";
     display::PhaseAuto phase_auto_ctl_;
     double phase_auto_applied_us_ = -1;  // run thread: last AUTO target applied
     // Estimator (DISPLAY > ADVANCED, run 30): 0 CURRENT (today's
@@ -704,9 +706,7 @@ class Ar9311Screen final : public PlaneScreen {
             clock_lock_.seed_saved_rate(ppm);
         else if (settle_mode_.load() == 2)
             clock_lock_.seed_baseline_rate();
-        clock_lock_.set_estimator(estimator_mode_.load() == 1
-            ? display::ClockLock::Estimator::Lsq4
-            : display::ClockLock::Estimator::Current);
+        clock_lock_.set_estimator(display::ClockLock::Estimator::Current); // run83 one owner
         // Likewise the HUD slack target: a fresh lock reverts to the 7 ms
         // default, so re-apply the remembered one (whole-picture only --
         // while racing the lock runs at beam_slack_us).
@@ -1505,10 +1505,7 @@ class Ar9311Screen final : public PlaneScreen {
                              !cam_sender_.engaged();
                 // Settled = inner loop holding, whichever it is:
                 // SCHED TRACK on CURRENT, or a settled LSQ fit.
-                o.settled = (settle_mode_.load() == 2 &&
-                             clock_lock_.settle_track()) ||
-                            (estimator_mode_.load() == 1 &&
-                             clock_lock_.lsq_fit().settled);
+                o.settled = settle_mode_.load() == 2 && clock_lock_.settle_track(); // run83 SCHED TRACK only
                 o.span_p95_us = span_p95;
                 o.margin_tail_us = margin_p10;
                 o.slack_error_us = at(0.5) - shown_target_us;
@@ -1539,7 +1536,27 @@ class Ar9311Screen final : public PlaneScreen {
                               display::phase_auto_reason_name(
                                   phase_auto_ctl_.last_reason()));
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s lsq-shadow base %+.0f drift %+.0f dbase %+.0f ddrift %+.0f fitmed-ema %.0f, phase-auto %s\n",
+            { // run83 banding detector + loud AUTO status
+                double sp95; { std::lock_guard<std::mutex> lk(span_dist_mu_); sp95=span_dist_.p95_us(); }
+                unsigned tot=presented_win.one+presented_win.two+presented_win.many+presented_win.burst;
+                unsigned rep=presented_win.two+presented_win.many;
+                int bev=banding_.tick(beam_tear_.load()&&racing_live(),sp95,tot,rep,unsigned(pic_margin_us_.size()));
+                char bb[96]; std::snprintf(bb,sizeof(bb),"%s span-p95 %.1f repeat %.0f%%",banding_.on?"on":banding_.cand?"candidate":"off",banding_.span_p95_ms,banding_.repeat_pct);
+                banding_state_=bb;
+                if(bev==1) printf("screen lock: BANDING detected %s severe %u (span near refresh, bands of different frame ages)\n",bb,severe_win_);
+                if(bev==-1) printf("screen lock: banding cleared %s\n",bb);
+                std::string st;
+                if(phase_auto_.load()) {
+                    st = std::string("AUTO ")+phase_auto_state;
+                    if(!beam_tear_.load()) st="AUTO BLOCKED not-tear";
+                    else if(!racing_live()) st="AUTO BLOCKED not-racing";
+                    else if(settle_mode_.load()!=2) st="AUTO BLOCKED needs SCHED";
+                    else if(!clock_lock_.settle_track()) st="AUTO BLOCKED sched-acquire";
+                }
+                if(banding_.on) st += (st.empty()?"":" ")+std::string("BANDING ")+bb;
+                std::lock_guard<std::mutex> lk(phase_status_mu_); phase_status_=st;
+            }
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s lsq-shadow base %+.0f drift %+.0f dbase %+.0f ddrift %+.0f fitmed-ema %.0f, phase-auto %s banding %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1570,9 +1587,7 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.drift_ppm(), clock_lock_.fit_clamp_hits(),
                    clock_lock_.base_clamp_hits(), clock_lock_.drift_cap_hits(),
                    r0_queue_mean, r0_queue_max,
-                   estimator_mode_.load() == 1
-                       ? (lsq_fallback_ ? "lsq-4s(fallback-current)" : "lsq-4s")
-                       : "current",
+                   "current+lsq-shadow",
                    clock_lock_.lsq_fit().n, clock_lock_.lsq_fit().span_s,
                    clock_lock_.lsq_fit().rms_us, clock_lock_.lsq_fit().rate_ppm,
                    clock_lock_.lsq_fit().sigma_ppm,
@@ -1639,7 +1654,7 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_shadow_drift_ppm(),
                    clock_lock_.lsq_shadow_base_ppm() - clock_lock_.base_ppm(),
                    clock_lock_.lsq_shadow_drift_ppm() - clock_lock_.drift_ppm(),
-                   clock_lock_.fitmed_ema_us(), phase_auto_state);
+                   clock_lock_.fitmed_ema_us(), phase_auto_state, banding_state_.c_str());
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -2335,16 +2350,10 @@ class Ar9311Screen final : public PlaneScreen {
     // the LSQ shadow fit has been running either way, so
     // switching to LSQ-4S actuates on a formed fit, not a cold
     // one - settle state is on the screen-lock line).
-    void set_estimator_mode(int mode) override {
-        mode = mode == 1 ? 1 : 0;
-        if (mode == estimator_mode_.exchange(mode)) return;
-        clock_lock_.set_estimator(mode == 1
-            ? display::ClockLock::Estimator::Lsq4
-            : display::ClockLock::Estimator::Current);
-        printf("display: estimator %s (%s)\n",
-               mode == 1 ? "lsq-4s" : "current",
-               mode == 1 ? "least squares over last 4 s of camera timestamps, rate from fit, phase from fitted line, live within 1 s"
-                         : "today's estimator stack, live within 1 s");
+    void set_estimator_mode(int) override {
+        estimator_mode_.store(0);
+        clock_lock_.set_estimator(display::ClockLock::Estimator::Current);
+        printf("display: estimator CURRENT (LSQ shadow-only, run 83 one phase owner)\n");
     }
     // Pipeline config change (run 39): menu thread stores the
     // code, the tick resets the fits before feeding that
@@ -2389,12 +2398,12 @@ class Ar9311Screen final : public PlaneScreen {
     // per-second tick (it needs the median pair); toggling off is
     // picked up there within a second and withdraws the grid, and the
     // air side also lets go after 30 s of silence or on link loss.
-    void set_cam_lock(bool on) override {
-        if (on == cam_lock_.exchange(on)) return;
-        cam_lock_fallback_.store(false);
-        if (!on) cam_lock_resume_.store(true);
-        printf("display: camera lock %s (the camera held on this screen's grid; the panel trim %s)\n",
-               on ? "on" : "off", on ? "freezes once engaged" : "resumes");
+    void set_cam_lock(bool) override {
+        cam_lock_.store(false); cam_lock_fallback_.store(false);
+        printf("display: camera lock pruned/off (run 83 one phase owner)\n");
+    }
+    std::string phase_status() const override {
+        std::lock_guard<std::mutex> l(phase_status_mu_); return phase_status_;
     }
     void set_cam_lock_sender(std::function<void(bool, uint32_t, uint32_t)> send) override {
         cam_lock_send_ = std::move(send);

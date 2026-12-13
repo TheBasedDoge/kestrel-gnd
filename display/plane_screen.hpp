@@ -108,6 +108,7 @@ class PlaneScreen : public hal::FrameSink {
     virtual void set_cam_lock(bool) {}
     virtual void set_cam_lock_sender(std::function<void(bool, uint32_t, uint32_t)>) {}
     virtual bool cam_lock_fallback() const { return false; }
+    virtual std::string phase_status() const { return ""; } // run83 AUTO block/banding, loud
     struct VideoStats {
         uint64_t stamp_us = 0;
         int width = 0, height = 0, fps = 0;

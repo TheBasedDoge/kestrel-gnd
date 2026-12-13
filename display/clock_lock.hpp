@@ -1005,7 +1005,7 @@ class ClockLock {
     // Estimator mode, live from the menu thread. Switching to
     // Lsq4 does not reset the shadow fit (it has been running);
     // switching back resumes the current stack where it was.
-    void set_estimator(Estimator m) { estimator_.store(m); }
+    void set_estimator(Estimator m) { estimator_.store(m); } // run83: screen/ascent clamp to Current; Lsq4 internal test/shadow only, unreachable from menu/startup
     Estimator estimator() const { return estimator_.load(); }
     // Per-picture samples for the LSQ fit (shadow in Current
     // mode): (capture stamp air clock us, ready ground clock us).

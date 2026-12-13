@@ -310,7 +310,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Camera Lock (saved setting, default off): the camera held on
         // this screen's grid. Its sender is wired once the link exists,
         // below; the screen sends the grid from its per-second tick.
-        receiver.screen->set_cam_lock(settings.get(display::setting::cam_lock) != 0);
+        if(settings.get(display::setting::cam_lock)!=0){settings.set(display::setting::cam_lock,0);settings.flush();printf("display: camera lock pruned - stored ON ignored/rewritten OFF (run 83)\n");}
+        receiver.screen->set_cam_lock(false);
         // Fast Settle (saved setting): the clock lock's trim-step retune.
         // Applies live - the running lock picks it up at its next
         // one-second update - and a fresh lock keeps it (the screen
@@ -358,7 +359,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             settings.get(display::setting::phase_auto) != 0);
         // Estimator (saved setting, default CURRENT = today):
         // LSQ-4S actuates on the shadow fit that runs either way.
-        receiver.screen->set_estimator_mode(settings.get(display::setting::estimator_mode));
+        if(settings.get(display::setting::estimator_mode)!=0){settings.set(display::setting::estimator_mode,0);settings.flush();printf("display: estimator LSQ stored - shadow-only, rewritten CURRENT (run 83)\n");}
+        receiver.screen->set_estimator_mode(0);
         // Tear Fallback (saved setting, default ON = today):
         // OFF never suspends racing into whole-picture timing.
         receiver.screen->set_tear_fallback(settings.get(display::setting::tear_fallback) != 0);
@@ -608,16 +610,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string(us == 4000 ? "Slack target 4 ms" : "Slack target 7 ms");
             }
             if(id=="cam_lock") {
-                const bool on = value != 0;
-                if(on && !link.air_takes_cam_lock())
-                    throw std::runtime_error("This air unit does not take camera lock (it never said camlock=1)");
-                // The one loop that owns the camera VTS besides the
-                // panel (genlock/TDD Phase retired run 25, deleted 40).
-                settings.set(display::setting::cam_lock, on ? 1 : 0);
-                settings.flush();
-                receiver.screen->set_cam_lock(on);
-                return std::string(on ? "Camera Lock on - the camera held on this screen's grid; settle is a few seconds"
-                                      : "Camera Lock off - the panel lock resumes");
+                settings.set(display::setting::cam_lock,0); settings.flush();
+                receiver.screen->set_cam_lock(false);
+                return std::string("Camera Lock pruned/off - CURRENT+SCHED is the one phase owner");
             }
             if(id=="fast_settle") {
                 if(value != 0 && value != 1 && value != 2)
@@ -685,13 +680,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     : "Phase AUTO off - manual Phase Target dial resumes within 1 s");
             }
             if(id=="estimator") {
-                if(value != 0 && value != 1) throw std::runtime_error("Estimator is CURRENT or LSQ-4S (BENCH)");
-                settings.set(display::setting::estimator_mode, value);
-                settings.flush();
-                receiver.screen->set_estimator_mode(value);
-                return std::string(value == 1
-                    ? "Estimator LSQ-4S (BENCH) - live within 1 s: bench A/B only, flown worse than CURRENT; rate from 4 s least squares, phase from fitted line; watch estimator/lsq settle fields on the screen lock log"
-                    : "Estimator CURRENT - live within 1 s: today's estimator stack");
+                settings.set(display::setting::estimator_mode,0); settings.flush();
+                receiver.screen->set_estimator_mode(0);
+                return std::string("Estimator CURRENT - LSQ shadow-only, log comparison only");
             }
             if(id=="tear_fallback") {
                 const bool on = value != 0;
@@ -1020,6 +1011,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             telemetry.stamp_us = state.link.last_update_ms * 1000;
             telemetry.connected = state.link.active && state.link.state == gnd::kLinkUp;
+            { static bool was_connected=false;
+              if(telemetry.connected && !was_connected)
+                printf("link-up settings: beam=%d phase=%+d auto=%d estimator=current+lsq-shadow settle=%d camlock=pruned tear-fallback=%d span-target=%d osd=%d (commanded/saved; air record follows)\n",
+                  settings.get(display::setting::beam_race), settings.get(display::setting::phase_target_ms),
+                  settings.get(display::setting::phase_auto), settings.get(display::setting::clock_lock_fast_settle),
+                  settings.get(display::setting::tear_fallback), settings.get(display::setting::span_target),
+                  settings.get(display::setting::osd_overlay));
+              was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.
             telemetry.mcs = telemetry.connected ? state.link.rx_mcs_val : -1;
             telemetry.frequency_mhz = state.link.tx_freq;
@@ -1035,6 +1034,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 char details[128];std::snprintf(details,sizeof(details),"%.0f us / %s / %s MHz / MCS %d",state.link.frame_us,
                     state.link.frame_mode_asked==2?"SHORT":"STANDARD",gnd::bw_step_label(state.link.bw_step),ar_mcs_label(state.link.rx_mcs_val));
                 model.backend.radio_debug=details;
+                { std::string ps=receiver.screen->phase_status(); if(!ps.empty()) model.backend.radio_debug += " | "+ps; }
             } else model.backend.radio_debug="";
             // Native ranging is metres; the legacy raw field is not reused.
             telemetry.distance_raw = kestrel_ui::Telemetry::unavailable;
@@ -1071,16 +1071,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             slack_control.choices={{7000,"7 ms"},{4000,"4 ms"}};
             auto& cam_lock_control=model.backend.controls["cam_lock"];
             cam_lock_control={}; cam_lock_control.known=true;
-            cam_lock_control.enabled=model.backend.air_info.count("camlock") != 0;
-            cam_lock_control.value=settings.get(display::setting::cam_lock);
+            cam_lock_control.enabled=false;
+            cam_lock_control.value=0;
             // Truthful ON: a tripped fallback guard shows FALLBACK, not ON.
-            cam_lock_control.text=!cam_lock_control.value ? "OFF"
-                : receiver.screen->cam_lock_fallback() ? "FALLBACK" : "ON";
-            cam_lock_control.choices={{0,"OFF"},{1,"ON"}};
-            if(!cam_lock_control.enabled)
-                cam_lock_control.reason=telemetry.link_valid(now)
-                    ? "This air unit does not take camera lock (it never said camlock=1)."
-                    : "Connect an air unit that takes camera lock.";
+            cam_lock_control.text="PRUNED";
+            cam_lock_control.choices={{0,"PRUNED"}};
+            cam_lock_control.reason="Pruned run 83: CURRENT+SCHED one phase owner.";
             auto& fast_settle_control=model.backend.controls["fast_settle"];
             fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
             { const int v=settings.get(display::setting::clock_lock_fast_settle);
@@ -1155,11 +1151,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     {ms, (ms > 0 ? "+" : "") + std::to_string(ms) + " ms"});
             auto& phase_auto_control=model.backend.controls["phase_auto"];
             phase_auto_control={}; phase_auto_control.known=true;
-            phase_auto_control.enabled=settings.get(display::setting::beam_race)==2;
-            if(!phase_auto_control.enabled)
-                phase_auto_control.reason="Phase AUTO applies in TEAR front-buffer mode only.";
+            phase_auto_control.enabled=true; // run83 MANUAL always reachable
             phase_auto_control.value=settings.get(display::setting::phase_auto) != 0 ? 1 : 0;
-            phase_auto_control.text=phase_auto_control.value ? "AUTO" : "MANUAL";
+            { std::string ps=receiver.screen->phase_status();
+              if(!phase_auto_control.value && settings.get(display::setting::beam_race)!=2) phase_auto_control.reason="Phase AUTO applies in TEAR front-buffer mode only.";
+              else if(!ps.empty()) phase_auto_control.reason=ps;
+              phase_auto_control.text=!phase_auto_control.value ? "MANUAL" : (ps.rfind("AUTO BLOCKED",0)==0 ? "AUTO BLOCKED" : "AUTO"); }
             phase_auto_control.choices={{0,"MANUAL"},{1,"AUTO"}};
             // While AUTO owns the target the dial row must not look
             // live: it is stored, ignored, and resumes on MANUAL.
@@ -1168,10 +1165,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 phase_target_control.reason="Phase AUTO owns the TEAR target; switch Phase AUTO to MANUAL to use the dial.";
             }
             auto& estimator_control=model.backend.controls["estimator"];
-            estimator_control={}; estimator_control.known=true; estimator_control.enabled=true;
-            estimator_control.value=settings.get(display::setting::estimator_mode) == 1 ? 1 : 0;
-            estimator_control.text=estimator_control.value ? "LSQ-4S (BENCH)" : "CURRENT";
-            estimator_control.choices={{0,"CURRENT"},{1,"LSQ-4S (BENCH)"}};
+            estimator_control={}; estimator_control.known=true; estimator_control.enabled=false; estimator_control.reason="LSQ shadow-only run 83; CURRENT actuates.";
+            estimator_control.value=0;
+            estimator_control.text="CURRENT+LSQ SHADOW";
+            estimator_control.choices={{0,"CURRENT+LSQ SHADOW"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;
             tear_fallback_control.enabled=settings.get(display::setting::beam_race)!=0;
