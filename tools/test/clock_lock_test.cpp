@@ -264,10 +264,16 @@ int main() {
         // fires, never accumulates.
         ClockLock k10(0);
         k10.expect_rate(0);
-        for (int s = 0; s < 120; ++s)
+        for (int s = 0; s < 50; ++s)
             k10.update(s, 12748, 16667, true, 0, -1, true);
         CHECK(k10.diverged() == 0 && k10.off_target_s() == 0,
-              "suppressed off-target neither fires nor accumulates");
+              "suppressed off-target neither fires nor accumulates (inside 60 s budget)");
+        // Run 79: suppression budget exhausts; watchdog judges.
+        for (int s = 50; s < 220; ++s)
+            k10.update(s, 12748, 16667, true, 0, -1, true);
+        CHECK(k10.diverged() >= 1,
+              "suppression cap: watchdog eventually fires (diverged %u)",
+              k10.diverged());
         // Clamp watchdog still fires under suppression, and
         // names itself.
         ClockLock k11(0);
@@ -1041,6 +1047,16 @@ int main() {
               lt.diverged());
         CHECK(lt.settle_track(),
               "trap: acquisition eventually gives up to TRACK");
+    }
+
+    {
+        // Run 79 poison guards: clamp saved rate not save-trusted,
+        // shadow not seeded from it; sane rate is.
+        using display::ClockLock;
+        ClockLock kp(0); kp.set_settle_mode(2); kp.seed_saved_rate(-298);
+        CHECK(!kp.rate_trusted_for_save(), "clamp saved rate not trusted for save");
+        ClockLock ks(0); ks.set_settle_mode(2); ks.seed_saved_rate(-160);
+        CHECK(ks.rate_trusted_for_save(), "sane saved rate trusted for save");
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

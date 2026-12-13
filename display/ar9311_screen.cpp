@@ -437,7 +437,7 @@ class Ar9311Screen final : public PlaneScreen {
     // second's pairs - those samples straddle the toggle, so the
     // fit resets and the second is not fed; the fit re-forms
     // from post-toggle pictures only.
-    std::atomic<int> lsq_config_pending_{0};
+    std::atomic<int> lsq_config_pending_{0};  // run 79: bitmask, toggles never overwrite each other
     // Fitted-minus-median slack, us, wrapped (run 39): the LSQ
     // phase is a mean-delay line, the median is not, and their
     // offset decides whether fitted phase is the right phase.
@@ -678,7 +678,7 @@ class Ar9311Screen final : public PlaneScreen {
             std::fclose(f);
         }
         for (auto it = saved_rates_.begin(); it != saved_rates_.end();)
-            it = std::llabs(it->second) <= 2500000 ? std::next(it) : saved_rates_.erase(it);
+            it = std::llabs(it->second) < 290000 ? std::next(it) : saved_rates_.erase(it);  // run 79: clamp-censored saved rate is poison, drop it
         if (saved_rates_.count("default")) ppm = saved_rates_["default"] / 1000.0;
         // A fresh lock: the beam-race mode the startup path already applied
         // (or the menu, before a restart) survives it, or the lock would
@@ -845,15 +845,18 @@ class Ar9311Screen final : public PlaneScreen {
         // valid ~1.5 s after that, inside the 5 s starvation
         // fallback. Unknown steps (Race rung, bitrate) are the
         // estimator's residual step detector's job.
-        if (const int cfg = lsq_config_pending_.exchange(0)) {
+        if (const int cfgmask = lsq_config_pending_.exchange(0)) {
+            const int cfg = __builtin_ctz(unsigned(cfgmask)) + 1;
             clock_lock_.lsq_config_reset();
             if (phase_auto_ctl_.enabled())
                 phase_auto_ctl_.note_disturbance(double(now) / 1e6);
             static const char* const kCfgNames[] = {
                 "?", "video mode", "codec clock", "strips", "early strip",
-                "bitrate share", "rdo skip", "strip shape", "loop filter"};
-            printf("screen lock: LSQ config reset (%s) - fit re-forms from post-toggle pictures, config resets %u\n",
-                   kCfgNames[cfg >= 1 && cfg <= 8 ? cfg : 0],
+                "bitrate share", "rdo skip", "strip shape", "loop filter",
+                "strip geom", "search prune", "strip overlap", "chroma qp"};
+            printf("screen lock: LSQ config reset (%s%s) - fit re-forms from post-toggle pictures, config resets %u\n",
+                   kCfgNames[cfg >= 1 && cfg <= 12 ? cfg : 0],
+                   (cfgmask & (cfgmask - 1)) ? "+more" : "",
                    clock_lock_.lsq_fit().config_resets);
             if (pairs.size() == ready.size())
                 clock_lock_.feed_pictures(pairs, false, event_tag_q);
@@ -1693,7 +1696,8 @@ class Ar9311Screen final : public PlaneScreen {
             }
         }
         degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0;
-        if (!cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 &&
+        if (!cam && clock_lock_.rate_trusted_for_save() && clock_lock_.updates() >= 120 &&
+            std::fabs(clock_lock_.target_us() - median) <= 1500 &&
             (settle_mode_.load() != 2 || clock_lock_.settle_track()) &&
             now >= lock_saved_us_) {
             lock_saved_us_ = now + 60000000;
@@ -2318,7 +2322,7 @@ class Ar9311Screen final : public PlaneScreen {
     // code, the tick resets the fits before feeding that
     // second's straddling samples (see lsq_config_pending_).
     void note_pipeline_config_change(int code) override {
-        if (code >= 1 && code <= 12) lsq_config_pending_.store(code);
+        if (code >= 1 && code <= 12) lsq_config_pending_.fetch_or(1 << (code - 1));
     }
     // Tear Fallback: the tick reads the atomic within a second.
     // OFF never trips degraded and restores a hold in progress
