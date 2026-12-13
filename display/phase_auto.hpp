@@ -193,24 +193,23 @@ class PhaseAuto {
             last_reason_ = Reason::Ineligible;
             return event(Action::Hold, Reason::Ineligible);
         }
-        // Freeze during ACQUIRE / unheld phase for the latency
-        // direction: measurements taken while the inner loop is
-        // slewing price the slew, not the setpoint. Run 82: the
-        // freeze was total, and flown with LSQ (ineligible) +
-        // SCHED stuck ACQUIRE, AUTO held 6.26 ms while slack
-        // walked 7.7->3.5 ms and severe rose 0->21 - a regulator
-        // that cannot raise headroom while tearing is decoration.
-        // EMAs now always update on eligible windows; a frozen
-        // inner loop may still receive a safety RAISE (desired
-        // above target by >deadband, dwell-bound, slew-limited),
-        // never a lowering.
+        // Run 87: frozen means frozen. The run-82 frozen safety
+        // raise (EMAs update in ACQUIRE, raise-only steps) is
+        // deleted: under Standard, settled (SCHED TRACK) never
+        // held, so the raise-only path was a ratchet - target
+        // only ever walked up, request_reacquire was a no-op,
+        // and the state read as a silent freeze. AUTO now runs
+        // only in SCHED (caller gates, loud BLOCKED otherwise),
+        // prices only in TRACK with slack held, and holds its
+        // target untouched through ACQUIRE. Severe/repeat
+        // safety is independent of AUTO (Slack Floor loosening
+        // + Tear Fallback), so gating the optimiser does not
+        // gate the guard. Measurements taken while the inner
+        // loop slews price the slew, not the setpoint: EMAs do
+        // not update frozen either.
         const bool frozen = !o.settled ||
                             std::fabs(o.slack_error_us) > 1000;
-        // Only the tearing side (slack far below target) earns
-        // the frozen raise; a merely-unsettled window with slack
-        // near/above target still freezes total, EMAs included,
-        // so slew garbage cannot price a raise.
-        if (frozen && o.slack_error_us > -1000) {
+        if (frozen) {
             last_reason_ = Reason::Frozen;
             return event(Action::Hold, Reason::Frozen);
         }
@@ -235,10 +234,6 @@ class PhaseAuto {
             margin_price > span_price ? Reason::Margin : Reason::Span;
 
         const double delta = desired_us_ - target_us_;
-        if (frozen && delta <= kPhaseAutoDeadbandUs) {
-            last_reason_ = Reason::Frozen;
-            return event(Action::Hold, Reason::Frozen);
-        }
         if (std::fabs(delta) <= kPhaseAutoDeadbandUs) {
             last_reason_ = Reason::Deadband;
             return event(Action::Hold, Reason::Deadband);

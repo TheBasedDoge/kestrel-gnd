@@ -327,11 +327,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // re-applies it in clock_lock_start).
         { const int v=settings.get(display::setting::clock_lock_fast_settle);
           receiver.screen->set_settle_mode(v==1||v==2 ? v : 0); }
-        // Commit Lead (saved setting): how long before the vblank the
-        // screen commits. Applies live - the next commit deadline and
-        // the lock's slack samples use it, and the lock re-centres the
-        // phase on the new deadline.
-        receiver.screen->set_commit_lead_us(settings.get(display::setting::commit_lead_us));
+        // Commit Lead: fixed internal 2.0 ms (run 87 prune).
+        // TEAR front video makes no commit and waits no 2 ms,
+        // but slack is measured to vblank-lead and the lock
+        // holds target, so lead is phase geometry (lead 2 +
+        // target 6 = ready 8 ms before vblank); zeroing it at
+        // the same target would be Phase -2, not free latency.
+        // Gated/whole/degraded/UI commits use it as the real
+        // deadline (cliff 0.8 ms). Persisted 1.2 loudly
+        // rewritten; lead leaves TEAR slack only when the
+        // late-fraction target lands with proven equivalence.
+        {const int stored=settings.get(display::setting::commit_lead_us);if(stored!=2000){settings.set(display::setting::commit_lead_us,2000);settings.flush();printf("display: commit lead stored %d - pruned, rewritten fixed 2000 us (run 87)\n",stored);}}
+        receiver.screen->set_commit_lead_us(2000);
         // Slack Floor (saved setting): the lowest adaptive beam slack
         // target. Applies live - raising it above the current target
         // raises the target at once; lowering it only permits future
@@ -366,9 +373,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // stays stored and resumes when AUTO is switched off.
         receiver.screen->set_phase_auto(
             settings.get(display::setting::phase_auto) != 0);
-        // Estimator (saved setting, default CURRENT = today):
-        // LSQ-4S actuates on the shadow fit that runs either way.
-        if(settings.get(display::setting::estimator_mode)!=0){settings.set(display::setting::estimator_mode,0);settings.flush();printf("display: estimator LSQ stored - shadow-only, rewritten CURRENT (run 83)\n");}
+        // Estimator: CURRENT only (LSQ deleted run 87).
+        if(settings.get(display::setting::estimator_mode)!=0){settings.set(display::setting::estimator_mode,0);settings.flush();printf("display: estimator LSQ stored - deleted, rewritten CURRENT (run 87)\n");}
         receiver.screen->set_estimator_mode(0);
         // Tear Fallback (saved setting, default ON = today):
         // OFF never suspends racing into whole-picture timing.
@@ -656,13 +662,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                       : "Fast settle STANDARD - live: the lock is back to today's gain and slew at its next 1 s update");
             }
             if(id=="commit_lead") {
-                const int us = value;
-                if(us != 2000 && us != 1200) throw std::runtime_error("Commit lead is 2000 or 1200 us");
-                settings.set(display::setting::commit_lead_us, us);
+                settings.set(display::setting::commit_lead_us, 2000);
                 settings.flush();
-                receiver.screen->set_commit_lead_us(us);
-                return std::string(us == 1200 ? "Commit lead 1.2 ms - live: commits 0.8 ms later, the lock re-centres over the next seconds; margin above the cliff is 0.4 ms, watch for repeats"
-                                              : "Commit lead 2.0 ms - live: today's lead, the lock re-centres over the next seconds");
+                receiver.screen->set_commit_lead_us(2000);
+                return std::string("Commit lead fixed 2.0 ms internal (run 87 prune; TEAR phase geometry, gated/UI deadline)");
             }
             if(id=="slack_floor") {
                 const int us = value;
@@ -1063,11 +1066,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             telemetry.connected = state.link.active && state.link.state == gnd::kLinkUp;
             { static bool was_connected=false;
               if(telemetry.connected && !was_connected)
-                printf("link-up settings: beam=%d phase=%+d auto=%d estimator=current+lsq-shadow settle=%d camlock=pruned tear-fallback=%d span-target=%d osd=%d (commanded/saved; air record follows)\n",
-                  settings.get(display::setting::beam_race), settings.get(display::setting::phase_target_ms),
-                  settings.get(display::setting::phase_auto), settings.get(display::setting::clock_lock_fast_settle),
+                { const int auto_on=settings.get(display::setting::phase_auto);
+                  const int settle=settings.get(display::setting::clock_lock_fast_settle);
+                  const int beam=settings.get(display::setting::beam_race);
+                  const char* auto_state=!auto_on?"manual":beam!=2?"AUTO-BLOCKED-not-tear":settle!=2?"AUTO-BLOCKED-needs-SCHED":"auto-sched";
+                  printf("link-up settings: beam=%d phase=%+d auto=%d auto-state=%s estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=%d osd=%d commit-lead=%d slack-floor=%d slack-target=%d (commanded/saved; air record follows)\n",
+                  beam, settings.get(display::setting::phase_target_ms),
+                  auto_on, auto_state, settle,
                   settings.get(display::setting::tear_fallback), settings.get(display::setting::span_target),
-                  settings.get(display::setting::osd_overlay));
+                  settings.get(display::setting::osd_overlay),
+                  settings.get(display::setting::commit_lead_us),
+                  settings.get(display::setting::slack_floor_us),
+                  settings.get(display::setting::slack_target_us)); }
               was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.
             telemetry.mcs = telemetry.connected ? state.link.rx_mcs_val : -1;
@@ -1135,10 +1145,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 : fast_settle_control.value==1 ? "FAST" : "STANDARD";
             fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"},{2,"SCHED"}};
             auto& commit_lead_control=model.backend.controls["commit_lead"];
-            commit_lead_control={}; commit_lead_control.known=true; commit_lead_control.enabled=true;
-            commit_lead_control.value=settings.get(display::setting::commit_lead_us);
-            commit_lead_control.text=commit_lead_control.value == 1200 ? "1.2 ms" : "2.0 ms";
-            commit_lead_control.choices={{2000,"2.0 ms"},{1200,"1.2 ms"}};
+            commit_lead_control={}; commit_lead_control.known=true; commit_lead_control.enabled=false;
+            commit_lead_control.reason="Fixed internal 2.0 ms (run 87); TEAR slack geometry + gated/UI deadline, not a flight control.";
+            commit_lead_control.value=2000;
+            commit_lead_control.text="2.0 ms fixed";
+            commit_lead_control.choices={{2000,"2.0 ms fixed"}};
             auto& slack_floor_control=model.backend.controls["slack_floor"];
             slack_floor_control={}; slack_floor_control.known=true;
             // Racing at 540p only (run 36): at 1080 the row was a
@@ -1215,10 +1226,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 phase_target_control.reason="Phase AUTO owns the TEAR target; switch Phase AUTO to MANUAL to use the dial.";
             }
             auto& estimator_control=model.backend.controls["estimator"];
-            estimator_control={}; estimator_control.known=true; estimator_control.enabled=false; estimator_control.reason="LSQ shadow-only run 83; CURRENT actuates.";
+            estimator_control={}; estimator_control.known=true; estimator_control.enabled=false; estimator_control.reason="LSQ deleted run 87; CURRENT is the one phase owner.";
             estimator_control.value=0;
-            estimator_control.text="CURRENT+LSQ SHADOW";
-            estimator_control.choices={{0,"CURRENT+LSQ SHADOW"}};
+            estimator_control.text="CURRENT";
+            estimator_control.choices={{0,"CURRENT"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;
             tear_fallback_control.enabled=settings.get(display::setting::beam_race)!=0;

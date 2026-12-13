@@ -217,6 +217,7 @@ struct ClockSkewLong {
             pairs_.pop_front();
     }
     void reset() { pairs_.clear(); recent_d_.clear(); pending_.clear(); ++resets_; }
+    unsigned steps() const { return steps_; }
     Result result() const {
         Result r;
         r.resets = resets_;
@@ -247,6 +248,10 @@ struct ClockSkewLong {
             double(pairs_[half + (pairs_.size() - half) / 2].first);
         if (!(cap_late > cap_early)) return r;
         const double slope = (d_late - d_early) / (cap_late - cap_early);
+        // Plausibility (boundary audit S2): an epoch jump could
+        // read ~166,000 ppm "valid". Crystals do not do that;
+        // refuse rather than log a fantasy skew.
+        if (std::fabs(slope * 1e6) > 2000.0) return r;
         r.valid = true;
         r.skew_ppm = slope * 1e6;
         r.floor_us = d_late;

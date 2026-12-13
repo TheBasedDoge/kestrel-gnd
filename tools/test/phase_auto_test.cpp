@@ -210,23 +210,29 @@ int main() {
         CHECK(near(a.target_us(), 6000), "disabled freezes");
     }
 
-    // Run 82: frozen inner loop (ACQUIRE / LSQ off-target) may
-    // still receive a safety raise, never a lowering. Flown:
-    // slack walked to 3.5 ms vs 6.26 target, severe 21, AUTO
-    // ineligible/frozen the whole time.
+    // Run 87: frozen means frozen. The run-82 frozen safety
+    // raise was a raise-only ratchet under Standard (settled =
+    // SCHED TRACK never held); deleted. AUTO prices only in
+    // TRACK; caller gates Standard loud-BLOCKED, manual holds.
+    // Severe safety is independent (slack floor + fallback).
     {
         PhaseAuto a;
         a.enable(0, 11700);  // target 6000
         auto o = clean_obs();
         o.settled = false;
         o.slack_error_us = -2700;
-        o.span_p95_us = 15500;       // fat span prices 9000 cap
-        o.margin_tail_us = -9000;    // deep tail prices raise
+        o.span_p95_us = 15500;
+        o.margin_tail_us = -9000;
         o.severe = 21;
         auto e = a.tick(20, o);
-        CHECK(e.action == PhaseAuto::Action::Adjust && e.to_us > 6000,
-              "frozen safety raise adjusts");
-        CHECK(a.target_us() <= 6500, "frozen raise slew-limited");
+        CHECK(e.action == PhaseAuto::Action::Hold &&
+                  e.reason == PhaseAuto::Reason::Frozen &&
+                  a.target_us() == 6000,
+              "frozen holds, no ratchet raise (target %.0f)",
+              a.target_us());
+        // Repeated frozen windows never move it either way.
+        for (int t = 25; t < 120; t += 5) a.tick(t, o);
+        CHECK(a.target_us() == 6000, "frozen never ratchets");
     }
 
     if (failures) std::printf("phase_auto: %d failures\n", failures);

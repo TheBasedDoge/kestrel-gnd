@@ -31,15 +31,15 @@
 
 namespace display {
 
-inline bool strip_phase_us(uint64_t vblank_us, uint32_t row,
+inline bool strip_phase_us(double vblank_us, uint32_t row,
                            uint32_t source_height, uint32_t panel_height,
                            double row_time_us, uint64_t done_us,
                            double& phase_us) {
-    if (!vblank_us || !done_us || row >= source_height) return false;
-    const uint64_t reach =
-        beam_reach_us(vblank_us, row, source_height, panel_height, row_time_us);
+    if (!(vblank_us > 0) || !done_us || row >= source_height) return false;
+    const double reach =
+        beam_reach_us_d(vblank_us, row, source_height, panel_height, row_time_us);
     if (!reach) return false;
-    phase_us = double(int64_t(reach) - int64_t(done_us));
+    phase_us = reach - double(done_us);
     // A phase beyond ~1.2 refreshes cannot belong to this vblank
     // (stale slice stamps, picture from another epoch): refuse it
     // rather than log a wrap artefact as a measurement.
@@ -65,16 +65,27 @@ struct StripPhaseStats {
         pictures = 0;
         boundary_pics = 0;
     }
+    // Per-picture result for the late-fraction shadow (run 87):
+    // worst (minimum) strip phase, unwrapped, and whether the
+    // anchor had rolled. judged=false: no strip had a usable
+    // stamp - the picture is missing, never zero-filled.
+    struct Picture {
+        bool judged = false;
+        double worst_us = 0;
+        int worst_strip = -1;
+        bool boundary = false;
+    };
     // One picture: rows/done per strip (done 0 = missing), expected
     // = strips the picture had (2..4 judged; anything else counted
     // invalid and skipped whole).
-    void add_picture(uint64_t vblank_us, const uint32_t* rows,
-                     const uint64_t* done_us, int expected,
-                     uint32_t source_height, uint32_t panel_height,
-                     double row_time_us, double refresh_us = 16667.0,
-                     bool front_mode = true) {
+    Picture add_picture(double vblank_us, const uint32_t* rows,
+                        const uint64_t* done_us, int expected,
+                        uint32_t source_height, uint32_t panel_height,
+                        double row_time_us, double refresh_us = 16667.0,
+                        bool front_mode = true) {
+        Picture pic;
         ++pictures;
-        if (expected < 1 || expected > kStrips) { ++invalid; return; }
+        if (expected < 1 || expected > kStrips) { ++invalid; return pic; }
         double ph[kStrips];
         bool have[kStrips] = {};
         for (int i = 0; i < expected; ++i) {
@@ -97,8 +108,18 @@ struct StripPhaseStats {
             unwrap = refresh_us;
             ++boundary_pics;
         }
+        pic.boundary = unwrap != 0;
         for (int i = 0; i < expected; ++i)
-            if (have[i]) phase[i].push_back(ph[i] - unwrap);
+            if (have[i]) {
+                const double v = ph[i] - unwrap;
+                phase[i].push_back(v);
+                if (!pic.judged || v < pic.worst_us) {
+                    pic.worst_us = v;
+                    pic.worst_strip = i;
+                }
+                pic.judged = true;
+            }
+        return pic;
     }
     struct Summary {
         unsigned n = 0;

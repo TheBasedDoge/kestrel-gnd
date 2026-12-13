@@ -265,12 +265,12 @@ int main() {
         ClockLock k10(0);
         k10.expect_rate(0);
         for (int s = 0; s < 50; ++s)
-            k10.update(s, 12748, 16667, true, 0, -1, true);
+            k10.update(s, 12748, 16667, true, 0, true);
         CHECK(k10.diverged() == 0 && k10.off_target_s() == 0,
               "suppressed off-target neither fires nor accumulates (inside 60 s budget)");
         // Run 79: suppression budget exhausts; watchdog judges.
         for (int s = 50; s < 220; ++s)
-            k10.update(s, 12748, 16667, true, 0, -1, true);
+            k10.update(s, 12748, 16667, true, 0, true);
         CHECK(k10.diverged() >= 1,
               "suppression cap: watchdog eventually fires (diverged %u)",
               k10.diverged());
@@ -279,333 +279,18 @@ int main() {
         ClockLock k11(0);
         k11.expect_rate(300);
         for (int s = 0; s < 30; ++s)
-            k11.update(s, 15000 - 300.0 * s, 16667, true, 0, -1, true);
+            k11.update(s, 15000 - 300.0 * s, 16667, true, 0, true);
         CHECK(k11.diverged() >= 1 &&
               k11.last_watchdog() == ClockLock::Watchdog::Clamp,
               "clamp watchdog fires under off-target suppression");
     }
 
 
-    // LSQ actuation (run 35, cap run 72): cold base
-    // movement rate-limited to 50 ppm/s, estimated-state
-    // to CURRENT's 10 ppm/s (50 chased 91 ppm sigma noise
-    // in flight), and a fit stale by >2 s stops
-    // actuating instead of holding a fossil rate.
-    {
-        using display::ClockLock;
-        ClockLock k12(0);
-        k12.set_estimator(ClockLock::Estimator::Lsq4);
-        std::vector<std::pair<uint64_t, uint64_t>> pairs;
-        for (int k = 0; k < 240; ++k) {
-            const uint64_t cap = uint64_t(1000000000.0 + k * 16667.0);
-            const uint64_t ready = uint64_t(
-                10000000.0 + k * 16667.0 * (1 - 160e-6) + 30000);
-            pairs.push_back({cap, ready});
-        }
-        k12.feed_pictures(pairs, true, 2);
-        CHECK(k12.lsq_fit().valid, "lsq shadow fit valid");
-        k12.update(14.1, 4000, 16667, true, 2);
-        CHECK(std::fabs(k12.base_ppm() + 48) < 1,
-              "cold base blends 0.3 toward fit, -48 after 1 s (%.1f)", k12.base_ppm());
-        k12.update(15.1, 4000, 16667, true, 2);
-        CHECK(std::fabs(k12.base_ppm() + 58) < 1,
-              "estimated base rate-limited to -58 after 2 s (%.1f)", k12.base_ppm());
-        k12.update(17.1, 4000, 16667, true, 2);
-        CHECK(std::fabs(k12.base_ppm() + 58) < 1,
-              "stale fit does not actuate (base %.1f)", k12.base_ppm());
-        CHECK(!k12.lsq_valid_at(17000000), "fit stale at t=17 s");
-    }
-
-    // Off-target watchdog judges fitted slack in Lsq4 (run 39):
-    // median far off target with fitted on target never fires;
-    // fitted far off with median on target fires past the
-    // authority deadline and resets the fit (bounded fallback
-    // via the screen's starvation watchdog). CURRENT judges
-    // the median and ignores fitted entirely.
-    {
-        using display::ClockLock;
-        auto run_wd = [](bool lsq_mode, double median, double fitted,
-                         int seconds, ClockLock& lock) {
-            lock.set_beam_race(true);  // beam target 4000
-            if (lsq_mode) lock.set_estimator(ClockLock::Estimator::Lsq4);
-            int k = 0;
-            auto feed_second = [&]() {
-                std::vector<std::pair<uint64_t, uint64_t>> pairs;
-                for (int i = 0; i < 60; ++i, ++k) {
-                    const uint64_t cap =
-                        uint64_t(1000000000.0 + k * 16667.0);
-                    const uint64_t ready = uint64_t(
-                        10030000.0 + k * 16667.0 * (1 - 160e-6));
-                    pairs.push_back({cap, ready});
-                }
-                lock.feed_pictures(pairs, true, 2);
-            };
-            for (int s = 0; s < 4; ++s) feed_second();
-            for (int s = 0; s < seconds; ++s) {
-                feed_second();
-                lock.update(15.05 + s, median, 16667, true, 2, fitted);
-                if (lock.diverged()) break;
-            }
-        };
-        ClockLock ka(0);
-        run_wd(true, 9000, 4000, 45, ka);
-        CHECK(ka.diverged() == 0 && ka.off_target_s() == 0,
-              "lsq watchdog: fitted on target, median off - no fire");
-        ClockLock kb(0);
-        run_wd(true, 4000, 9000, 60, kb);
-        CHECK(kb.diverged() >= 1 &&
-                  kb.last_watchdog() == ClockLock::Watchdog::OffTarget,
-              "lsq watchdog: fitted off target fires");
-        CHECK(std::fabs(kb.last_watchdog_err_us() + 5000) < 1,
-              "lsq watchdog err is fitted err (%.0f)",
-              kb.last_watchdog_err_us());
-        CHECK(kb.lsq_fit().n == 0 && kb.lsq_watchdog_resets() == 1,
-              "lsq watchdog fire resets the fit (n %u, resets %u)",
-              kb.lsq_fit().n, kb.lsq_watchdog_resets());
-        ClockLock kc(0);
-        kc.expect_rate(0);
-        run_wd(false, 4000, 9000, 10, kc);
-        CHECK(kc.diverged() == 0 && kc.off_target_s() == 0,
-              "current watchdog ignores fitted slack");
-        // Config reset (run 39) clears the fit, keeps base.
-        ClockLock kd(-160);
-        run_wd(true, 4000, 4000, 5, kd);
-        const double base_before = kd.base_ppm();
-        kd.lsq_config_reset();
-        CHECK(kd.lsq_fit().n == 0 && kd.lsq_fit().config_resets == 1,
-              "config reset clears fit and counts");
-        CHECK(kd.base_ppm() == base_before,
-              "config reset keeps base (%.1f)", kd.base_ppm());
-    }
-
-
-    // Sigma-gated rate, phase early (run 42): a valid but
-    // noisy 2 s fit (sigma hundreds of ppm) must not move
-    // base, yet fitted-slack drift still actuates trim that
-    // second; a clean early fit blends by (span/3.5)^2; a
-    // settled noisy fit actuates at the run-72 capped,
-    // sigma-scaled weight under the 10 ppm/s cap.
-    {
-        using display::ClockLock;
-        auto feed_alt = [](ClockLock& lock, int seconds, double rate,
-                           double jitter) {
-            std::vector<std::pair<uint64_t, uint64_t>> pairs;
-            for (int k = 0; k < seconds * 60; ++k) {
-                const uint64_t cap = uint64_t(1000000000.0 + k * 16667.0);
-                const uint64_t ready = uint64_t(
-                    10030000.0 + k * 16667.0 * (1 + rate / 1e6) +
-                    (k % 2 ? jitter : -jitter));
-                pairs.push_back({cap, ready});
-            }
-            lock.feed_pictures(pairs, true, 2);
-        };
-        ClockLock kg(0);
-        kg.set_beam_race(true);
-        kg.set_estimator(ClockLock::Estimator::Lsq4);
-        feed_alt(kg, 2, -160, 2500);
-        CHECK(kg.lsq_fit().valid && !kg.lsq_rate_gate_open(),
-              "noisy 2 s fit valid, rate gated (sigma %.0f)",
-              kg.lsq_fit().sigma_ppm);
-        // Fitted slack 3000 vs beam target 4000: drift +20 ppm
-        // asked, trim slews +4 this second - phase actuates
-        // while base holds at 0 and stays not-yet-estimated.
-        const double trim_gated = kg.update(12.1, 4000, 16667, true, 2, 3000);
-        CHECK(kg.base_ppm() == 0 && !kg.estimated(),
-              "gated second holds base (%.1f)", kg.base_ppm());
-        CHECK(kg.lsq_rate_gated_s() == 1, "gated second counted");
-        CHECK(std::fabs(trim_gated - 4) < 0.01 && kg.drift_ppm() > 0,
-              "phase drift actuates while rate gated (trim %.2f drift %.1f)",
-              trim_gated, kg.drift_ppm());
-        ClockLock kb2(0);
-        kb2.set_estimator(ClockLock::Estimator::Lsq4);
-        feed_alt(kb2, 2, -100, 0);
-        CHECK(kb2.lsq_rate_gate_open(), "clean 2 s fit gate open");
-        kb2.update(12.1, 4000, 16667, true, 2, 4000);
-        const double w = display::LsqEstimator::rate_blend_weight(
-            kb2.lsq_fit());
-        CHECK(std::fabs(kb2.base_ppm() - w * -100) < 1,
-              "early base blends capped (base %.1f w %.3f)",
-              kb2.base_ppm(), w);
-        CHECK(kb2.base_ppm() > -50, "blend under the cold cap");
-        ClockLock ks(0);
-        ks.set_estimator(ClockLock::Estimator::Lsq4);
-        feed_alt(ks, 6, -160, 2000);
-        CHECK(ks.lsq_fit().settled && ks.lsq_fit().sigma_ppm >= 100 &&
-                  ks.lsq_rate_gate_open(),
-              "settled noisy fit gate open (sigma %.0f)",
-              ks.lsq_fit().sigma_ppm);
-        ks.update(16.1, 4000, 16667, true, 2, 4000);
-        const double ws = display::LsqEstimator::rate_blend_weight(
-            ks.lsq_fit());
-        CHECK(ws <= 0.3 && std::fabs(ks.base_ppm() - ws * -160) < 1,
-              "settled noisy base blends capped/sigma-scaled "
-              "(base %.1f w %.3f)", ks.base_ppm(), ws);
-    }
-
-    // Event-tag rate carry + settle metrics (run 43): a
-    // degrade trip (event 2 -> 0) resets the fit but carries
-    // the settled rate as a prior; the forming seconds drift
-    // on the median at that base instead of holding trim with
-    // zero drift, and the re-form is timed (evvalid/evsettle)
-    // with settled duty counted since first settle.
-    {
-        using display::ClockLock;
-        // One judged second of pairs at rate -160 ppm; delay
-        // steps +9 ms on the whole-picture event. Ready clock
-        // starts at 10 s so update() t aligns with ready/1e6.
-        int k = 0;
-        auto feed_second = [&](ClockLock& lock, int event,
-                               bool qualified) {
-            std::vector<std::pair<uint64_t, uint64_t>> pairs;
-            for (int i = 0; i < 60; ++i, ++k) {
-                const uint64_t cap =
-                    uint64_t(1000000000.0 + k * 16667.0);
-                const uint64_t ready = uint64_t(
-                    10030000.0 + k * 16667.0 * (1 - 160e-6) +
-                    (event == 0 ? 9000 : 0));
-                pairs.push_back({cap, ready});
-            }
-            lock.feed_pictures(pairs, qualified, event);
-            return 10.05 + k / 60.0;  // t just past batch end, s
-        };
-        ClockLock lock(0);
-        lock.set_beam_race(true);  // beam target 4000
-        lock.set_estimator(ClockLock::Estimator::Lsq4);
-        double t = 0;
-        for (int sec = 0; sec < 20; ++sec) {
-            t = feed_second(lock, 2, true);
-            lock.update(t, 4000, 16667, true, 2, 4000);
-        }
-        CHECK(lock.lsq_fit().settled, "settled before degrade");
-        CHECK(std::fabs(lock.base_ppm() + 160) < 5,
-              "base at camera rate (%.1f)", lock.base_ppm());
-        CHECK(lock.lsq_settled_duty_pct() == 100 &&
-                  lock.lsq_duty_judged_s() >= 1,
-              "duty 100%% since first settle (%.0f%% %u/%u)",
-              lock.lsq_settled_duty_pct(), lock.lsq_duty_settled_s(),
-              lock.lsq_duty_judged_s());
-        const unsigned judged_before = lock.lsq_judged_s();
-        // Degrade trip: transition second unqualified, event 0.
-        lock.set_beam_race(false);  // whole-picture target 7000
-        t = feed_second(lock, 0, false);
-        CHECK(lock.lsq_event_resets() == 1 &&
-                  lock.lsq_event_carries() == 1,
-              "event reset carried the rate (evreset %u evcarry %u)",
-              lock.lsq_event_resets(), lock.lsq_event_carries());
-        CHECK(lock.lsq_prior_valid() &&
-                  std::fabs(lock.lsq_prior_ppm() + 160) < 5,
-              "prior is the settled rate (%.1f)",
-              lock.lsq_prior_ppm());
-        CHECK(lock.lsq_fit().n == 0, "fit reset on event change");
-        const double trim_before = lock.trim_ppm();
-        lock.update(t, 9000, 16667, false, 0, -1);
-        CHECK(lock.trim_ppm() == trim_before,
-              "transition second still holds trim");
-        // First qualified forming second: fit invalid (60
-        // samples, ~1 s span), prior actuates base and drift
-        // judges the median (9000 vs target 7000: drift < 0).
-        t = feed_second(lock, 0, true);
-        CHECK(!lock.lsq_fit().valid, "forming after degrade");
-        const double trim_forming =
-            lock.update(t, 9000, 16667, true, 0, -1);
-        std::printf("carry forming: base %.1f drift %.1f trim %.1f->%.1f priors %u\n",
-                    lock.base_ppm(), lock.drift_ppm(), trim_before,
-                    trim_forming, lock.lsq_prior_s());
-        CHECK(std::fabs(lock.base_ppm() + 160) < 5 && lock.estimated(),
-              "forming base is the prior (%.1f)", lock.base_ppm());
-        CHECK(lock.drift_ppm() < 0 && trim_forming < trim_before,
-              "forming drift on median actuates (drift %.1f)",
-              lock.drift_ppm());
-        CHECK(lock.lsq_prior_s() == 1, "prior second counted");
-        // Re-form: valid at the 2nd qualified feed, settled
-        // at the 4th; evvalid/evsettle count judged seconds
-        // from the transition feed (0) to those feeds.
-        for (int sec = 0; sec < 3; ++sec) {
-            t = feed_second(lock, 0, true);
-            lock.update(t, 7000, 16667, true, 0, 7000);
-        }
-        CHECK(lock.lsq_fit().settled, "re-settled on whole event");
-        CHECK(lock.lsq_last_ev_valid_s() == 2 &&
-                  lock.lsq_last_ev_settle_s() == 4,
-              "ev re-form timed (valid %d settle %d)",
-              lock.lsq_last_ev_valid_s(), lock.lsq_last_ev_settle_s());
-        CHECK(lock.lsq_judged_s() == judged_before + 5,
-              "judged seconds counted per feed (%u)",
-              lock.lsq_judged_s());
-        CHECK(lock.lsq_settled_duty_pct() < 100 &&
-                  lock.lsq_settled_duty_pct() > 0,
-              "duty charges the re-form (%.0f%%)",
-              lock.lsq_settled_duty_pct());
-        // Restore (event 0 -> 2) carries again.
-        lock.set_beam_race(true);
-        t = feed_second(lock, 2, false);
-        CHECK(lock.lsq_event_carries() == 2 &&
-                  std::fabs(lock.lsq_prior_ppm() + 160) < 5,
-              "restore carries too (evcarry %u prior %.1f)",
-              lock.lsq_event_carries(), lock.lsq_prior_ppm());
-        // Flap back before the fit re-forms: prior kept.
-        t = feed_second(lock, 0, false);
-        CHECK(lock.lsq_event_carries() == 3 &&
-                  lock.lsq_prior_valid() &&
-                  std::fabs(lock.lsq_prior_ppm() + 160) < 5,
-              "flap keeps the prior (evcarry %u prior %.1f)",
-              lock.lsq_event_carries(), lock.lsq_prior_ppm());
-        // Config reset disarms the carry (scope pin).
-        lock.lsq_config_reset();
-        CHECK(!lock.lsq_prior_valid(),
-              "config reset clears the prior");
-        t = feed_second(lock, 0, true);
-        const double trim_cfg = lock.update(t, 9000, 16667, true, 0, -1);
-        CHECK(lock.drift_ppm() == 0,
-              "post-config forming holds zero drift (%.1f)",
-              lock.drift_ppm());
-        (void)trim_cfg;
-    }
-    {
-        // Cold lock, no rate to carry: event flip before any
-        // valid fit arms nothing and forming holds as before.
-        using display::ClockLock;
-        ClockLock cold(0);
-        cold.set_estimator(ClockLock::Estimator::Lsq4);
-        int k = 0;
-        auto feed_second = [&](int event, bool qualified) {
-            std::vector<std::pair<uint64_t, uint64_t>> pairs;
-            for (int i = 0; i < 60; ++i, ++k) {
-                pairs.push_back(
-                    {uint64_t(1000000000.0 + k * 16667.0),
-                     uint64_t(10030000.0 +
-                              k * 16667.0 * (1 - 160e-6))});
-            }
-            cold.feed_pictures(pairs, qualified, event);
-            return 10.05 + k / 60.0;
-        };
-        double t = feed_second(2, true);   // forming, invalid
-        t = feed_second(0, false);         // flip, nothing to carry
-        CHECK(cold.lsq_event_resets() == 1 &&
-                  cold.lsq_event_carries() == 0 &&
-                  !cold.lsq_prior_valid(),
-              "cold flip carries nothing (evcarry %u)",
-              cold.lsq_event_carries());
-        t = feed_second(0, true);
-        const double trim = cold.update(t, 9000, 16667, true, 0, -1);
-        CHECK(cold.drift_ppm() == 0 && trim == 0 && !cold.estimated(),
-              "cold forming holds trim, zero drift");
-        CHECK(cold.lsq_settled_duty_pct() == -1 &&
-                  cold.lsq_last_ev_valid_s() == -1,
-              "metrics empty before first settle/valid");
-        // reset() clears session metrics and any prior.
-        cold.reset();
-        CHECK(cold.lsq_judged_s() == 0 &&
-                  cold.lsq_settled_duty_pct() == -1,
-              "reset clears settle metrics");
-    }
-
-
     // SCHED (run 74): gain-scheduled acquisition over Standard
-    // tracking. Golden traces first: Standard and Fast over the
-    // run() plant must stay bit-identical to the pre-SCHED code
-    // (captured at e030424), LSQ shadow computation included -
-    // it is log-only and cannot move trim.
+    // tracking. Golden traces: Standard and Fast over the run()
+    // plant bit-identical to pre-SCHED code (e030424). Run 87:
+    // LSQ actuation/shadow/reseed deleted - these traces prove
+    // CURRENT actuation unchanged by the deletion.
     {
         struct Golden { int s; double trim, base, drift; };
         const Golden kStd[] = {
@@ -630,9 +315,7 @@ int main() {
             {239, 238.948357614239, 248.06462302562679, -9.1162654113877934},
             {269, 254.59575439840492, 251.59589354298436, 2.9998608554205566},
             {299, 259.92717330374143, 253.47573661877223, 11.607739918779115}};
-        // mode 0/1 golden; mode 0 with shadow fed (fitted slack
-        // + pairs every second) must reproduce kStd exactly.
-        for (int variant = 0; variant < 3; ++variant) {
+        for (int variant = 0; variant < 2; ++variant) {
             const Golden* g = variant == 1 ? kFast : kStd;
             const double P = 16667;
             std::mt19937 rng(1);
@@ -640,7 +323,7 @@ int main() {
             display::ClockLock lock(0);
             if (variant == 1) lock.set_settle_mode(1);
             double slack = 12000, trim = 0;
-            int gi = 0, k = 0;
+            int gi = 0;
             for (int sec = 0; sec < 300; ++sec) {
                 std::vector<double> xs;
                 for (int i = 0; i < 60; ++i) {
@@ -649,16 +332,7 @@ int main() {
                     xs.push_back(std::fmod(slack + noise(rng) + P, P));
                 }
                 std::nth_element(xs.begin(), xs.begin() + 30, xs.end());
-                if (variant == 2) {
-                    std::vector<std::pair<uint64_t, uint64_t>> pairs;
-                    for (int i = 0; i < 60; ++i, ++k)
-                        pairs.push_back({uint64_t(1000000000.0 + k * 16667.0),
-                                         uint64_t(10030000.0 + k * 16667.0 * (1 - 160e-6))});
-                    lock.feed_pictures(pairs, true, 0);
-                    trim = lock.update(sec, xs[30], P, true, 0, xs[30] + 300);
-                } else {
-                    trim = lock.update(sec, xs[30], P);
-                }
+                trim = lock.update(sec, xs[30], P);
                 if (gi < 10 && sec == g[gi].s) {
                     CHECK(trim == g[gi].trim && lock.base_ppm() == g[gi].base &&
                           lock.drift_ppm() == g[gi].drift,
@@ -668,9 +342,6 @@ int main() {
                 }
             }
             CHECK(gi == 10, "golden variant %d all checkpoints", variant);
-            if (variant == 2)
-                CHECK(lock.fitmed_ema_us() > 250 && lock.fitmed_ema_us() < 350,
-                      "shadow fitmed EMA tracks fitted-median (%.0f)", lock.fitmed_ema_us());
         }
     }
     {
@@ -901,9 +572,9 @@ int main() {
         for (int sec = 0; sec < 30; ++sec) l7.update(sec, 100, 16667, true, 2);
         CHECK(!l7.settle_track(), "escape seconds never settle");
 
-        // Watchdog reset enters ACQUIRE; run 78 reseeds
-        // base/prior from the LSQ shadow rate, not
-        // clamp(trim) (that reseeded the trap flown).
+        // Watchdog reset enters ACQUIRE; run 87 reseeds
+        // base/prior from clamp(trim) wide (shadow reseed
+        // deleted - recovery path stated in report).
         // (The clamp watchdog cannot fire here: SCHED's
         // precision base walks off the clamp instead of
         // pinning - the off-target watchdog is the one that
@@ -914,11 +585,11 @@ int main() {
         for (int sec = 0; sec < 60 && !l8.diverged(); ++sec)
             l8.update(sec, 12748, 16667, true, 0);
         CHECK(l8.diverged() >= 1 && !l8.settle_track() &&
-              l8.prior_ppm() == 0 && l8.prior_sigma_ppm() == 150,
-              "watchdog enters ACQUIRE, prior from LSQ shadow (prior %.1f)",
+              l8.prior_sigma_ppm() == 150,
+              "watchdog enters ACQUIRE, wide prior (prior %.1f)",
               l8.prior_ppm());
 
-        // Copy/assign carry settle state, prior, metrics, shadow.
+        // Copy/assign carry settle state and prior.
         ClockLock l9 = settled_sched();
         l9.note_target_step(3000);
         l9.update(30, 4000, 16667, true, 2);
@@ -928,7 +599,6 @@ int main() {
         CHECK(copy.settle_state() == l9.settle_state() &&
               copy.prior_ppm() == l9.prior_ppm() &&
               copy.reacquire_count() == l9.reacquire_count() &&
-              copy.lsq_shadow_base_ppm() == l9.lsq_shadow_base_ppm() &&
               assigned.settle_state() == l9.settle_state() &&
               assigned.last_acq_s() == l9.last_acq_s(),
               "copy/assign carry SCHED state");
@@ -964,9 +634,8 @@ int main() {
         CHECK(std::fabs(ls.base_ppm() + 160) < 20,
               "base converges after release (%.1f)", ls.base_ppm());
         // Run 80 baseline: no saved rate -> -210/60 prior,
-        // trim/base seeded there, NOT estimated, shadow
-        // untrusted (baseline is logged centre, not a
-        // measurement of this boot).
+        // trim/base seeded there, NOT estimated (baseline is
+        // logged centre, not a measurement of this boot).
         ClockLock lb0(0);
         lb0.set_beam_race(true);
         lb0.set_settle_mode(2);
@@ -1031,21 +700,13 @@ int main() {
         lt.set_beam_race(true);          // beam target 4000
         lt.set_settle_mode(2);
         lt.seed_saved_rate(-160);
-        // LSQ shadow evidence: timestamps at true rate -160.
         std::mt19937 rng(5);
         std::normal_distribution<double> noise(0, 400);
         double min_trim = 0;
         for (int sec = 0; sec < 300; ++sec) {
-            std::vector<std::pair<uint64_t, uint64_t>> pairs;
-            for (int i = 0; i < 60; ++i) {
-                const uint64_t k = uint64_t(sec * 60 + i);
-                pairs.push_back({1000000000ULL + k * 16667ULL,
-                                 10030000ULL + uint64_t(k * 16667.0 * (1 - 160e-6))});
-            }
-            lt.feed_pictures(pairs, true, 2);
             // Median pinned at 6500 (err -2500) whatever trim does.
             const double trim = lt.update(sec, 6500 + noise(rng), 16667,
-                                          true, 2, 6500);
+                                          true, 2);
             min_trim = std::min(min_trim, trim);
         }
         std::printf("trap sim: min trim %.1f base %.1f traps %u diverged %u track %d\n",
@@ -1063,8 +724,8 @@ int main() {
     }
 
     {
-        // Run 79 poison guards: clamp saved rate not save-trusted,
-        // shadow not seeded from it; sane rate is.
+        // Run 79 poison guards: clamp saved rate not
+        // save-trusted; sane rate is.
         using display::ClockLock;
         ClockLock kp(0); kp.set_settle_mode(2); kp.seed_saved_rate(-298);
         CHECK(!kp.rate_trusted_for_save(), "clamp saved rate not trusted for save");

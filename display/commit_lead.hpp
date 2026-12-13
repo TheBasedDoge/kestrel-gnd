@@ -81,6 +81,18 @@ inline uint64_t commit_vblank_for_us(uint64_t last_vblank_us, uint64_t frame_us,
 // effectively ~8.7 ms at 540p; a downscaled one read as reached late,
 // which is the unsafe side. 0 where either height is unknown (the gate
 // refuses).
+// Double-vblank form (run 87 predicted vblank on the actual
+// period grid); 0 where geometry is unknown, as below.
+inline double beam_reach_us_d(double vblank_us, uint32_t source_row,
+                              uint32_t source_height, uint32_t panel_height,
+                              double row_time_us) {
+    if (!source_height || !panel_height || !(row_time_us > 0) ||
+        !(vblank_us > 0))
+        return 0;
+    const double panel_row = double(source_row) * double(panel_height) / double(source_height);
+    return vblank_us + panel_row * row_time_us;
+}
+
 inline uint64_t beam_reach_us(uint64_t vblank_us, uint32_t source_row,
                               uint32_t source_height, uint32_t panel_height,
                               double row_time_us) {
@@ -100,6 +112,40 @@ inline double commit_slack_us(uint64_t ready_us, double vblank_us, double refres
     const double t = double(ready_us) + double(lead_us);
     const double n = vblank_us + std::ceil((t - vblank_us) / refresh_us) * refresh_us;
     return n - t;
+}
+
+// Run 87: the same predictions on the ACTUAL (trim-derived)
+// period, display/panel_period.hpp. The integer versions above
+// extrapolate on the nominal grid: at trim -210 ppm the
+// predicted vblank drifts from the real beam ~210 us per second
+// of vblank age and sawtooths back on UI commits - a phantom
+// phase term inside every slack/margin/strip-phase sample.
+// These take the period as a double and return double us; the
+// cliff is still the hardware's 0.8 ms, not the lead.
+inline double commit_vblank_for_period_us(uint64_t last_vblank_us,
+                                          double period_us,
+                                          uint64_t now_us) {
+    if (!last_vblank_us || !(period_us > 0) || now_us < last_vblank_us ||
+        now_us - last_vblank_us > 1000000)
+        return 0;
+    double next = double(last_vblank_us) +
+                  (std::floor(double(now_us - last_vblank_us) / period_us) +
+                   1.0) * period_us;
+    if (next - double(now_us) < double(kCommitCliffUs)) next += period_us;
+    return next;
+}
+
+inline double commit_deadline_period_us(uint64_t last_vblank_us,
+                                        double period_us, uint64_t now_us,
+                                        uint64_t lead_us) {
+    if (!last_vblank_us || !(period_us > 0) || now_us < last_vblank_us ||
+        now_us - last_vblank_us > 1000000)
+        return 0;
+    const double next = double(last_vblank_us) +
+                        (std::floor(double(now_us - last_vblank_us) /
+                                    period_us) +
+                         1.0) * period_us;
+    return next > double(lead_us) ? next - double(lead_us) : 0;
 }
 
 }  // namespace display

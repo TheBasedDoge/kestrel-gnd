@@ -141,16 +141,9 @@ inline constexpr Setting<int> phase_auto{"phase_auto", 0};
 // and the menu mirrors the dial back here (1 only at +3) so a
 // rollback build reads the phase it understands.
 inline constexpr Setting<int> front_phase{"front_phase", 0};
-// Estimator (DISPLAY > ADVANCED, run 30): which camera-rate/phase
-// estimator the panel clock lock runs. 0 CURRENT is today's stack
-// (5 s fit over per-second median slack, blended, drift term) and
-// the default. 1 LSQ-4S is least squares over the last 4 s of
-// per-picture camera timestamps (display/lsq_estimator.hpp): rate
-// from the fit (clamped +-300 ppm), phase from the fitted line,
-// Camera Lock anchor from the fit when it engages. The fit runs
-// in shadow either way and the screen-lock line logs its settle
-// state, so the A/B compares settle time, pacing and glass on
-// the same log fields. Applies live within a second.
+// Estimator: CURRENT only. LSQ-4S deleted run 87 (actuation,
+// shadow and SCHED-base reseed); key kept so old settings files
+// load, stored non-zero loudly rewritten 0 at startup.
 inline constexpr Setting<int> estimator_mode{"estimator_mode", 0};
 // Tear Fallback (DISPLAY > ADVANCED, run 32): the degraded
 // fallback that suspends beam racing into whole-picture timing
