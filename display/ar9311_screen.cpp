@@ -606,8 +606,6 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<int> settle_mode_{0};
     // SCHED event-line counters last logged (tick thread).
     unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0;
-    uint64_t safety_loosen_until_us_ = 0;  // run92 safety latch
-    unsigned safety_loosen_logged_ = 0;
     int late_prev_state_ = -1;
     unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0;
     // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
@@ -1096,10 +1094,6 @@ class Ar9311Screen final : public PlaneScreen {
                       slack_floor_.level_us(), late_off)
                 : display::effective_beam_target_us(
                       slack_floor_.level_us(), front, phase_ms);
-            // Run 92 safety latch: severe/repeat/degraded only
-            // raises target to 6 ms for 60 s, never tightens.
-            if (now < safety_loosen_until_us_)
-                eff = std::max(eff, display::kBeamSlackLooseUs);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
             if (eff != beam_target_applied_) {
@@ -1655,7 +1649,6 @@ class Ar9311Screen final : public PlaneScreen {
                     lin.inner_settled =
                         (settle_mode_.load() != 2 ||
                          clock_lock_.settle_track()) &&
-                        now >= safety_loosen_until_us_ &&
                         clock_lock_.slope_freeze_s() == 0;
                     lin.manual_phase_ms = phase_target_ms_.load();
                     lin.window_valid = lw60.valid;
@@ -1665,13 +1658,6 @@ class Ar9311Screen final : public PlaneScreen {
                     lin.severe_win = severe_win_;
                     lin.repeat_pct = repeat_pct;
                     lin.pacing_sd_us = pacing.sd_us;
-                    if (severe_win_ >= display::LateTarget::kSevereSafetyWin ||
-                        repeat_pct >= display::LateTarget::kRepeatSafetyPct) {
-                        if (now >= safety_loosen_until_us_)
-                            printf("display: SAFETY LOOSEN target floor 6.0 ms 60 s severe %u repeat %.1f%% - safety only raises, Late freeze/ramp (run 92)\n",
-                                   severe_win_, repeat_pct);
-                        safety_loosen_until_us_ = now + 60000000ULL;
-                    }
                     lout = late_target_.tick(lin);
                     // Freeze discards window (run92): entering
                     // holding from actuating segments samples so
@@ -1688,10 +1674,7 @@ class Ar9311Screen final : public PlaneScreen {
                         late_mode_pct_.store(0);
                         printf("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
                                lout.hold_reason);
-                    } else if (lout.state ==
-                               display::LateTarget::State::SafetyRaise) {
-                        printf("display: late target SAFETY RAISE offset %+.0f us severe %u repeat %.1f%% - lowering paused 60 s (run 90)\n",
-                               lout.offset_us, severe_win_, repeat_pct);
+                    } else if (false) {
                     } else if (lout.clamp_hit) {
                         printf("display: late target CLAMP hit offset %+.0f us hits %u (run 90)\n",
                                lout.offset_us, late_target_.clamp_hits());
@@ -1723,7 +1706,7 @@ class Ar9311Screen final : public PlaneScreen {
                        lout.hold_reason[0] ? ")" : "",
                        lout.offset_us, lout.delta_us, lout.error_pp,
                        lout.deadband_pp, late_target_.clamp_hits(),
-                       late_target_.safety_raises(),
+                       0,  // safety kickback deleted
                        late_target_.freeze_cycles(),
                        lw60.depth_mean_us, lw60.depth_p90_us,
                        lw60.valid ? 1 : 0, lw60.total, lw60.adopted,

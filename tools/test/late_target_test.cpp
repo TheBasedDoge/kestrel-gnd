@@ -76,20 +76,16 @@ int main() {
         in.window_valid = false; in.fill = 0;
         in.severe_win = 25;
         auto o = lt.tick(in);
-        CHECK(o.state == LateTarget::State::SafetyRaise &&
-              o.offset_us == 2000 && lt.safety_raises() == 1,
-              "safety raise");
+        CHECK(o.offset_us == 1500, "severe log-only no kickback");
         in = good(); in.now_s += 10; in.late_frac = 0.0;
         o = lt.tick(in);
-        CHECK(o.state == LateTarget::State::Holding &&
-              o.offset_us == 2000, "safety pause blocks lowering");
+        CHECK(o.offset_us == 1450, "lowering not paused");
         in.now_s += 61;
         o = lt.tick(in);
-        CHECK(o.offset_us == 1950, "lowering resumes after pause");
+        CHECK(o.offset_us == 1400, "lowering continues");
         in = good(); in.repeat_pct = 20; in.now_s += 5;
         o = lt.tick(in);
-        CHECK(o.state == LateTarget::State::SafetyRaise,
-              "repeat safety");
+        CHECK(o.offset_us == 1400, "repeat log-only no kickback");
     }
     {   // Clamp watchdog + link loss + mode reset.
         LateTarget lt; lt.set_mode(2);
@@ -106,7 +102,7 @@ int main() {
     {   // Run92 safety once/episode, disturbance freeze no disarm.
         LateTarget lt; lt.set_mode(2);
         for(int i=0;i<5;++i){auto in=good(); in.now_s=1000+i*5; in.severe_win=25; lt.tick(in);}
-        CHECK(lt.safety_raises()==1 && lt.offset_us()==500, "safety ratchet");
+        CHECK(lt.offset_us()==0, "severe no kickback");
         LateTarget lf; lf.set_mode(2);
         for(int i=0;i<10;++i){auto in=good(); in.now_s=2000+i*5; in.inner_settled=false; lf.tick(in);
             in.inner_settled=true; lf.tick(in);}
