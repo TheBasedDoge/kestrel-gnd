@@ -11,7 +11,7 @@
 // loss reverts to manual point and requires re-arm.
 //
 // Ownership: CURRENT/SCHED trim owns inner phase/slope;
-// slack-floor walk owns base beam level; this integral owns
+// constant 6 ms base (walk tightening deleted run92); this integral owns
 // only a slow offset on that level in TEAR front mode; Tear
 // Fallback owns suspension. Freeze outside settled inner
 // state. Candidates 1/2/5% (Alex toggle), chosen
@@ -81,6 +81,7 @@ struct LateTarget {
         mode_pct_ = valid_late_target_pct(pct) ? pct : 0;
         offset_us_ = 0; safety_pause_until_s_ = 0;
         clamp_ticks_ = 0; freeze_cycles_ = 0; was_holding_ = false;
+        disarm_ramp_ = false; safety_episode_ = false;
     }
     // Link loss: revert manual point, require re-arm.
     void link_loss() { set_mode(0); }
@@ -101,20 +102,32 @@ struct LateTarget {
             ? std::sqrt(target * (1 - target) / in.total) : 0.01;
         out.deadband_pp = std::max(0.5, 3.0 * sigma * 100.0);
         auto disarm = [&](const char* why) {
-            out.state = State::WatchdogDisarm; out.disarm = true;
-            out.hold_reason = why; out.delta_us = -offset_us_;
-            offset_us_ = 0; mode_pct_ = 0; out.offset_us = 0;
+            // Run 92: ramp offset to 0 at slew, never step
+            // (step revert re-entered ACQUIRE).
+            disarm_ramp_ = true;
+            out.state = State::WatchdogDisarm;
+            out.hold_reason = why;
+            const double before = offset_us_;
+            offset_us_ += std::clamp(-offset_us_, -kSlewUsPerTick, kSlewUsPerTick);
+            out.delta_us = offset_us_ - before;
+            out.offset_us = offset_us_;
+            if (offset_us_ == 0) { out.disarm = true; mode_pct_ = 0; disarm_ramp_ = false; }
             return out;
         };
+        if (disarm_ramp_) return disarm("watchdog-ramp");
         // Watchdog: late far above target while offset went
         // toward less slack = sign/fighting failure.
         if (in.window_valid && in.fill >= kMinFill &&
             in.late_frac > target + 0.02 && offset_us_ < 0)
             return disarm("late>+2pp-with-negative-offset");
         // Safety independent: severe/repeat raise at once.
-        if (in.tear_racing && !in.degraded &&
+        const bool safety_pressure = in.tear_racing && !in.degraded &&
             (in.severe_win >= kSevereSafetyWin ||
-             in.repeat_pct >= kRepeatSafetyPct)) {
+             in.repeat_pct >= kRepeatSafetyPct);
+        if (!safety_pressure && in.now_s >= safety_pause_until_s_)
+            safety_episode_ = false;
+        if (safety_pressure && !safety_episode_) {
+            safety_episode_ = true;
             const double before = offset_us_;
             offset_us_ = std::min(offset_us_ + kSafetyRaiseUs,
                                   kOffsetClampUs);
@@ -127,13 +140,18 @@ struct LateTarget {
             if (out.clamp_hit) ++clamp_hits_;
             return out;
         }
-        auto hold = [&](const char* why) {
-            if (!was_holding_) { ++freeze_cycles_; was_holding_ = true; }
+        auto hold = [&](const char* why, bool count_cycle = false) {
+            // Disturbance freezes (jump/degraded/inner/window)
+            // never count toward watchdog: crash x3 must not
+            // disarm. Only oscillation (safety-pause cycles).
+            if (!was_holding_ && count_cycle) ++freeze_cycles_;
+            was_holding_ = true;
             if (freeze_cycles_ > kMaxFreezeCycles)
                 return disarm("freeze-cycles>3");
             out.state = State::Holding; out.hold_reason = why;
             out.offset_us = offset_us_; return out;
         };
+        if (safety_pressure) return hold("safety-episode");
         if (!in.tear_racing) return hold("not-tear-racing");
         if (in.degraded) return hold("degraded");
         if (!in.inner_settled) return hold("inner-not-settled");
@@ -151,7 +169,7 @@ struct LateTarget {
                 kGainUsPerPpTick,
             -kSlewUsPerTick, kSlewUsPerTick);
         if (delta < 0 && in.now_s < safety_pause_until_s_)
-            return hold("safety-pause");
+            return hold("safety-pause", true);
         const double before = offset_us_;
         offset_us_ = std::clamp(offset_us_ + delta,
                                 -kOffsetClampUs, kOffsetClampUs);
@@ -172,7 +190,7 @@ struct LateTarget {
     double offset_us_ = 0, safety_pause_until_s_ = 0;
     unsigned clamp_hits_ = 0, safety_raises_ = 0;
     unsigned clamp_ticks_ = 0, freeze_cycles_ = 0;
-    bool was_holding_ = false;
+    bool was_holding_ = false, disarm_ramp_ = false, safety_episode_ = false;
 };
 
 inline double late_effective_target_us(double level_us,

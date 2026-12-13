@@ -403,7 +403,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // target. Applies live - raising it above the current target
         // raises the target at once; lowering it only permits future
         // earned step-downs.
-        receiver.screen->set_slack_floor_us(4000);  // sub-4 floors deleted run 88 (540 dropped)
+        receiver.screen->set_slack_floor_us(6000);  // run92 constant, tightening deleted
         // Phase Target: session-only bench override (run 88),
         // default 0 every power cycle; persisted dial tombstone-
         // rewritten above. Escape-zone extremes labelled in menu.
@@ -708,7 +708,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string("Commit lead fixed 2.0 ms internal (run 87 prune; TEAR phase geometry, gated/UI deadline)");
             }
             if(id=="slack_floor" || id=="span_target" || id=="phase_auto") {
-                return std::string("Deleted run 88: slack floor fixed 4.0 ms, Span Target and Phase AUTO pricing gone");
+                return std::string("Deleted: slack walk tightening gone run92, constant 6.0 ms safety-loosen only, Span/AUTO pricing gone");
             }
             if(id=="late_target") {
                 if(value != 0 && value != 1 && value != 2 && value != 5)
@@ -1058,7 +1058,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=%d slack-floor=4000fixed slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=%d slack-constant=6000 safety-loosen-only slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
@@ -1067,7 +1067,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                   settings.get(radio::setting::ar8030_strips),
                   settings.get(radio::setting::ar8030_early_strip_frac),
                   codec_clock_split::name(codec),codec_clock_split::air_mhz(codec),codec_clock_split::goggle_mhz(codec),decode_defer::codec_clock_actual_mhz().load());
-                  printf("phase ownership: CURRENT/SCHED trim owns inner phase/slope; slack-floor walk owns base beam level; late-%% integral (session gated, default off) owns only slow offset on that level in TEAR with manual Phase 0; tear-fallback owns suspension; whole-picture slack-target owns non-racing; AUTO/Span pricing deleted; manual phase session bench only; Camera Lock pruned; air-LSQ constancy only\n"); }
+                  printf("phase ownership: CURRENT/SCHED trim owns slope/inner phase to constant 6ms target; Late Target (armed TEAR Phase0) sole slow offset mover; safety severe/repeat/degraded only raises to 6ms or suspends, never tightens; jump offset pulse slope frozen no ACQUIRE; manual Phase bench override disarms Late; AUTO/Span/slack-walk tightening deleted; Camera Lock pruned; air-LSQ constancy only\n"); }
               was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.
             telemetry.mcs = telemetry.connected ? state.link.rx_mcs_val : -1;
@@ -1143,10 +1143,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             auto& slack_floor_control=model.backend.controls["slack_floor"];
             slack_floor_control={}; slack_floor_control.known=true;
             slack_floor_control.enabled=false;
-            slack_floor_control.reason="Fixed 4.0 ms (run 88): sub-4 floors were 540p-only, 540 dropped.";
-            slack_floor_control.value=4000;
-            slack_floor_control.text="4.0 ms fixed";
-            slack_floor_control.choices={{4000,"4.0 ms fixed"}};
+            slack_floor_control.reason="Constant 6.0 ms (run 92): tightening walk deleted, safety loosen only.";
+            slack_floor_control.value=6000;
+            slack_floor_control.text="6.0 ms constant";
+            slack_floor_control.choices={{6000,"6.0 ms constant"}};
             auto& phase_target_control=model.backend.controls["phase_target"];
             phase_target_control={}; phase_target_control.known=true;
             // TEAR front-buffer only (run 36): gated/OFF ignore

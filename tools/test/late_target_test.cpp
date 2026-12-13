@@ -94,7 +94,7 @@ int main() {
     {   // Clamp watchdog + link loss + mode reset.
         LateTarget lt; lt.set_mode(2);
         LateTarget::Input in;
-        for(int i=0;i<80;++i){ in=good(); in.now_s=100+i*5; lt.tick(in); }
+        double prev=0; for(int i=0;i<220;++i){ in=good(); in.now_s=100+i*5; auto o=lt.tick(in); CHECK(std::fabs(o.delta_us)<=500,"disarm step"); if(o.state==LateTarget::State::WatchdogDisarm) CHECK(std::fabs(o.delta_us)<=50,"disarm ramp step"); prev=o.offset_us; } (void)prev;
         CHECK(lt.mode_pct()==0 && lt.offset_us()==0 &&
               lt.clamp_hits()>=1, "clamp watchdog disarms");
         lt.set_mode(5); lt.tick(good());
@@ -102,6 +102,15 @@ int main() {
         CHECK(lt.mode_pct()==0 && lt.offset_us()==0, "link loss reverts");
         lt.set_mode(99);
         CHECK(lt.mode_pct() == 0, "invalid mode off");
+    }
+    {   // Run92 safety once/episode, disturbance freeze no disarm.
+        LateTarget lt; lt.set_mode(2);
+        for(int i=0;i<5;++i){auto in=good(); in.now_s=1000+i*5; in.severe_win=25; lt.tick(in);}
+        CHECK(lt.safety_raises()==1 && lt.offset_us()==500, "safety ratchet");
+        LateTarget lf; lf.set_mode(2);
+        for(int i=0;i<10;++i){auto in=good(); in.now_s=2000+i*5; in.inner_settled=false; lf.tick(in);
+            in.inner_settled=true; lf.tick(in);}
+        CHECK(lf.mode_pct()==2, "disturbance freeze disarmed");
     }
     if (fails) { std::printf("%d fails\n", fails); return 1; }
     std::printf("late_target_test PASS\n");

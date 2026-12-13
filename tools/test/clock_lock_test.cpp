@@ -522,8 +522,8 @@ int main() {
         CHECK(l1.settle_track() && l1.reacquire_count() == 0,
               "single jitter second does not re-enter");
         for (int sec = 32; sec < 35; ++sec) l1.update(sec, 7000, 16667, true, 2);
-        CHECK(!l1.settle_track() && l1.reacquire_count() == 1,
-              "3 sustained far seconds re-enter");
+        CHECK(l1.settle_track() && l1.reacquire_count() == 0,
+              "run92 sustained far/jump never automatic ACQUIRE");
         ClockLock l2 = settled_sched();
         for (int sec = 30; sec < 40; ++sec) l2.update(sec, 4000, 16667, true, 0);
         CHECK(l2.settle_track() && l2.reacquire_count() == 0,
@@ -673,8 +673,8 @@ int main() {
         for (int sec = 0; sec < 30; ++sec) lg.update(sec, 4000, 16667, true, 2);
         lg.update(40, 8000, 16667, true, 2);  // 11 s gap
         CHECK(lg.estimated() && std::fabs(lg.base_ppm() + 160) < 5 &&
-              std::fabs(lg.prior_ppm() + 160) < 5 && !lg.settle_track(),
-              "gap rearm preserves base as prior, re-acquires (base %.1f)", lg.base_ppm());
+              std::fabs(lg.prior_ppm() + 160) < 5 && lg.settle_track(),
+              "run92 gap resume TRACK base preserved (base %.1f)", lg.base_ppm());
     }
 
 
@@ -761,6 +761,63 @@ int main() {
                     lr.acq_qualified_s());
         CHECK(track_s >= 0 && track_s <= 50,
               "run89 replay TRACK/give-up bounded (%d s)", track_s);
+    }
+
+    {
+        // Run 92 crash/rearm in-link jump x3 identical: settle
+        // TRACK, median slack steps -3 ms (IDR/scene/resends,
+        // link continuous). Jump detector actuates offset
+        // pulse, base/slope frozen, no ACQUIRE, trim swing
+        // bounded, correction decays, slack recovers.
+        using display::ClockLock;
+        double first_corr = 0;
+        for (int trial = 0; trial < 3; ++trial) {
+            ClockLock j(-190);
+            j.set_beam_race(true); j.set_beam_target_us(6000);
+            j.set_settle_mode(2); j.seed_saved_rate(-190);
+            double slack = 9600;  // err -3.6ms, acquire moves it
+            // Drive slack physically: dslack = trim - camera(-190)
+            for (int sec = 0; sec < 90; ++sec) {
+                double trim = j.update(sec, slack, 16667, true, 2);
+                slack += (trim - (-190));
+                slack = std::fmod(slack + 16667, 16667);
+            }
+            CHECK(j.settle_track(), "jump trial %d not TRACK pre-jump", trial);
+            const double base0 = j.base_ppm();
+            const unsigned reacq0 = j.reacquire_count();
+            slack -= 3000;  // crash/rearm ready step, link up
+            double max_trim_dev = 0;
+            for (int sec = 90; sec < 210; ++sec) {
+                double trim = j.update(sec, slack, 16667, true, 2);
+                max_trim_dev = std::max(max_trim_dev, std::fabs(trim - base0));
+                slack += (trim - (-190));
+                slack = std::fmod(slack + 16667, 16667);
+                CHECK(j.settle_track(), "jump trial %d entered ACQUIRE sec %d", trial, sec);
+                if (sec < 105)
+                    CHECK(std::fabs(j.base_ppm() - base0) < 5,
+                          "jump slope/base moved %.1f -> %.1f sec %d", base0, j.base_ppm(), sec);
+            }
+            std::printf("jump trial %d: jumps %u innov %.0f corr %.0f base %.1f->%.1f maxdev %.0f slack %.0f reacq %u\n",
+                        trial, j.jump_count(), j.last_jump_innov_us(),
+                        j.jump_correction_us(), base0, j.base_ppm(),
+                        max_trim_dev, slack, j.reacquire_count());
+            CHECK(j.jump_count() >= 1, "jump not detected trial %d", trial);
+            CHECK(j.reacquire_count() == reacq0, "jump caused reacquire");
+            CHECK(max_trim_dev < 180, "jump trim swing %.0f", max_trim_dev);
+            CHECK(std::fabs(slack - 6000) < 1200, "jump slack not recovered %.0f", slack);
+            if (trial == 0) first_corr = j.jump_correction_us();
+            else CHECK(std::fabs(j.jump_correction_us() - first_corr) < 1,
+                       "repeated jump not identical");
+        }
+        // Far err sustained in TRACK: no automatic ACQUIRE.
+        ClockLock f(-190); f.set_beam_race(true);
+        f.set_beam_target_us(6000); f.set_settle_mode(2);
+        f.seed_saved_rate(-190);
+        for (int sec = 0; sec < 60; ++sec) f.update(sec, 6000, 16667, true, 2);
+        // force TRACK-ish then far slack (gradual, no jump)
+        for (int sec = 60; sec < 120; ++sec)
+            f.update(sec, 6000 - (sec - 60) * 80.0, 16667, true, 2);
+        CHECK(f.reacquire_count() == 0, "far err automatic reacquire %u", f.reacquire_count());
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

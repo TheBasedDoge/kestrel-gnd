@@ -44,6 +44,24 @@ class ClockLock {
     // settled.
     enum class SettleMode { Standard = 0, Fast = 1, Sched = 2 };
     enum class AcqState { Track = 0, Acquire = 1 };
+    enum class AcqReason { None = 0, ColdStart, OperatorMode,
+        OperatorTargetStep, OperatorConfig, Watchdog, Reset,
+        GapResumeTrack };
+    static const char* acq_reason_name(AcqReason r) {
+        switch (r) {
+            case AcqReason::ColdStart: return "cold-start";
+            case AcqReason::OperatorMode: return "operator-mode";
+            case AcqReason::OperatorTargetStep: return "operator-target-step";
+            case AcqReason::OperatorConfig: return "operator-config";
+            case AcqReason::Watchdog: return "watchdog";
+            case AcqReason::Reset: return "reset";
+            case AcqReason::GapResumeTrack: return "gap-resume-track";
+            default: return "none";
+        }
+    }
+    static constexpr double kJumpInnovUs = 1200.0;
+    static constexpr double kJumpDriftCapPpm = 100.0;
+    static constexpr unsigned kSlopeFreezeS = 15;
     // Off-target deadline scaled by drift authority (run 34): the
     // drift term can move slack at most max_drift ppm = us/s, so
     // correcting |err| takes at least |err|/max_drift seconds; the
@@ -160,6 +178,9 @@ class ClockLock {
           prior_released_count_(o.prior_released_count_),
           stale_prior_streak_(o.stale_prior_streak_),
           acq_trap_count_(o.acq_trap_count_), acq_giveup_(o.acq_giveup_),
+          jump_count_(o.jump_count_), last_jump_innov_us_(o.last_jump_innov_us_),
+          jump_correction_us_(o.jump_correction_us_), slope_freeze_s_(o.slope_freeze_s_),
+          acq_reason_(o.acq_reason_),
           base_move_ppm_(o.base_move_ppm_),
           last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_),
           last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_),
@@ -168,8 +189,7 @@ class ClockLock {
         beam_race_.store(o.beam_race_.load());
         settle_mode_.store(o.settle_mode_.load());
         pending_target_step_us_.store(o.pending_target_step_us_.load());
-        reacquire_requested_.store(o.reacquire_requested_.load());
-    }
+            }
     ClockLock& operator=(const ClockLock& o) {
         if (this == &o) return *this;
         c_ = o.c_;
@@ -195,7 +215,6 @@ class ClockLock {
         last_watchdog_count_s_ = o.last_watchdog_count_s_;
         settle_mode_.store(o.settle_mode_.load());
         pending_target_step_us_.store(o.pending_target_step_us_.load());
-        reacquire_requested_.store(o.reacquire_requested_.load());
         settle_state_ = o.settle_state_; last_mode_seen_ = o.last_mode_seen_;
         last_err_us_ = o.last_err_us_; have_err_ = o.have_err_;
         err_ema_us_ = o.err_ema_us_; err_ema_valid_ = o.err_ema_valid_;
@@ -208,6 +227,9 @@ class ClockLock {
         prior_released_count_ = o.prior_released_count_;
         stale_prior_streak_ = o.stale_prior_streak_;
         acq_trap_count_ = o.acq_trap_count_; acq_giveup_ = o.acq_giveup_;
+        jump_count_ = o.jump_count_; last_jump_innov_us_ = o.last_jump_innov_us_;
+        jump_correction_us_ = o.jump_correction_us_; slope_freeze_s_ = o.slope_freeze_s_;
+        acq_reason_ = o.acq_reason_;
         base_move_ppm_ = o.base_move_ppm_;
         return *this;
     }
@@ -258,7 +280,32 @@ class ClockLock {
             // the median by ms in one second - no crystal does that.
             // Clear the fit window so the step cannot read as a
             // ~1000 ppm slope; base_ itself is kept.
-            if (std::fabs(d) > 4000) {
+            // Run 92 in-link jump detector (crash/rearm is NOT
+            // link loss: encoder IDR/scene/bitrate/RF resends
+            // step ready times while link stays up). Median
+            // slack innovation vs expected drift movement:
+            // a step is offset, never slope (Alex). Segment
+            // fit history, freeze base/slope, seed prior from
+            // kept base, and actuate offset correction as a
+            // bounded trim pulse in TRACK (below). No
+            // ACQUIRE entry solely on disturbance.
+            const double innov = d - drift_ppm_ * dt;
+            const bool near_edge = slack_us < refresh_us * 0.15 ||
+                                   slack_us > refresh_us * 0.85;
+            if (estimated_ && (!sched() || settle_state_ == AcqState::Track) && !near_edge &&
+                std::fabs(innov) > kJumpInnovUs) {
+                ++jump_count_;
+                last_jump_innov_us_ = innov;
+                // Slack fell (ready later): correction adds
+                // slack back, positive trim pulse. Clamp.
+                jump_correction_us_ = std::clamp(
+                    jump_correction_us_ - innov, -4000.0, 4000.0);
+                slope_freeze_s_ = kSlopeFreezeS;
+                history_.clear();
+                if (sched()) seed_prior(base_, 40);
+                err_ema_valid_ = false;
+                far_streak_ = 0;
+            } else if (std::fabs(d) > 4000) {
                 history_.clear();
                 if (sched() && estimated_) seed_prior(base_, 40);
             }
@@ -318,7 +365,7 @@ class ClockLock {
             // from clamp(trim) with a wide prior; ACQUIRE
             // re-earns it from qualified medians.
             base_ = std::clamp(trim_, -300.0, 300.0);
-            if (sched()) { seed_prior(base_, 150); enter_acquire(); }
+            if (sched()) { seed_prior(base_, 150); enter_acquire(AcqReason::Watchdog); }
             clamp_s_ = off_target_s_ = suppress_s_ = 0;
             ++diverged_;
         }
@@ -340,12 +387,11 @@ class ClockLock {
                         seed_prior(estimated_ ? base_ : trim_,
                                    estimated_ ? 40 : 150);
                     if (!have_err_ || std::fabs(last_err_us_) > 2500)
-                        enter_acquire();
+                        enter_acquire(AcqReason::OperatorMode);
                     else settle_state_ = AcqState::Track;
                 }
             }
             const double step = pending_target_step_us_.exchange(0);
-            const bool reacquire = reacquire_requested_.exchange(false);
             if (sched() && std::fabs(step) > 1000 &&
                 settle_state_ == AcqState::Acquire) {
                 // Run 90: known target step (slack-floor walk
@@ -355,10 +401,15 @@ class ClockLock {
                 err_ema_valid_ = false;
                 trap_grace_s_ = 10;
             }
-            if (sched() && (std::fabs(step) > 1000 || reacquire) &&
+            // Operator target step only (manual Phase bench /
+            // slack target dial). Automatic movers are deleted
+            // run 92 (slack walk tightening gone, Late slew
+            // <=50 us/tick under bar): no automatic ACQUIRE
+            // from TRACK.
+            if (sched() && std::fabs(step) > 1000 &&
                 settle_state_ == AcqState::Track) {
                 ++reacquire_count_;
-                enter_acquire();
+                enter_acquire(AcqReason::OperatorTargetStep);
             }
         }
         history_.push_back({t, phase_ - integral_});
@@ -367,7 +418,8 @@ class ClockLock {
         const double keep_s = sched() ? 30.0 : c_.window_s;
         while (!history_.empty() && t - history_.front().t > keep_s) history_.pop_front();
         base_move_ppm_ = 0;
-        if (sched() && settle_state_ == AcqState::Acquire) {
+        if (slope_freeze_s_ > 0) --slope_freeze_s_;  // jump: slope frozen, offset only
+        else if (sched() && settle_state_ == AcqState::Acquire) {
             // Precision-weighted base (run 74): prior and fit
             // combined by 1/sigma^2, recomputed from the prior
             // each second (sliding windows are correlated;
@@ -580,12 +632,11 @@ class ClockLock {
                     if (++giveup_clear_streak_ >= 10)
                         acq_giveup_ = false;
                 } else giveup_clear_streak_ = 0;
-                if (!acq_giveup_ && std::fabs(raw_err) > 2500) {
-                    if (++far_streak_ >= 3) {
-                        ++reacquire_count_;
-                        enter_acquire();
-                    }
-                } else far_streak_ = 0;
+                // Run 92: sustained far err in TRACK never
+                // re-enters ACQUIRE automatically. Jump offset
+                // pulse + Standard drift correct it; watchdog
+                // divergence is the only automatic recovery.
+                far_streak_ = 0;
             }
         }
         last_err_us_ = raw_err;
@@ -642,11 +693,25 @@ class ClockLock {
         }
         const double room = std::sqrt(2 * slew * std::fabs(err)) * 0.7;
         drift = std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
-        drift_ppm_ = drift;
+        // Jump offset pulse: bounded trim deviation integrating
+        // the stepped phase back, base/slope untouched. Cap
+        // 100 ppm, correction decays by actual trim deviation.
+        double jump_drift = 0;
+        if (jump_correction_us_ != 0) {
+            jump_drift = std::clamp(jump_correction_us_ * 0.1,
+                                    -kJumpDriftCapPpm, kJumpDriftCapPpm);
+            jump_correction_us_ -= jump_drift * dt;
+            if (std::fabs(jump_correction_us_) < 10)
+                jump_correction_us_ = 0;
+        }
+        drift_ppm_ = drift + jump_drift;
         if (std::fabs(drift) >= max_drift) ++drift_cap_hits_;
-        const double want = clamp_trim((estimated_ ? base_ : trim_) + drift);
+        const double want = clamp_trim((estimated_ ? base_ : trim_) + drift + jump_drift);
         const bool far = std::fabs(want - trim_) > c_.fine_band_ppm;
         step = (far ? slew : fine_slew) * dt;
+        if (jump_drift != 0)
+            step = std::max(step, std::clamp(0.5 * std::fabs(want - trim_),
+                                             2.0, 40.0) * dt);
         trim_ += std::clamp(want - trim_, -step, step);
         return trim_;
     }
@@ -690,6 +755,11 @@ class ClockLock {
     int last_acq_s() const { return last_acq_s_; }
     double overshoot_us() const { return overshoot_us_; }
     unsigned reacquire_count() const { return reacquire_count_; }
+    unsigned jump_count() const { return jump_count_; }
+    double last_jump_innov_us() const { return last_jump_innov_us_; }
+    double jump_correction_us() const { return jump_correction_us_; }
+    unsigned slope_freeze_s() const { return slope_freeze_s_; }
+    AcqReason acq_reason() const { return acq_reason_; }
     unsigned settle_events() const { return settle_events_; }
     bool prior_valid() const { return prior_valid_; }
     double prior_ppm() const { return prior_ppm_; }
@@ -706,15 +776,8 @@ class ClockLock {
                !pending_target_step_us_.compare_exchange_weak(cur, step_us)) {
         }
     }
-    // Phase AUTO setpoint steps are slew-limited (<=0.5 ms), under
-    // the >1 ms target-step re-acquire bar above, but they are
-    // known deliberate steps: without ACQUIRE, Standard tracking
-    // gain would take ~50 s to slew 0.5 ms and the outer loop
-    // would judge the slew, not the setpoint. It freezes in
-    // ACQUIRE, so this cannot fight the inner loop.
-    // Screen thread (the AUTO tick) or menu thread; consumed at
-    // the next qualified second. No-op outside SCHED TRACK.
-    void request_reacquire() { reacquire_requested_.store(true); }
+    // request_reacquire deleted run 92: no caller, automatic
+    // ACQUIRE from TRACK is banned (operator/watchdog/cold only).
     // Pipeline config change (run 82): geometry/span stepped.
     // Median history straddles two populations - clear it; SCHED
     // re-acquires from the kept base/prior (crystal unchanged).
@@ -722,7 +785,7 @@ class ClockLock {
     void note_config_change() {
         history_.clear();
         err_ema_valid_ = false;
-        if (sched()) enter_acquire();
+        if (sched()) enter_acquire(AcqReason::OperatorConfig);
     }
     // Saved default rate at screen start (SCHED): base and
     // trim seed from it estimated, prior sigma 30 - the
@@ -740,7 +803,7 @@ class ClockLock {
         base_ = trim_ = kBaselineRatePpm;
         estimated_ = false;
         seed_prior(base_, kBaselineSigmaPpm);
-        enter_acquire();
+        enter_acquire(AcqReason::ColdStart);
     }
     void seed_saved_rate(double ppm) {
         base_ = trim_ = clamp_trim(ppm);
@@ -750,7 +813,7 @@ class ClockLock {
         const bool trusted = std::fabs(ppm) < 290;
         estimated_ = true;  // caller vetted; prior distrusts clamp
         seed_prior(base_, trusted ? 30 : 150);
-        enter_acquire();
+        enter_acquire(AcqReason::ColdStart);
     }
     bool rate_trusted_for_save() const {
         return estimated_ && std::fabs(base_) < 290;
@@ -773,7 +836,12 @@ class ClockLock {
             estimated_ = false;
             seed_prior(base_, 150);
         } else seed_prior(base_, 40);
-        enter_acquire();
+        // Run 92: gap/camlock resume holds trim/base in TRACK,
+        // slope frozen briefly, never ACQUIRE hunting.
+        settle_state_ = AcqState::Track;
+        acq_reason_ = AcqReason::GapResumeTrack;
+        slope_freeze_s_ = kSlopeFreezeS;
+        jump_correction_us_ = 0;
     }
     // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
     // live: the beam one while racing, the whole-picture one otherwise.
@@ -801,7 +869,7 @@ class ClockLock {
         // SCHED: cold prior = trim (sigma 150), enter ACQUIRE.
         // Inert in other cells.
         seed_prior(std::clamp(trim_, -300.0, 300.0), 150);
-        enter_acquire();
+        enter_acquire(AcqReason::Reset);
         have_err_ = false;
         err_ema_valid_ = false;
         have_ = false;
@@ -810,6 +878,7 @@ class ClockLock {
         clamp_s_ = off_target_s_ = suppress_s_ = 0;
         history_.clear();
         updates_ = 0;
+        jump_correction_us_ = 0; slope_freeze_s_ = 0;
     }
     // The camera's rate known already (an air unit seen before): the trim
     // goes there at the slew, not in a step, and the phase with it. Later
@@ -855,7 +924,8 @@ class ClockLock {
         prior_released_ = false;
         stale_prior_streak_ = 0;
     }
-    void enter_acquire() {
+    void enter_acquire(AcqReason reason = AcqReason::Reset) {
+        acq_reason_ = reason;
         settle_state_ = AcqState::Acquire;
         acq_qualified_s_ = 0;
         overshoot_us_ = 0;
@@ -925,7 +995,6 @@ class ClockLock {
     // thread; everything else is screen-thread only.
     std::atomic<SettleMode> settle_mode_{SettleMode::Standard};
     std::atomic<double> pending_target_step_us_{0};
-    std::atomic<bool> reacquire_requested_{false};
     AcqState settle_state_ = AcqState::Track;
     SettleMode last_mode_seen_ = SettleMode::Standard;
     double last_err_us_ = 0; bool have_err_ = false;
@@ -940,6 +1009,10 @@ class ClockLock {
     unsigned prior_released_count_ = 0, stale_prior_streak_ = 0;
     unsigned acq_trap_count_ = 0; bool acq_giveup_ = false;
     unsigned trap_grace_s_ = 0;  // target-step trap exemption
+    unsigned jump_count_ = 0;
+    double last_jump_innov_us_ = 0, jump_correction_us_ = 0;
+    unsigned slope_freeze_s_ = 0;
+    AcqReason acq_reason_ = AcqReason::None;
     unsigned giveup_clear_streak_ = 0;
     double base_move_ppm_ = 0;
     Watchdog last_watchdog_ = Watchdog::None;

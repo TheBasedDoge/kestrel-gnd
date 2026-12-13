@@ -1,4 +1,8 @@
 #pragma once
+// Run 92: tightening walk DELETED (healthy lock, 6->4 step,
+// re-ACQUIRE, trim swings, tearing). Level is constant 6 ms;
+// only safety loosening to 6 ms remains. Late Target integral
+// is sole slow mover; manual Phase bench override.
 // The AR9311 screen's adaptive beam slack (display/ar9311_screen.cpp), as
 // a pure state machine so the step logic is tested without a display
 // (tools/test/slack_floor_test.cpp), like display/commit_lead.hpp.
@@ -179,6 +183,10 @@ class SlackFloor {
         // restarts: the new level has earned nothing yet. Silent:
         // the setter logged it.
         if (sync_raise(t.floor_us)) return {};
+        // Run 92: no tightening, ever. Clean seconds earn
+        // nothing; constant 6 ms base, Late slew only.
+        clean_s_ = 0;
+        return {};
         const double next = next_down_us(level_us_);
         // No step to earn: at the floor, at the bottom level, or the
         // next step is below 4 ms while steps pause. The clean count
@@ -259,11 +267,9 @@ class SlackFloor {
     // A level at or above the base is left exactly as today (the
     // loosened flag survives a restart; the fresh target is 4 ms).
     void fresh_start() {
-        if (level_us_ < kBeamSlackBaseUs) {
-            level_us_ = kBeamSlackBaseUs;
-            clean_s_ = 0;
-            block_ = Block::None;
-        }
+        level_us_ = kBeamSlackLooseUs;
+        clean_s_ = 0;
+        block_ = Block::None;
     }
 
   private:
@@ -287,7 +293,7 @@ class SlackFloor {
         return true;
     }
 
-    double level_us_ = kBeamSlackBaseUs;
+    double level_us_ = kBeamSlackLooseUs;  // run92 constant 6ms
     int clean_s_ = 0;
     Block block_ = Block::None;  // last block reason logged at this level
 };
