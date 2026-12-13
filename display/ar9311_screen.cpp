@@ -1208,9 +1208,12 @@ class Ar9311Screen final : public PlaneScreen {
                     const auto off = display::CamLockSender::disable_grid();
                     cam_lock_send_(off.enable, off.period_q8, off.anchor_low);
                     printf("screen lock: camera lock not holding (median slack %.0f us, target %.0f us, "
-                           "not in band in 15 s) - grid withdrawn, panel lock resumes; "
+                           "%s) - grid withdrawn, panel lock resumes; "
                            "toggle Camera Lock off and on to try again\n",
-                           median, cam_target_us_);
+                           median, cam_target_us_,
+                           cam_sender_.lost_settle()
+                               ? "settled then lost: median >1.5 ms off target for 5 s"
+                               : "not in band in 15 s");
                 }
             }
         }

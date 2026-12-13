@@ -31,7 +31,16 @@
 // Fallback guard: if the median slack is not within target +-0.5 ms by
 // 15 s after engage/re-anchor (sim settle 2.5-4.3 s), the air side is
 // not holding - the screen sends disable, resumes the panel lock, and
-// latches fallback until the setting is toggled. Pure logic, tested
+// latches fallback until the setting is toggled. Settled is not a
+// latch either (run 73, 2026-12-12 flight): camlock settled for the
+// first time on device, then median slack sat ~8 ms against a 3 ms
+// target for the whole flight with trim frozen and severe tears
+// 25-50/window - settled had latched on a band crossing and nothing
+// ever re-checked it, and switching estimator/profile could not help
+// because the grid owns sensor phase either way. A settled lock whose
+// median stays >1.5 ms off target for 5 consecutive seconds falls
+// back the same way; the panel lock it returns to is the known-good
+// CURRENT behaviour. Pure logic, tested
 // without a display (tools/test/cam_lock_test.cpp), like
 // display/slack_floor.hpp. Default OFF: never engaged, never sends.
 #include <cmath>
@@ -42,6 +51,8 @@ namespace display {
 inline constexpr uint64_t kCamLockResendUs = 2500000;   // re-send the same grid
 inline constexpr uint64_t kCamLockGuardUs = 15000000;   // settle by then or fall back
 inline constexpr double kCamLockBandUs = 500;           // median within target +- this
+inline constexpr double kCamLockLostBandUs = 1500;      // settled but this far off...
+inline constexpr int kCamLockLostTicks = 5;             // ...for this many 1 s ticks: fall back
 
 // How far the anchor moves when the target and/or the commit lead
 // move, us (+ = capture later). Slack = deadline - ready and ready
@@ -77,6 +88,8 @@ class CamLockSender {
         target_us_ = target_us;
         engaged_ = true;
         settled_ = false;
+        lost_ticks_ = 0;
+        lost_settle_ = false;
         settle_s_ = -1;
         since_us_ = now_us;
         last_send_us_ = now_us;
@@ -93,6 +106,8 @@ class CamLockSender {
         period_us_ = period_us;
         target_us_ = target_us;
         settled_ = false;
+        lost_ticks_ = 0;
+        lost_settle_ = false;
         settle_s_ = -1;
         since_us_ = now_us;
         last_send_us_ = now_us;
@@ -114,6 +129,21 @@ class CamLockSender {
             engaged_ = false;
             return Action::Fallback;
         }
+        // Settled watchdog (run 73): settled latching on a band
+        // crossing while the median then sits milliseconds off
+        // target froze trim at a tearing phase for a whole flight.
+        if (settled_) {
+            if (std::fabs(err) > kCamLockLostBandUs) {
+                if (++lost_ticks_ >= kCamLockLostTicks) {
+                    engaged_ = false;
+                    settled_ = false;
+                    lost_settle_ = true;
+                    return Action::Fallback;
+                }
+            } else {
+                lost_ticks_ = 0;
+            }
+        }
         if (now_us - last_send_us_ >= kCamLockResendUs) {
             last_send_us_ = now_us;
             return Action::Send;
@@ -121,10 +151,12 @@ class CamLockSender {
         return Action::None;
     }
 
-    void disengage() { engaged_ = false; settled_ = false; }
+    void disengage() { engaged_ = false; settled_ = false; lost_ticks_ = 0; }
 
     bool engaged() const { return engaged_; }
     bool settled() const { return settled_; }
+    // The last Fallback was a settled lock lost, not a settle timeout.
+    bool lost_settle() const { return lost_settle_; }
     double settle_s() const { return settle_s_; }
     double target_us() const { return target_us_; }
     int64_t anchor_air_us() const { return anchor_air_us_; }
@@ -149,6 +181,8 @@ class CamLockSender {
   private:
     bool engaged_ = false;
     bool settled_ = false;
+    int lost_ticks_ = 0;
+    bool lost_settle_ = false;
     int64_t anchor_air_us_ = 0;
     double period_us_ = 0;
     double target_us_ = 0;

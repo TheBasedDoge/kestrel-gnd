@@ -80,6 +80,47 @@ int main() {
         CHECK(!s.engaged());
         CHECK(s.tick(17000000, 4000) == Action::None);
     }
+    // Settled watchdog (run 73): settled latches on a band crossing,
+    // then the median sits 5 ms off target (2026-12-12 flight: slack
+    // ~8 ms vs 3 ms target, trim frozen, tearing all flight). Five
+    // consecutive 1 s ticks >1.5 ms off -> Fallback, lost_settle set.
+    {
+        CamLockSender s;
+        s.engage(0, 1000000000LL, 8000, 3000, P);
+        CHECK(s.tick(1000000, 3200) == Action::None);
+        CHECK(s.settled());
+        for (uint64_t t = 2000000; t <= 5000000; t += 1000000)
+            CHECK(s.tick(t, 8000) != Action::Fallback);
+        CHECK(s.tick(6000000, 8000) == Action::Fallback);
+        CHECK(!s.engaged() && !s.settled() && s.lost_settle());
+    }
+    // Brief excursions and in-band ticks reset the lost counter:
+    // 4 bad, 1 good, 4 bad is still holding; the 5th bad falls back.
+    {
+        CamLockSender s;
+        s.engage(0, 1000000000LL, 3000, 3000, P);
+        CHECK(s.tick(1000000, 3000) == Action::None);
+        CHECK(s.settled());
+        uint64_t t = 2000000;
+        for (int i = 0; i < 4; i++, t += 1000000)
+            CHECK(s.tick(t, 5000) != Action::Fallback);
+        CHECK(s.tick(t, 3400) != Action::Fallback); t += 1000000;
+        for (int i = 0; i < 4; i++, t += 1000000)
+            CHECK(s.tick(t, 5000) != Action::Fallback);
+        CHECK(s.engaged());
+        CHECK(s.tick(t, 5000) == Action::Fallback);
+        CHECK(s.lost_settle());
+    }
+    // Settled and staying within 1.5 ms (outside the 0.5 ms settle
+    // band) holds indefinitely - no fallback churn on jitter.
+    {
+        CamLockSender s;
+        s.engage(0, 1000000000LL, 3000, 3000, P);
+        CHECK(s.tick(1000000, 3000) == Action::None);
+        for (uint64_t t = 2000000; t < 120000000; t += 1000000)
+            CHECK(s.tick(t, 4400) != Action::Fallback);
+        CHECK(s.engaged() && s.settled() && !s.lost_settle());
+    }
     // Wrap: median slack near the refresh boundary against a 4 ms
     // target is far, not settled; against a target it wraps to, it is.
     CHECK(std::fabs(CamLockSender::wrap_us(16000 - 4000, P) - (16000 - 4000 - P)) < 1e-9);
