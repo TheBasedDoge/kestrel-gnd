@@ -254,6 +254,34 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "log's strip encode line (prune, mean/min, coded KB) plus glass, "
                 "CURRENT-cell-CURRENT in one session, Shape/Geom/RDO pinned. "
                 "CURRENT is the rollback."));
+        if (backend.controls.count("Strip Overlap"))
+            result.insert(result.begin() + at++, unavailable("Strip Overlap", "Strip Overlap",
+                "Rows each strip codes past its joins, cut off again on the ground. "
+                "16 is today's behaviour exactly and the safe default. 8 codes 48 fewer "
+                "rows a picture at 1080p 4 strips (about 0.3 ms serial encode in the "
+                "model, the last strip moves too, so margin can improve at fixed phase) "
+                "but the shown join rows sit 8 rows from the coded edge instead of 16: "
+                "check the seam on a horizon and a sky gradient at joins 320/576/832, "
+                "not a static room. A change recreates the encoder channel (a brief "
+                "picture break) - bench/pre-flight, not in-flight flipping, and not "
+                "mid-recording. Judge it on the air log's strip encode line (ov, "
+                "per-strip mean/min, coded KB) plus margin/severe/glass, 16-8-16 in "
+                "one session, Geom pinned CURRENT first. 16 is the rollback."));
+        if (backend.controls.count("Chroma QP"))
+            result.insert(result.begin() + at++, unavailable("Chroma QP", "Chroma QP",
+                "PPS chroma QP offset in the air encoder (Cb and Cr alike). CURRENT is "
+                "untouched, byte-for-byte, and the safe default. +6/+12 code chroma "
+                "coarser; at fixed bitrate the rate control re-spends the saved bits on "
+                "finer luma, so airtime does not fall - only entropy/transform work and "
+                "the largest-picture tail can win, and converting bits to latency needs "
+                "a paired Max Bitrate cut. FIRST bench gate: parse the PPS from a DVR "
+                "capture and confirm pps_cb/cr_qp_offset is +6/+12 - if the firmware "
+                "ignores it on the HEVC path the item is dead whatever the timings say. "
+                "Judge colour bleeding on saturated edges (gates, flags, foliage), "
+                "Focus Mode in its flown state. A change recreates the encoder channel "
+                "(a brief picture break) - bench/pre-flight. Judge it on the air log's "
+                "strip encode line (chroma, mean/min, coded KB mean/max) plus glass, "
+                "CURRENT-+6-+12-CURRENT. CURRENT is the rollback."));
         if (backend.controls.count("HTS Poke"))
             result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
                 "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "

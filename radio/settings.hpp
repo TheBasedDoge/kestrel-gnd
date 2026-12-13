@@ -92,6 +92,19 @@ inline constexpr Setting<int> ar8030_strip_geom{"ar8030_strip_geom", 0};
 // change recreates the air encoder channel. Sent once its info
 // says searchprune=1.
 inline constexpr Setting<int> ar8030_search_prune{"ar8030_search_prune", 0};
+// VIDEO > Strip Overlap (run 65): rows each strip codes past its
+// joins (0: 16, the default, today exactly; 1: 8 - 48 fewer coded
+// rows a picture at 1080p 4 strips, the last strip moves too; the
+// seam check is the verdict). The overlap rides the packet header,
+// so the joiner is unchanged. A change recreates the air encoder
+// channel. Sent once its info says stripoverlap=1.
+inline constexpr Setting<int> ar8030_strip_overlap{"ar8030_strip_overlap", 0};
+// VIDEO > Chroma QP (run 65): PPS chroma QP offsets (0: CURRENT,
+// the default, untouched byte-for-byte; 1: +6, 2: +12, Cb and Cr
+// alike). Sequence-init only; a change recreates the air encoder
+// channel. Sent once its info says chromaqp=1. Bench first gate:
+// the PPS offset parsed out of a DVR capture - absent kills it.
+inline constexpr Setting<int> ar8030_chroma_qp{"ar8030_chroma_qp", 0};
 // VIDEO > E2E Timestamps (run 64, stage 1): ground-only,
 // log-only end-to-end stage timing (0: OFF, the default -
 // today's behaviour and log lines exactly; 1: LOG - the

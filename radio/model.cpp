@@ -87,6 +87,14 @@ Ticket EncoderPart::set_search_prune(int profile) {
     const CommandMsg m = m_.post(cmd::SearchPrune{profile});
     return ticket(m, std::get<cmd::SearchPrune>(m.c).profile);
 }
+Ticket EncoderPart::set_strip_overlap(int profile) {
+    const CommandMsg m = m_.post(cmd::StripOverlap{profile});
+    return ticket(m, std::get<cmd::StripOverlap>(m.c).profile);
+}
+Ticket EncoderPart::set_chroma_qp(int profile) {
+    const CommandMsg m = m_.post(cmd::ChromaQp{profile});
+    return ticket(m, std::get<cmd::ChromaQp>(m.c).profile);
+}
 Ticket EncoderPart::set_e2e_ts(int mode) {
     const CommandMsg m = m_.post(cmd::E2eTs{mode});
     return ticket(m, std::get<cmd::E2eTs>(m.c).mode);
@@ -208,6 +216,10 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_strip_geom, a->profile);    // sent when its info says stripgeom=1
     } else if (const auto* a = std::get_if<cmd::SearchPrune>(&c)) {
         s.set(setting::ar8030_search_prune, a->profile);  // sent when its info says searchprune=1
+    } else if (const auto* a = std::get_if<cmd::StripOverlap>(&c)) {
+        s.set(setting::ar8030_strip_overlap, a->profile); // sent when its info says stripoverlap=1
+    } else if (const auto* a = std::get_if<cmd::ChromaQp>(&c)) {
+        s.set(setting::ar8030_chroma_qp, a->profile);     // sent when its info says chromaqp=1
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
         s.set(setting::ar8030_e2e_ts, a->mode);           // ground only; never sent to the air unit
     } else if (std::get_if<cmd::HtsPoke>(&c)) {
@@ -321,6 +333,8 @@ void Model::held(const State& h) {
     encoder_s_.loop_filter = h.loop_filter;
     encoder_s_.strip_geom = h.strip_geom;
     encoder_s_.search_prune = h.search_prune;
+    encoder_s_.strip_overlap = h.strip_overlap;
+    encoder_s_.chroma_qp = h.chroma_qp;
     encoder_s_.e2e_ts = h.e2e_ts;
     encoder_s_.hts_poke = h.hts_poke;  // TEMPORARY, session-only
     encoder_s_.binned544 = h.binned544;

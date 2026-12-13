@@ -203,6 +203,24 @@ enum Cmd : uint8_t {
                                   // channel. 0x59 is the next free
                                   // command after Strip Geom's
                                   // 0x58.
+    CMD_KA_STRIP_OVERLAP  = 0x5a,  // u8 profile: VIDEO > Strip
+                                  // Overlap (0: 16 rows past each
+                                  // strip join, today; 1: 8) -
+                                  // kestrel-air that says
+                                  // stripoverlap=1 in its info; a
+                                  // change recreates its encoder
+                                  // channel. 0x5a is the next free
+                                  // command after Search Prune's
+                                  // 0x59.
+    CMD_KA_CHROMA_QP      = 0x5b,  // u8 profile: VIDEO > Chroma QP
+                                  // (0 CURRENT untouched, 1 +6,
+                                  // 2 +12 PPS cb/cr offsets) -
+                                  // kestrel-air that says
+                                  // chromaqp=1 in its info; a
+                                  // change recreates its encoder
+                                  // channel. 0x5b is the next free
+                                  // command after Strip Overlap's
+                                  // 0x5a.
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

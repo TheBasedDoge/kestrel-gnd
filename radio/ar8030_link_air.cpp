@@ -807,6 +807,8 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_HTS_POKE: cmd = sky::CMD_KA_HTS_POKE; name = "hts poke"; break;  // TEMPORARY
             case CAM_STRIP_GEOM: cmd = sky::CMD_KA_STRIP_GEOM; name = "strip geom profile"; break;
             case CAM_SEARCH_PRUNE: cmd = sky::CMD_KA_SEARCH_PRUNE; name = "search prune profile"; break;
+            case CAM_STRIP_OVERLAP: cmd = sky::CMD_KA_STRIP_OVERLAP; name = "strip overlap profile"; break;
+            case CAM_CHROMA_QP: cmd = sky::CMD_KA_CHROMA_QP; name = "chroma qp profile"; break;
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -931,6 +933,18 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Strip Overlap likewise (stripoverlap=1): one byte
+        // profile; a saved 16 reaching it is today stated.
+        if (item.first == CAM_STRIP_OVERLAP && !air_takes_strip_overlap_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // Chroma QP likewise (chromaqp=1): one byte profile; a
+        // saved CURRENT reaching it is untouched stated.
+        if (item.first == CAM_CHROMA_QP && !air_takes_chroma_qp_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Binned 544 likewise (binned544=1): only to an air unit
         // whose info says it takes it. One byte, with those below;
         // a saved OFF reaching it is the scaler path stated.
@@ -1002,7 +1016,8 @@ void Ar8030Link::apply_pending_settings() {
                    item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
                    item.first == CAM_RDO_SKIP || item.first == CAM_STRIP_SHAPE ||
                    item.first == CAM_LOOP_FILTER || item.first == CAM_STRIP_GEOM ||
-                   item.first == CAM_SEARCH_PRUNE ||
+                   item.first == CAM_SEARCH_PRUNE || item.first == CAM_STRIP_OVERLAP ||
+                   item.first == CAM_CHROMA_QP ||
                    item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
@@ -1357,6 +1372,34 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (sp) request_setting(CAM_SEARCH_PRUNE, search_prune.load());
         }
     }
+    // Strip Overlap (stripoverlap=1): likewise a bool of its own.
+    // The saved value (16 by default) is sent when its info
+    // first says it takes it; the menu row is gated on it
+    // (UnitState.strip_overlap).
+    {
+        bool so = false;
+        for (const auto &e : kv)
+            if (e.first == "stripoverlap" && e.second == "1") so = true;
+        if (so != air_takes_strip_overlap_) {
+            air_takes_strip_overlap_ = so;
+            model_.update_unit([&](air::UnitState &a) { a.strip_overlap = so; });
+            if (so) request_setting(CAM_STRIP_OVERLAP, strip_overlap.load());
+        }
+    }
+    // Chroma QP (chromaqp=1): likewise a bool of its own. The
+    // saved value (CURRENT by default) is sent when its info
+    // first says it takes it; the menu row is gated on it
+    // (UnitState.chroma_qp).
+    {
+        bool cq = false;
+        for (const auto &e : kv)
+            if (e.first == "chromaqp" && e.second == "1") cq = true;
+        if (cq != air_takes_chroma_qp_) {
+            air_takes_chroma_qp_ = cq;
+            model_.update_unit([&](air::UnitState &a) { a.chroma_qp = cq; });
+            if (cq) request_setting(CAM_CHROMA_QP, chroma_qp.load());
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1462,6 +1505,8 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_loop_filter_) request_setting(CAM_LOOP_FILTER, loop_filter.load());
                 if (air_takes_strip_geom_) request_setting(CAM_STRIP_GEOM, strip_geom.load());
                 if (air_takes_search_prune_) request_setting(CAM_SEARCH_PRUNE, search_prune.load());
+                if (air_takes_strip_overlap_) request_setting(CAM_STRIP_OVERLAP, strip_overlap.load());
+                if (air_takes_chroma_qp_) request_setting(CAM_CHROMA_QP, chroma_qp.load());
                 // TEMPORARY HTS Poke is NOT resent: the restarted
                 // air runs 2240, so the row resets to match.
                 if (hts_poke.load() != 2240)

@@ -152,6 +152,12 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Search Prune: only where the air unit takes it (searchprune=1).
     if(linked && u.search_prune)
         choice("Search Prune",e.search_prune,true,true,table(air::kArSearchPruneVals,air::kArSearchPruneLabels,air::kArSearchPruneCount));
+    // Strip Overlap: only where the air unit takes it (stripoverlap=1).
+    if(linked && u.strip_overlap)
+        choice("Strip Overlap",e.strip_overlap,true,true,table(air::kArStripOverlapVals,air::kArStripOverlapLabels,air::kArStripOverlapCount));
+    // Chroma QP: only where the air unit takes it (chromaqp=1).
+    if(linked && u.chroma_qp)
+        choice("Chroma QP",e.chroma_qp,true,true,table(air::kArChromaQpVals,air::kArChromaQpLabels,air::kArChromaQpCount));
     // E2E Timestamps: ground only, always listed/editable
     // (OFF must be reachable without a link; nothing is sent
     // to the air unit either way).
@@ -264,6 +270,8 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Loop Filter") encoder_.set_loop_filter(value);
     else if(id=="Strip Geom") encoder_.set_strip_geom(value);
     else if(id=="Search Prune") encoder_.set_search_prune(value);
+    else if(id=="Strip Overlap") encoder_.set_strip_overlap(value);
+    else if(id=="Chroma QP") encoder_.set_chroma_qp(value);
     else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
     else if(id=="Binned 544") encoder_.set_binned544(value);

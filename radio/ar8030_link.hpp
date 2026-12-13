@@ -251,6 +251,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  loop_filter;    // ar8030_loop_filter: HEVC loop filter on/off, sent when its info says loopfilter=1
         std::atomic<int>  strip_geom;     // ar8030_strip_geom: strip CTU-row split, sent when its info says stripgeom=1
         std::atomic<int>  search_prune;   // ar8030_search_prune: encoder search prune, sent when its info says searchprune=1
+        std::atomic<int>  strip_overlap;  // ar8030_strip_overlap: strip overlap rows profile, sent when its info says stripoverlap=1
+        std::atomic<int>  chroma_qp;      // ar8030_chroma_qp: PPS chroma QP offset profile, sent when its info says chromaqp=1
         std::atomic<int>  hts_poke;       // TEMPORARY HTS poke: session-only, sent only when the row moves
         std::atomic<int>  binned544;      // ar8030_binned544: bench variant on/off, sent when its info says binned544=1
         std::atomic<int>  debug540;       // TEMPORARY ar8030_debug540 packed, sent when its info says debug540=1
@@ -284,6 +286,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_loop_filter_{false};  // written by the info, read by apply()
         std::atomic<bool> air_takes_strip_geom_{false};  // written by the info, read by apply()
         std::atomic<bool> air_takes_search_prune_{false};  // written by the info, read by apply()
+        std::atomic<bool> air_takes_strip_overlap_{false}; // written by the info, read by apply()
+        std::atomic<bool> air_takes_chroma_qp_{false};     // written by the info, read by apply()
         std::atomic<bool> air_takes_hts_poke_{false};     // TEMPORARY, written by the info, read by apply()
         // Its info said binned544=1: likewise a bool of its own.
         std::atomic<bool> air_takes_binned544_{false};      // written by the info, read by apply()

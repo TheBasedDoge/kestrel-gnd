@@ -24,6 +24,8 @@ struct EncoderState {
     int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal; session-only, never saved)
     int strip_geom = 0;            // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
     int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
+    int strip_overlap = 0;         // strip overlap rows (0: 16 today, 1: 8)
+    int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
@@ -172,6 +174,23 @@ static const int kArStripGeomCount = 3;
 static const int kArSearchPruneVals[]     = { 0, 1, 2, 3 };
 static const char* kArSearchPruneLabels[] = { "CURRENT", "MERGE1", "TMVP0", "BOTH" };
 static const int kArSearchPruneCount = 4;
+// Strip Overlap (run 65): rows coded past each strip join
+// (ar8030_strip_overlap; 16: today exactly, 8: 48 fewer coded rows
+// a picture at 1080p 4 strips, last strip moves too - the seam
+// check is the verdict). A change recreates the air encoder
+// channel. Only an air unit that says stripoverlap=1.
+static const int kArStripOverlapVals[]     = { 0, 1 };
+static const char* kArStripOverlapLabels[] = { "16", "8" };
+static const int kArStripOverlapCount = 2;
+// Chroma QP (run 65): PPS chroma QP offsets (ar8030_chroma_qp;
+// CURRENT: untouched, byte-for-byte). +6/+12 starve chroma; RC
+// re-spends the bits on luma at fixed kbps, so the bench gates on
+// the PPS offset parsed from a DVR capture first. A change
+// recreates the air encoder channel. Only an air unit that says
+// chromaqp=1.
+static const int kArChromaQpVals[]     = { 0, 1, 2 };
+static const char* kArChromaQpLabels[] = { "CURRENT", "+6", "+12" };
+static const int kArChromaQpCount = 3;
 // E2E Timestamps (run 64, stage 1): ground-only log gate
 // (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG: the
 // renderer's 5 s per-strip stage line). No OSD value in
@@ -234,6 +253,8 @@ public:
     virtual Ticket set_hts_poke(int hts) = 0;           // TEMPORARY VIDEO > HTS Poke (one that says htspoke=1)
     virtual Ticket set_strip_geom(int profile) = 0;     // VIDEO > Strip Geom (one that says stripgeom=1)
     virtual Ticket set_search_prune(int profile) = 0;   // VIDEO > Search Prune (one that says searchprune=1)
+    virtual Ticket set_strip_overlap(int profile) = 0;  // VIDEO > Strip Overlap (one that says stripoverlap=1)
+    virtual Ticket set_chroma_qp(int profile) = 0;      // VIDEO > Chroma QP (one that says chromaqp=1)
     virtual Ticket set_e2e_ts(int mode) = 0;            // VIDEO > E2E Timestamps (ground only)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
