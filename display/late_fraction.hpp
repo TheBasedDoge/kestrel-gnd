@@ -253,7 +253,10 @@ struct LateFraction {
         if (!late_adopted) return 0;
         // Bins below 0, deepest first.
         const int zero_bin = int((0.0 - kBinLoUs) / kBinWidthUs);
-        const double want = p * double(late_adopted);
+        // Deepest-first cumulation: depth quantile p is the
+        // value p of depths are <=, i.e. (1-p) are deeper.
+        // (Run 87 review: p*n here inverted p90 to ~p10.)
+        const double want = (1.0 - p) * double(late_adopted);
         double cum = 0;
         for (int i = 0; i < zero_bin; ++i) {
             if (cum + hist[i] >= want && hist[i]) {

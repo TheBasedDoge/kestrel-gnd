@@ -52,6 +52,10 @@ int main() {
                   w.raw_offset_us[2] >= w.raw_offset_us[3],
               "candidate offsets ordered");
         CHECK(w.depth_mean_us > 3000, "depth mean %.0f", w.depth_mean_us);
+        // Depth p90 regression (run 87 review inverted it):
+        // U[-8,8] late depths U[0,8]ms, p90 ~7.2ms, p10 ~0.8.
+        CHECK(w.depth_p90_us > 6000 && w.depth_p90_us < 8000,
+              "depth p90 %.0f ~7200", w.depth_p90_us);
     }
 
     // Tight distribution centred +2ms, sd 1ms: ~2.3% late.

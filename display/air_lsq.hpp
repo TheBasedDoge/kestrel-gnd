@@ -178,8 +178,9 @@ struct ClockSkewLong {
                                 int64_t(cap_air_us));
         if (recent_d_.size() >= 120) {
             std::vector<double> sorted(recent_d_.begin(), recent_d_.end());
-            std::sort(sorted.begin(), sorted.end());
-            const double floor = sorted[size_t(0.10 * double(sorted.size() - 1))];
+            const size_t fi = size_t(0.10 * double(sorted.size() - 1));
+            std::nth_element(sorted.begin(), sorted.begin() + fi, sorted.end());
+            const double floor = sorted[fi];
             if (std::fabs(d - floor) > 3000.0) {
                 ++outliers_;
                 pending_.push_back({cap_air_us, ready_goggle_us});
@@ -228,7 +229,11 @@ struct ClockSkewLong {
         if (pairs_.size() < 600) return r;  // ~10 s minimum to judge
         const double span = double(pairs_.back().first - pairs_.front().first);
         r.span_s = span / 1e6;
-        if (span < 10.0e6) return r;
+        // Full-window gate (run 87 measurement review): a 10 s
+        // span read "valid" skew60 was phantom precision; the
+        // 60 s estimator is valid only near full window. Span/n
+        // still log so the forming state is visible.
+        if (span < 55.0e6) return r;
         // Lower-envelope slope: p10 of d in each half over the
         // median-cap separation (run 84 tail method, 60 s span).
         const size_t half = pairs_.size() / 2;
@@ -238,8 +243,9 @@ struct ClockSkewLong {
             for (size_t i = lo; i < hi; ++i)
                 d.push_back(double(int64_t(pairs_[i].second) -
                                    int64_t(pairs_[i].first)));
-            std::sort(d.begin(), d.end());
-            return d[size_t(0.10 * double(d.size() - 1))];
+            const size_t di = size_t(0.10 * double(d.size() - 1));
+            std::nth_element(d.begin(), d.begin() + di, d.end());
+            return d[di];
         };
         const double d_early = p10_d(0, half);
         const double d_late = p10_d(half, pairs_.size());
