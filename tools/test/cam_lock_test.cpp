@@ -91,8 +91,26 @@ int main() {
         CHECK(s.settled());
         for (uint64_t t = 2000000; t <= 5000000; t += 1000000)
             CHECK(s.tick(t, 8000) != Action::Fallback);
-        CHECK(s.tick(6000000, 8000) == Action::Fallback);
+        // Run 75: first settled-then-lost re-anchors once (anchor
+        // may date from a transient median); still engaged.
+        CHECK(s.tick(6000000, 8000) == Action::Reanchor);
+        CHECK(s.engaged() && !s.settled() && s.lost_settle());
+        // Re-anchor engage preserves the spent retry; settling then
+        // losing again by the same amount is the calibration-
+        // constant signature and falls back.
+        s.engage(7000000, 1000000000LL, 8000, 3000, P, false);
+        CHECK(s.tick(8000000, 3200) == Action::None);
+        CHECK(s.settled());
+        for (uint64_t t = 9000000; t <= 12000000; t += 1000000)
+            CHECK(s.tick(t, 8000) != Action::Fallback);
+        CHECK(s.tick(13000000, 8000) == Action::Fallback);
         CHECK(!s.engaged() && !s.settled() && s.lost_settle());
+        // A fresh toggle-on engage earns a new retry.
+        s.engage(20000000, 1000000000LL, 8000, 3000, P);
+        CHECK(s.tick(21000000, 3200) == Action::None);
+        for (uint64_t t = 22000000; t <= 25000000; t += 1000000)
+            s.tick(t, 8000);
+        CHECK(s.tick(26000000, 8000) == Action::Reanchor);
     }
     // Brief excursions and in-band ticks reset the lost counter:
     // 4 bad, 1 good, 4 bad is still holding; the 5th bad falls back.
@@ -108,7 +126,7 @@ int main() {
         for (int i = 0; i < 4; i++, t += 1000000)
             CHECK(s.tick(t, 5000) != Action::Fallback);
         CHECK(s.engaged());
-        CHECK(s.tick(t, 5000) == Action::Fallback);
+        CHECK(s.tick(t, 5000) == Action::Reanchor);
         CHECK(s.lost_settle());
     }
     // Settled and staying within 1.5 ms (outside the 0.5 ms settle

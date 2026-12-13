@@ -40,7 +40,15 @@
 // because the grid owns sensor phase either way. A settled lock whose
 // median stays >1.5 ms off target for 5 consecutive seconds falls
 // back the same way; the panel lock it returns to is the known-good
-// CURRENT behaviour. Pure logic, tested
+// CURRENT behaviour. Run 75 audit: a steady off-target slack is
+// exactly what an anchor computed from a transient median pair
+// produces (the grid then holds the wrong phase perfectly), and
+// one engage event cannot distinguish that from a constant
+// calibration offset - so the first settled-then-lost re-anchors
+// once from a fresh (steady) median pair instead of falling back.
+// If the fresh anchor also settles then loses by a similar amount,
+// that is the calibration-constant evidence, and it falls back.
+// Pure logic, tested
 // without a display (tools/test/cam_lock_test.cpp), like
 // display/slack_floor.hpp. Default OFF: never engaged, never sends.
 #include <cmath>
@@ -76,12 +84,15 @@ struct CamLockGrid {
 
 class CamLockSender {
   public:
-    enum class Action { None, Send, Fallback };
+    enum class Action { None, Send, Fallback, Reanchor };
 
     // Engage (or re-anchor after a ready-event change) from a median
     // pair. Always sends the new grid.
+    // fresh: a new toggle-on engage (clears the one re-anchor
+    // retry); a re-anchor engage preserves it.
     Action engage(uint64_t now_us, int64_t pts_median_air_us, double median_slack_us,
-                  double target_us, double period_us) {
+                  double target_us, double period_us, bool fresh = true) {
+        if (fresh) retried_ = false;
         anchor_air_us_ = pts_median_air_us +
                          int64_t(std::llround(median_slack_us - target_us));
         period_us_ = period_us;
@@ -135,9 +146,19 @@ class CamLockSender {
         if (settled_) {
             if (std::fabs(err) > kCamLockLostBandUs) {
                 if (++lost_ticks_ >= kCamLockLostTicks) {
-                    engaged_ = false;
                     settled_ = false;
+                    lost_ticks_ = 0;
                     lost_settle_ = true;
+                    if (!retried_) {
+                        // Anchor may have been computed from a
+                        // transient median: re-anchor once from
+                        // the now-steady median (caller sets its
+                        // re-anchor flag; engage(fresh=false)).
+                        retried_ = true;
+                        since_us_ = now_us;
+                        return Action::Reanchor;
+                    }
+                    engaged_ = false;
                     return Action::Fallback;
                 }
             } else {
@@ -151,7 +172,7 @@ class CamLockSender {
         return Action::None;
     }
 
-    void disengage() { engaged_ = false; settled_ = false; lost_ticks_ = 0; }
+    void disengage() { engaged_ = false; settled_ = false; lost_ticks_ = 0; retried_ = false; }
 
     bool engaged() const { return engaged_; }
     bool settled() const { return settled_; }
@@ -183,6 +204,7 @@ class CamLockSender {
     bool settled_ = false;
     int lost_ticks_ = 0;
     bool lost_settle_ = false;
+    bool retried_ = false;  // the one settled-then-lost re-anchor is spent
     int64_t anchor_air_us_ = 0;
     double period_us_ = 0;
     double target_us_ = 0;

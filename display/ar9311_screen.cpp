@@ -1178,14 +1178,19 @@ class Ar9311Screen final : public PlaneScreen {
                 }
                 if (pts_median > 0) {
                     const bool reanchor = cam_sender_.engaged();
-                    cam_sender_.engage(now, pts_median, anchor_slack, cam_target, P);
+                    cam_sender_.engage(now, pts_median, anchor_slack, cam_target, P,
+                                       !reanchor);
                     cam_target_us_ = cam_target;
                     cam_lead_us_ = lead_us;
                     cam_event_racing_ = cam_event;
                     cam_reanchor_ = false;
                     send_grid();
-                    printf("screen lock: camera lock %s (target %.0f us, period %.2f us, median slack %.0f us)\n",
-                           reanchor ? "re-anchored" : "engaged", cam_target, P, median);
+                    // Anchor offset logged per engage: repeated
+                    // engages are how a constant calibration
+                    // offset would prove itself (run 75 audit).
+                    printf("screen lock: camera lock %s (target %.0f us, period %.2f us, median slack %.0f us, anchor offset %+.0f us)\n",
+                           reanchor ? "re-anchored" : "engaged", cam_target, P, median,
+                           anchor_slack - cam_target);
                 }
             } else if (cam_target != cam_target_us_ || lead_us != cam_lead_us_) {
                 // Target moved (floor step, loosening, degraded target,
@@ -1211,6 +1216,14 @@ class Ar9311Screen final : public PlaneScreen {
                            cam_sender_.settle_s(), median, cam_target_us_);
                 if (action == display::CamLockSender::Action::Send) {
                     send_grid();  // the same grid, never recomputed
+                } else if (action == display::CamLockSender::Action::Reanchor) {
+                    // Settled then lost once: the anchor may date
+                    // from a transient median. Re-anchor from the
+                    // next second's steady median pair; a second
+                    // loss falls back (run 75 audit).
+                    cam_reanchor_ = true;
+                    printf("screen lock: camera lock settled then lost (median slack %.0f us, target %.0f us) - re-anchoring once from a fresh median\n",
+                           median, cam_target_us_);
                 } else if (action == display::CamLockSender::Action::Fallback) {
                     cam_lock_fallback_.store(true);
                     cam_lock_resume_.store(true);
