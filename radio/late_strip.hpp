@@ -55,4 +55,47 @@ inline bool advances_anchor(int64_t anchor_pic, uint16_t hseq) {
     return (int16_t)((uint16_t)hseq - (uint16_t)anchor_pic) > 0;
 }
 
+// StripVideo's picture anchor, with re-base on counter regression
+// (run 70, g19b9f6af flight): run 66's anchor only ever advanced,
+// so when the air counter went backwards - a channel remake /
+// rearm restarting seq below the anchor - every later picture
+// read as behind it, picture_start's pic != anchor guard gave
+// empty timing, and cap_air_us was 0 for the rest of the flight:
+// LSQ starved (zero-cap +303/5 s), camlock fell back, margin
+// walked. A single behind strip 0 is reorder/out-of-order and
+// must not move the anchor; three consecutive advancing strip 0s
+// behind it, or one more than 64 behind (the joiner's own
+// restart bound), is a restarted counter: re-base onto it.
+// Late strips (idx >= 1) never count toward the streak.
+struct Anchor {
+    int64_t pic = -1;          // newest picture, unwrapped
+    int64_t regress_last = -2; // last behind strip-0 picture
+    int regress_streak = 0;
+    // This packet's unwrapped picture; rebased says the anchor
+    // just moved backwards onto a restarted counter (the caller
+    // drops per-picture timing keyed to the old numbering).
+    int64_t packet(uint16_t hseq, int idx, bool& rebased) {
+        rebased = false;
+        if (pic < 0) { pic = hseq; return pic; }
+        const int64_t this_pic = packet_pic(pic, hseq);
+        const int64_t delta = this_pic - pic;
+        if (delta > 0) {
+            pic = this_pic;
+            regress_streak = 0;
+            return this_pic;
+        }
+        if (idx == 0 && delta < 0) {
+            if (this_pic == regress_last + 1) ++regress_streak;
+            else regress_streak = 1;
+            regress_last = this_pic;
+            if (delta < -64 || regress_streak >= 3) {
+                pic = this_pic;
+                regress_streak = 0;
+                rebased = true;
+            }
+        }
+        return this_pic;
+    }
+};
+
 }  // namespace late_strip

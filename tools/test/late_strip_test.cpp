@@ -61,6 +61,47 @@ int main() {
         CHECK(classify(delta_of(65535, 0), true, 3, true) == Kind::Late);
     }
 
+    // Anchor re-base on counter restart (run 70): the g19b9f6af
+    // flight - anchor high, air seq restarted below it, every
+    // picture behind forever and cap_air_us 0 all flight.
+    {
+        Anchor a; bool rb = false;
+        CHECK(a.packet(13380, 0, rb) == 13380 && !rb);
+        CHECK(a.packet(13381, 0, rb) == 13381 && !rb);
+        // Restart far behind: immediate re-base on strip 0.
+        CHECK(a.packet(0, 0, rb) == 0 && rb);
+        CHECK(a.pic == 0);
+        CHECK(a.packet(1, 0, rb) == 1 && !rb);
+        CHECK(a.packet(1, 3, rb) == 1 && !rb);   // same picture
+        CHECK(a.packet(2, 0, rb) == 2 && !rb);
+        CHECK(a.packet(1, 3, rb) == 1 && !rb);   // late strip, no drag
+        CHECK(a.pic == 2);
+    }
+    {
+        // Small regression: three advancing strip 0s behind.
+        Anchor a; bool rb = false;
+        a.packet(100, 0, rb);
+        CHECK(a.packet(90, 0, rb) == 90 && !rb);
+        CHECK(a.packet(91, 0, rb) == 91 && !rb);
+        CHECK(a.packet(92, 0, rb) == 92 && rb);
+        CHECK(a.packet(93, 0, rb) == 93 && !rb);
+    }
+    {
+        // One out-of-order strip 0 never re-bases; forward resets.
+        Anchor a; bool rb = false;
+        a.packet(100, 0, rb);
+        a.packet(101, 0, rb);
+        CHECK(a.packet(100, 0, rb) == 100 && !rb);
+        CHECK(a.packet(102, 0, rb) == 102 && !rb);
+        CHECK(a.packet(101, 0, rb) == 101 && !rb);
+        CHECK(a.packet(103, 0, rb) == 103 && !rb);
+        CHECK(a.pic == 103);
+        // Late strips behind do not build a streak.
+        CHECK(a.packet(102, 3, rb) == 102 && !rb);
+        CHECK(a.packet(102, 2, rb) == 102 && !rb);
+        CHECK(a.pic == 103);
+    }
+
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

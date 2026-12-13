@@ -69,16 +69,24 @@ bool StripVideo::nal(const uint8_t* nal, size_t len, uint64_t recv_us, VideoOut:
     // back, and only a forward picture advances it. Per-strip decode
     // order is untouched either way - strip k of N still precedes
     // strip k of N+1; only cross-strip interleave changes.
-    int64_t this_pic = pic_;
+    int64_t this_pic = anchor_.pic;
     if (hdr.hseq >= 0) {
-        if (pic_ < 0) pic_ = (uint16_t)hdr.hseq;
-        this_pic = late_strip::packet_pic(pic_, (uint16_t)hdr.hseq);
-        if (late_strip::advances_anchor(pic_, (uint16_t)hdr.hseq))
-            pic_ = this_pic;
+        bool rebased = false;
+        this_pic = anchor_.packet((uint16_t)hdr.hseq, k, rebased);
+        if (rebased) {
+            // Counter restarted (run 70): timing keyed to the old
+            // numbering must not be reused for the new pictures -
+            // that reuse, via empty timing, zeroed cap_air_us for
+            // a whole flight and starved LSQ/camlock.
+            for (auto& s : timed_) s.pic = -1;
+            for (auto& s : done_) s.pic = -1;
+            printf("strips: picture counter restarted at %lld - anchor re-based, capture timing resumes\n",
+                   (long long)this_pic);
+        }
     }
     // Strip count only from a forward/current picture's last strip:
     // a late last strip says nothing about the current picture.
-    if (hdr.last && this_pic == pic_) n_ = k + 1;
+    if (hdr.last && this_pic == anchor_.pic) n_ = k + 1;
     {
         std::lock_guard<std::mutex> lk(said_m_);
         Said& s = said_[k][(uint64_t)this_pic % kSaid];
@@ -125,7 +133,7 @@ void StripVideo::picture_start(int k, uint64_t recv_us, VideoOut::PictureTiming&
     const int64_t pic = pending_pic_;
     Timed& slot = timed_[(uint64_t)(pic < 0 ? 0 : pic) % 2];
     if (slot.pic != pic) {
-        if (pic != pic_) { t = VideoOut::PictureTiming{}; t.pic_seq = (int)(pic & 0xffff); return; }
+        if (pic != anchor_.pic) { t = VideoOut::PictureTiming{}; t.pic_seq = (int)(pic & 0xffff); return; }
         src_.picture_start(recv_us, t);
         t.pic_seq = (int)(pic & 0xffff);
         slot.pic = pic;
@@ -142,7 +150,7 @@ void StripVideo::picture_done(int k, const VideoOut::PictureDone& d) {
     // byte to its bottom strip's last - keyed by the picture the
     // strip belonged to (d.pic), so N completing late after N+1's
     // strip 0 still reports N's figures, exactly once.
-    const int64_t pic = d.pic >= 0 ? d.pic : pic_;
+    const int64_t pic = d.pic >= 0 ? d.pic : anchor_.pic;
     Done& slot = done_[(uint64_t)(pic < 0 ? 0 : pic) % 2];
     if (k == 0) {
         slot.d = d;

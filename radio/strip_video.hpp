@@ -14,6 +14,7 @@
 #include <mutex>
 #include <pthread.h>
 #include "hal/strip_joiner.hpp"
+#include "radio/late_strip.hpp"
 #include "radio/video_out.hpp"
 namespace radio {
 class StripVideo {
@@ -83,7 +84,7 @@ private:
     Strip strip_[kMax];
     bus::VideoSink* strip_sinks_[kMax] = {};   // one recorder per strip, or null
     std::atomic<int> n_{0};          // strips a picture has (the last one's index + 1)
-    int64_t pic_ = -1;               // newest picture number, counted on from the header's 16 bits
+    late_strip::Anchor anchor_;      // newest picture, unwrapped; re-bases on counter restart (run 70)
     int64_t pending_pic_ = -1;       // picture of the NAL being handed to a strip's VideoOut
     // Capture timing / top-strip arrival, keyed by picture (run 66):
     // a late bottom strip of N arrives after strip 0 of N+1, so one
