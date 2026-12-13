@@ -24,8 +24,12 @@ public:
     // strip_tracks: whether REC records the strips as their own MP4 tracks
     // (DVR > Stream Mode STRIP TRACKS) - then the strips stay on and this
     // sink takes none either, so it must not ask for whole pictures.
+    // buffer: whether REC re-encodes the showing picture (BUFFER, run
+    // 85) - same rule, for the same reason: never ask the air unit for
+    // whole pictures, and take none of the stream.
     DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec = {},
-            std::function<bool()> strip_tracks = {});
+            std::function<bool()> strip_tracks = {},
+            std::function<bool()> buffer = {});
     ~DvrSink() override;
     DvrSink(const DvrSink&) = delete;
     DvrSink& operator=(const DvrSink&) = delete;
@@ -40,14 +44,19 @@ public:
     // to ask for, and asking would switch the air unit off the strips.
     bool needs_stream() const override {
         return target_.is_recording() && !(screen_rec_ && screen_rec_()) &&
-               !(strip_tracks_ && strip_tracks_());
+               !(strip_tracks_ && strip_tracks_()) && !(buffer_ && buffer_());
     }
     // The DVR cell for the settings record (run 69): screen
-    // outranks strip tracks, either outranks stream whole.
+    // outranks BUFFER, which outranks strip tracks, any of them
+    // stream whole. A BUFFER recording runs on its own recorder,
+    // not this sink's target, so it counts as recording here even
+    // while the target is idle - or the log would read dvr-mode off
+    // for exactly the cell the bench is pricing.
     bus::DvrMode recording_mode() const override {
-        return bus::resolve_dvr_mode(target_.is_recording(),
+        const bool buffer = buffer_ && buffer_();
+        return bus::resolve_dvr_mode(target_.is_recording() || buffer,
                                      screen_rec_ && screen_rec_(),
-                                     strip_tracks_ && strip_tracks_());
+                                     strip_tracks_ && strip_tracks_(), buffer);
     }
 
 private:
@@ -77,6 +86,7 @@ private:
     uint64_t session_ = 0;
     std::function<bool()> screen_rec_;
     std::function<bool()> strip_tracks_;
+    std::function<bool()> buffer_;
     bool keyed_ = false;            // the recording running has had its keyframe
     bool rec_was_ = false;          // a recording was running at the last picture
     HevcRepair repair_;             // its lost pictures and slices replaced by copies

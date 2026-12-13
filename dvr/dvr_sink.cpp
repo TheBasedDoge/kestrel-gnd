@@ -17,9 +17,9 @@ static uint64_t now_ms() {
 static constexpr int kPoolReserve = kRecordingPoolReserve;
 
 DvrSink::DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec,
-                 std::function<bool()> strip_tracks)
+                 std::function<bool()> strip_tracks, std::function<bool()> buffer)
     : codec_(codec), target_(target), screen_rec_(std::move(screen_rec)),
-      strip_tracks_(std::move(strip_tracks)) {
+      strip_tracks_(std::move(strip_tracks)), buffer_(std::move(buffer)) {
     ring_.set_waker(&wake_);
     thread_ = std::thread(&DvrSink::run, this);
 }
@@ -54,6 +54,7 @@ void DvrSink::on_parameter_sets(const std::vector<std::vector<uint8_t>>& ps) {
 // pic->pts is the picture's time: its capture stamp, else its arrival.
 void DvrSink::on_picture(const bus::PictureRef& pic) {
     if (screen_rec_ && screen_rec_()) return;
+    if (buffer_ && buffer_()) return;  // BUFFER has the showing picture; take no stream
     if (!target_.is_recording()) {
         if (rec_queued_) {                         // the end of one: the sink's thread winds it up
             Item it;

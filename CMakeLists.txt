@@ -311,6 +311,7 @@ if(KESTREL_TESTS)
     kestrel_test(late_strip_test)     # radio/late_strip.hpp: header only
     kestrel_test(decode_defer_test)   # hal/decode_defer.hpp: header only
     kestrel_test(dvr_mode_test)       # base/dvr_mode.hpp: header only
+    kestrel_test(buffer_dvr_test)     # dvr/buffer_stats.hpp + mode resolve: header only
     kestrel_test(osd_overlay_test)    # display/osd_overlay.hpp: header only
     kestrel_test(hevc_repair_test dvr)
     kestrel_test(model_test radio)

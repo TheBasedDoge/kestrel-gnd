@@ -24,6 +24,7 @@
 #include "hud/lvgl/receiver_controls.hpp"
 #include "ascent_menu.hpp"
 #include "dvr/dvr_library.hpp"
+#include "dvr/buffer_recorder.hpp"
 #include "dvr/dvr_sink.hpp"
 #include "dvr/dvr_strip_sink.hpp"
 #include "dvr/stream_recorder.hpp"
@@ -282,11 +283,19 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             dvr::Thumbnails& thumbnails; std::shared_ptr<hal::FrameSink> screen;
             std::atomic<uint64_t> playback_floor{0};
             std::atomic<uint64_t> decoded_pts{0};
+            // BUFFER DVR's tap (run 85): complete pictures only, offered
+            // before the screen takes the frame. The recorder's offer
+            // never waits (bounded queue, counted drops), so this costs
+            // the decoder thread one atomic read while BUFFER is idle.
+            // Set once the recorder exists, cleared before it dies.
+            std::function<void(std::shared_ptr<DecodedUnit>)> buffer_tap;
             PreviewSink(dvr::Thumbnails& t,std::shared_ptr<hal::FrameSink> s):thumbnails(t),screen(std::move(s)) {}
             void queue_frame(std::shared_ptr<DecodedUnit> frame) override {
                 decoded_pts=uint64_t(frame->pts)+1;
                 if(uint64_t(frame->pts)<playback_floor.load())return;
-                thumbnails.capture(frame);screen->queue_frame(std::move(frame));
+                thumbnails.capture(frame);
+                if(buffer_tap && !frame->early)buffer_tap(frame);
+                screen->queue_frame(std::move(frame));
             }
             void request_flush() override {screen->request_flush();decoded_pts=0;}
             bool front_tear() const override {return screen->front_tear();}
@@ -378,7 +387,24 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         receiver.decoder=source_decoder;
         if(o.recordings.empty()) o.recordings=settings.get(dvr::setting::dvr_dir);
         dvr::StreamRecorder recorder(o.recordings,codec,1920,1080,60);
-        recorder.set_strip_mode(settings.get(dvr::setting::dvr_strip_tracks));
+        // DVR > Stream Mode, three ways (run 85): whole picture, strip
+        // tracks, or BUFFER (the showing picture re-encoded here). The
+        // stored choice resolves exactly as before when BUFFER is off.
+        auto stream_mode=[&]{return dvr::setting::resolve_stream_mode(
+            settings.get(dvr::setting::dvr_strip_tracks),
+            settings.get(dvr::setting::dvr_buffer));};
+        recorder.set_strip_mode(stream_mode()==dvr::setting::StreamMode::Strip);
+        // BUFFER's own recorder: allocates nothing until REC starts.
+        dvr::BufferRecorder buffer_recorder(o.recordings, [] { return hal::find_hevc_encoder(); });
+        buffer_recorder.set_hud(settings.get(dvr::setting::dvr_buffer_hud));
+        preview_sink->buffer_tap=[&buffer_recorder](std::shared_ptr<DecodedUnit> frame){
+            buffer_recorder.offer(std::move(frame));};
+        // One REC, two recorders: every "is a recording running / saving"
+        // question goes through these, so export, playback, format and
+        // the menu can never run over a BUFFER recording (GE2D and the
+        // encoder have one opener each).
+        auto any_recording=[&]{return recorder.is_recording()||buffer_recorder.is_recording();};
+        auto any_finishing=[&]{return recorder.state().finishing||buffer_recorder.state().finishing;};
         dvr::StreamPlayer player(o.recordings,{
             [&](bool playing){thumbnails.cancel();preview_sink->playback_floor=0;receiver.screen->hold_video(playing);source_decoder->playback(playing);},
             [&]{return source_decoder->playback_ready();},
@@ -391,15 +417,20 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             [&]{return preview_sink->decoded_pts.load();}});
         // The whole-picture recording's sink. In strip-tracks mode it takes
         // nothing and asks for no whole pictures (its strip_tracks check),
-        // so the air unit stays on strips while REC runs.
-        DvrSink recording_sink(codec,recorder,{},[&]{return settings.get(dvr::setting::dvr_strip_tracks);});
+        // so the air unit stays on strips while REC runs. BUFFER is the
+        // same rule by its own check: a BUFFER recording never asks the
+        // air unit for whole pictures, so strips and TEAR stay on.
+        DvrSink recording_sink(codec,recorder,{},
+            [&]{return stream_mode()==dvr::setting::StreamMode::Strip;},
+            [&]{return buffer_recorder.is_recording();});
         // One strip's recording per strip, on that strip's VideoOut: each
-        // strip to its own track of the one .mp4, in strip order.
+        // strip to its own track of the one .mp4, in strip order. Only in
+        // strip-tracks mode: BUFFER takes the showing picture instead.
         dvr::StripDvrSink strip_sinks[4]{
-            {codec,recorder,0,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
-            {codec,recorder,1,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
-            {codec,recorder,2,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
-            {codec,recorder,3,[&]{return settings.get(dvr::setting::dvr_strip_tracks);}},
+            {codec,recorder,0,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
+            {codec,recorder,1,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
+            {codec,recorder,2,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
+            {codec,recorder,3,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
         };
         Ar8030Link link(radio_model, o.link, settings, codec, receiver.decoder, &stop);
         // Camera Lock's grid goes from the screen thread to the air
@@ -553,8 +584,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             if(id=="export_cancel") {exporter->cancel();return std::string("Canceling export...");}
             if(exporter->state().busy)throw std::runtime_error("Wait for export or cancel it first");
             if(id.compare(0,7,"export:")==0) {
-                const auto rec=recorder.state();const auto play=player.state();
-                if(recorder.is_recording() || rec.finishing || play.busy || play.deleting || mode.pending)
+                const auto play=player.state();
+                if(any_recording() || any_finishing() || play.busy || play.deleting || mode.pending)
                     throw std::runtime_error("Stop recording/playback and finish screen changes before exporting");
                 if(access("/dev/ar9311-ge2d",R_OK|W_OK) || export_encoder.empty())
                     throw std::runtime_error("Hardware export needs updated fpvOS firmware");
@@ -565,8 +596,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string("Export started");
             }
             if(id.compare(0,8,"combine:")==0) {
-                const auto rec=recorder.state();const auto play=player.state();
-                if(recorder.is_recording() || rec.finishing || play.busy || play.deleting || mode.pending)
+                const auto play=player.state();
+                if(any_recording() || any_finishing() || play.busy || play.deleting || mode.pending)
                     throw std::runtime_error("Stop recording/playback and finish screen changes before combining");
                 // Combining suspends the live decoder for minutes (the job
                 // takes the hardware): never while the link is up.
@@ -587,7 +618,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     settings.flush();
                     return std::string("Screen mode saved");
                 }
-                if(recorder.is_recording() || recorder.state().finishing || player.state().busy || player.state().deleting)
+                if(any_recording() || any_finishing() || player.state().busy || player.state().deleting)
                     throw std::runtime_error("Wait for recording, playback or deletion to finish before changing screen mode");
                 if(std::none_of(screen_choices.begin(),screen_choices.end(),[&](const auto& choice){return choice.value==value;}))
                     throw std::runtime_error("Screen mode or compiled assets unavailable");
@@ -706,21 +737,33 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                       : "OSD overlay off - no HUD once the menu closes; reopening the menu brings the plane back");
             }
             if(id=="dvr_mode") {
-                const bool on = value != 0;
+                if(value < 0 || value > 2) throw std::runtime_error("Stream mode is WHOLE PICTURE, STRIP TRACKS or BUFFER");
                 // The mode is a between-recordings setting: flipping it while
                 // one runs would switch the air unit off the recording's
                 // picture source at once (DvrSink::needs_stream), while the
                 // recorder stays latched to the old mode - the recording
                 // would stall. Refuse it instead of breaking the run.
-                if(recorder.is_recording() || recorder.state().finishing)
+                if(any_recording() || any_finishing())
                     throw std::runtime_error("Stop the recording first - the mode takes effect at the next recording");
-                if(on && settings.get(radio::setting::ar8030_strips) < 2)
+                if(value != 0 && settings.get(radio::setting::ar8030_strips) < 2)
                     throw std::runtime_error("Set VIDEO > Strips to 2 or more first");
-                settings.set(dvr::setting::dvr_strip_tracks, on);
+                settings.set(dvr::setting::dvr_strip_tracks, value == 1);
+                settings.set(dvr::setting::dvr_buffer, value == 2);
                 settings.flush();
-                recorder.set_strip_mode(on);
-                return std::string(on ? "Strip-tracks recording on - takes effect at the next recording; strips and beam racing stay on while it runs"
+                recorder.set_strip_mode(value == 1);
+                return std::string(value == 2 ? "Buffer recording on - takes effect at the next recording; the showing picture is re-encoded on the goggle, strips and beam racing stay on, re-encode may cost latency"
+                                   : value == 1 ? "Strip-tracks recording on - takes effect at the next recording; strips and beam racing stay on while it runs"
                                       : "Whole-picture recording on - takes effect at the next recording; beam racing is off while it runs");
+            }
+            if(id=="dvr_buffer_hud") {
+                if(any_recording() || any_finishing())
+                    throw std::runtime_error("Stop the recording first - Buffer HUD takes effect at the next recording");
+                const bool on = value != 0;
+                settings.set(dvr::setting::dvr_buffer_hud, on);
+                settings.flush();
+                buffer_recorder.set_hud(on);
+                return std::string(on ? "Buffer HUD on - not wired yet: a BUFFER recording will refuse to start until the UI buffer is exposed; turn it off to record video only"
+                                      : "Buffer HUD off - BUFFER records video only");
             }
             if(id=="brightness") {
                 if(!backlight.available()) throw std::runtime_error("No panel backlight on this receiver");
@@ -732,7 +775,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             if(id=="format_card") {
                 if(formatting) throw std::runtime_error("Formatting; the receiver restarts when it is done");
-                if(recorder.is_recording() || recorder.state().finishing || player.state().busy || player.state().deleting)
+                if(any_recording() || any_finishing() || player.state().busy || player.state().deleting)
                     throw std::runtime_error("Stop recording and playback before formatting");
                 const uint64_t t=kestrel_ui::monotonic_us();
                 if(controller.armed(t)) throw std::runtime_error("Disarm before formatting");
@@ -759,24 +802,31 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 if(player.state().deleting)throw std::runtime_error("Wait for recording deletion to finish");
                 // A trial that runs out restarts the session, which would end
                 // a recording started during it.
-                if(!recorder.is_recording() && mode.pending)
+                if(!any_recording() && mode.pending)
                     throw std::runtime_error("Keep or revert the new screen mode first");
-                if(!recorder.is_recording() && (player.state().busy || !model.backend.media.video_fresh(kestrel_ui::monotonic_us()) || !recorder.state().storage_ready))
+                if(!any_recording() && (player.state().busy || !model.backend.media.video_fresh(kestrel_ui::monotonic_us()) || !recorder.state().storage_ready))
                     throw std::runtime_error("Recording needs live video and writable storage");
-                // The mode as the settings hold it now (a hand-edited file
-                // included): the recorder latches it when this starts.
-                recorder.set_strip_mode(settings.get(dvr::setting::dvr_strip_tracks));
-                recorder.toggle(); return std::string("Recording change requested");
+                // Stop whichever recorder is running; start the one the
+                // mode names. The mode as the settings hold it now (a
+                // hand-edited file included) is latched at this start.
+                if(buffer_recorder.is_recording()) buffer_recorder.toggle();
+                else if(recorder.is_recording()) recorder.toggle();
+                else if(stream_mode()==dvr::setting::StreamMode::Buffer) {
+                    buffer_recorder.set_hud(settings.get(dvr::setting::dvr_buffer_hud));
+                    buffer_recorder.toggle();
+                } else {
+                    recorder.set_strip_mode(stream_mode()==dvr::setting::StreamMode::Strip);
+                    recorder.toggle();
+                }
+                return std::string("Recording change requested");
             }
             if(id.compare(0,5,"play:")==0) {
-                const auto rec=recorder.state();
-                if(recorder.is_recording() || rec.finishing)throw std::runtime_error("Stop recording and wait for it to finish saving first");
+                if(any_recording() || any_finishing())throw std::runtime_error("Stop recording and wait for it to finish saving first");
                 if(mode.pending)throw std::runtime_error("Keep or revert the new screen mode first");
                 player.play(id.substr(5));playback=player.state();playback_checked=0;return std::string("Opening recording");
             }
             if(id.compare(0,7,"delete:")==0) {
-                const auto rec=recorder.state();
-                if(recorder.is_recording() || rec.finishing)throw std::runtime_error("Stop recording and wait for saving before deleting");
+                if(any_recording() || any_finishing())throw std::runtime_error("Stop recording and wait for saving before deleting");
                 player.erase(id.substr(7));playback_checked=0;
                 return std::string("Deleting recording...");
             }
@@ -1185,16 +1235,29 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             osd_overlay_control.choices={{0,"OFF"},{1,"ON"}};
             auto& dvr_mode_control=model.backend.controls["dvr_mode"];
             dvr_mode_control={}; dvr_mode_control.known=true; dvr_mode_control.enabled=true;
-            dvr_mode_control.value=settings.get(dvr::setting::dvr_strip_tracks) ? 1 : 0;
-            dvr_mode_control.text=dvr_mode_control.value ? "STRIP TRACKS" : "WHOLE PICTURE";
-            dvr_mode_control.choices={{0,"WHOLE PICTURE"},{1,"STRIP TRACKS"}};
+            dvr_mode_control.value=int(stream_mode());
+            dvr_mode_control.text=dvr_mode_control.value==2 ? "BUFFER"
+                : dvr_mode_control.value==1 ? "STRIP TRACKS" : "WHOLE PICTURE";
+            dvr_mode_control.choices={{0,"WHOLE PICTURE"},{1,"STRIP TRACKS"},{2,"BUFFER"}};
             // Run 45: the beam interaction was nowhere in the menu - a
             // whole-picture recording asks the air unit off strips, so
             // beam racing is off and latency is up for as long as it
-            // runs; strip tracks keep both and join afterwards.
-            dvr_mode_control.reason=dvr_mode_control.value
+            // runs; strip tracks keep both and join afterwards. Run 85:
+            // BUFFER keeps both and needs no join, at a re-encode's
+            // price - said plainly, bench gates decide if it stays.
+            dvr_mode_control.reason=dvr_mode_control.value==2
+                ? "Records the showing picture, re-encoded on the goggle: strips and beam racing stay on and it plays back as-is. The re-encode may cost latency - bench it. Video only, no HUD."
+                : dvr_mode_control.value==1
                 ? "Records each strip as its own track: strips and beam racing stay on while recording. Combine or export afterwards to join them."
                 : "Records whole pictures: the air unit leaves strips while recording, so beam racing is off and latency is up until it stops. Strip tracks keep beam racing.";
+            auto& dvr_buffer_hud_control=model.backend.controls["dvr_buffer_hud"];
+            dvr_buffer_hud_control={}; dvr_buffer_hud_control.known=true;
+            dvr_buffer_hud_control.enabled=stream_mode()==dvr::setting::StreamMode::Buffer;
+            if(!dvr_buffer_hud_control.enabled)
+                dvr_buffer_hud_control.reason="Buffer HUD applies in BUFFER stream mode.";
+            dvr_buffer_hud_control.value=settings.get(dvr::setting::dvr_buffer_hud) ? 1 : 0;
+            dvr_buffer_hud_control.text=dvr_buffer_hud_control.value ? "ON" : "OFF";
+            dvr_buffer_hud_control.choices={{0,"OFF"},{1,"ON"}};
             if(backlight.available()) {
                 // As last read or written; nothing here polls sysfs every frame.
                 const auto level=platform::backlight_nearest(backlight.raw(),backlight.max());
@@ -1252,7 +1315,21 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
               const int hold = 5;  // degraded hold 5 s at every rung (was 30 off R2)
               if (raise != race_raise_sent) { race_raise_sent = raise; receiver.screen->set_race_slack_raise_us(raise); }
               if (hold != race_hold_sent) { race_hold_sent = hold; receiver.screen->set_degraded_hold_s(hold); } }
-            const auto recording=recorder.state();
+            // The one recording state the menu reads: the stream
+            // recorder's, with BUFFER's laid over it while a buffer
+            // recording runs or saves (storage stays the stream
+            // recorder's - same folder, same card).
+            auto recording=recorder.state();
+            { const auto buffer_state=buffer_recorder.state();
+              if(buffer_recorder.is_recording() || buffer_state.finishing) {
+                  recording.recording=buffer_state.recording;
+                  recording.finishing=buffer_state.finishing;
+                  recording.file=buffer_state.file;
+                  recording.frames=buffer_state.frames;
+                  recording.dropped=buffer_state.dropped;
+                  if(!buffer_state.error.empty()) recording.error=buffer_state.error;
+              } else if(!recording.recording && !buffer_state.error.empty())
+                  recording.error=buffer_state.error; }
             // The recordings' folder is listed when someone looks at it (the
             // menu or the gallery opens) or a recording starts or is saved,
             // not twice a second from boot.
@@ -1281,10 +1358,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             model.backend.media.recording_known=true; model.backend.media.recording=recording.recording;
             model.backend.media.recording_id=recording.file;
             auto& rec=model.backend.controls["record"]; rec={};rec.known=true;rec.action=true;
-            rec.enabled=recorder.is_recording() || (!playback.busy && recording.storage_ready && model.backend.media.video_fresh(now));
-            rec.text=recorder.is_recording()?"STOP":recording.finishing?"SAVING":"START";
+            rec.enabled=any_recording() || (!playback.busy && recording.storage_ready && model.backend.media.video_fresh(now));
+            rec.text=any_recording()?"STOP":recording.finishing?"SAVING":"START";
             rec.reason=!recording.error.empty()?recording.error
-                : !settings.get(dvr::setting::dvr_strip_tracks) && settings.get(display::setting::beam_race)!=0
+                : stream_mode()==dvr::setting::StreamMode::Buffer
+                ? "Records the showing picture, re-encoded on the goggle. Strips and beam racing stay on; the re-encode may cost latency."
+                : stream_mode()==dvr::setting::StreamMode::Whole && settings.get(display::setting::beam_race)!=0
                     && settings.get(radio::setting::ar8030_strips)>=2
                 ? "Records the received video without re-encoding. Whole-picture mode: beam racing is off while it runs - strip tracks keep it."
                 : "Records the received video without re-encoding.";
@@ -1521,6 +1600,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         const bool source_failed = source_exited.load();
         player.stop();
         exporter.reset();
+        // No more pictures to the BUFFER tap, and its recording (if
+        // any) finalizes on its own thread; the destructor joins it.
+        preview_sink->buffer_tap=nullptr;
+        buffer_recorder.stop();
         workers.finish();
         printf("ar9311: display presentations=%llu UI presentations=%llu\n",
                (unsigned long long)receiver.screen->presented(), (unsigned long long)display.presentations);

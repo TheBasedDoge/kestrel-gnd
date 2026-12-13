@@ -525,7 +525,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
     }
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),
-        unavailable("dvr_mode", "Stream Mode", "Whole picture: REC asks the air unit for whole pictures while it runs, so beam racing goes off. Strip tracks: the strips stay on (beam racing stays on) and each strip is recorded to its own track in the one .mp4, for joining on a PC. Needs VIDEO > Strips at 2 or more. Takes effect at the next recording."),
+        unavailable("dvr_mode", "Stream Mode", "Whole picture: REC asks the air unit for whole pictures while it runs, so beam racing goes off. Strip tracks: the strips stay on (beam racing stays on) and each strip is recorded to its own track in the one .mp4, for joining on a PC. Buffer: the showing picture re-encoded on the goggle - strips and beam racing stay on, plays back as-is, may cost latency. Strip/Buffer need Strips 2+. Takes effect at the next recording."),
+        unavailable("dvr_buffer_hud", "Buffer HUD", "Composite the HUD into a Buffer recording. Off (default): video only. On is not wired yet - Buffer refuses to start with it on. Next recording."),
         unavailable("record", "Recording", "Start or stop recording; the REC button does the same. Video only: no audio is recorded (there is no microphone path or audio track)."),
         unavailable("gallery", "Gallery", "Browse and play recordings."),
         unavailable("folder", "Folder", "Where recordings are written, as fpvOS_YYYYMMDD_HHMMSS.mp4 by the local clock (SYSTEM > Timezone); a _1, _2... suffix keeps a same-second name from overwriting, and a .mp4.telemetry.jsonl sidecar sits beside each. Exports land in exports/ as -hud-/-combined- files. The SD log (Debug Info) sits beside them on the same card, so a format erases both."),

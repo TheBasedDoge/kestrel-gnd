@@ -90,7 +90,11 @@ class AscentExportWriter {
     AscentExportWriter() = default;
     AscentExportWriter(const AscentExportWriter &) = delete;
     AscentExportWriter &operator=(const AscentExportWriter &) = delete;
-    void init(const char *node, const char *path, int w, int h, unsigned fps) {
+    // bitrate: export/combine keep their 8 Mbit/s; BUFFER DVR (run 85)
+    // passes its own - a 1080p60 showing picture at export bitrate
+    // would not be a recording worth judging.
+    void init(const char *node, const char *path, int w, int h, unsigned fps,
+              int bitrate = 8000000) {
         fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
         ck(fd >= 0, "encoder open");
         v4l2_format f{};
@@ -125,7 +129,7 @@ class AscentExportWriter {
         sp.parm.output.timeperframe = {1, fps};
         ck(io(fd, VIDIOC_S_PARM, &sp) == 0, "encoder fps");
         control(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, V4L2_MPEG_VIDEO_HEVC_LEVEL_5_1);
-        control(V4L2_CID_MPEG_VIDEO_BITRATE, 8000000);
+        control(V4L2_CID_MPEG_VIDEO_BITRATE, bitrate);
         control(V4L2_CID_MPEG_VIDEO_GOP_SIZE, fps);
         control(V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 1);
         control(V4L2_CID_MPEG_VIDEO_HEVC_I_FRAME_QP, 30);
