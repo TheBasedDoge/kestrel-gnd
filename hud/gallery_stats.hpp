@@ -35,6 +35,7 @@ struct StatsFrame {
     uint8_t  nslices = 0;                     // slices timed on their own (0: none), top to bottom
     float    slice_ms[kLatSlices] = {0, 0, 0, 0};
     SliceStages sl[kLatSlices];               // each timed slice's stages (nslices of them)
+    E2eFrame e2e;                             // E2E Timestamps OSD summary (run 67; valid only in OSD mode)
 };
 
 // One display flip: when it completed, and the time since the one before.
@@ -119,6 +120,21 @@ struct StatsView {
     float sp_src_ms = 0, on_target_pct = 0;
     uint32_t skipped = 0;                     // pictures never shown in the window
     float refresh_ms = 0;                     // the screen's refresh (0: not known), for the slice timelines' vblanks
+    // E2E Timestamps OSD block (run 67), over the window's
+    // pictures that carried a summary (OSD mode only): glass
+    // age at lit + exposure/2, panel excluded, per row band;
+    // the slowest strip's stage p50 (enc, queue, radio, parse,
+    // dec, dec_wait, disp - parse inside dec_wait, medians do
+    // not sum); clock-quality counts (e2e::ClockQ order:
+    // coarse, unverified, verified, exact) for the split.
+    // e2e_n of e2e_pics: a median over survivors is a claim
+    // about survivors, so both numbers are shown.
+    uint32_t e2e_n = 0, e2e_pics = 0;
+    float e2e_glass_p50[3] = {0, 0, 0}, e2e_glass_p95[3] = {0, 0, 0};
+    uint32_t e2e_glass_n[3] = {0, 0, 0};
+    float e2e_stage_p50[E2eFrame::kStages] = {0, 0, 0, 0, 0, 0, 0};
+    uint32_t e2e_stage_n[E2eFrame::kStages] = {0, 0, 0, 0, 0, 0, 0};
+    uint32_t e2e_clock_n[4] = {0, 0, 0, 0};
 };
 
 // frames and flips are oldest first; the arrays may hold more than the window (older entries

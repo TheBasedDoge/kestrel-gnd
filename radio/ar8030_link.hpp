@@ -792,7 +792,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool     fc_verified_ = false;       // the frame clock's count checked by the slices since it was made
         uint32_t pic_enc_us_ = 0;        // and capture -> its first slice out of the encoder
         uint8_t pic_clock_q_ = 0;       // e2e::ClockQ of that picture's split
-        std::atomic<int> e2e_ts{0};     // VIDEO > E2E Timestamps: 0 OFF, 1 LOG (ground only)
+        std::atomic<int> e2e_ts{0};     // VIDEO > E2E Timestamps: 0 OFF, 1 LOG, 2 OSD (ground only)
         uint32_t hdr_height_ = 0, hdr_fps_ = 0;     // the picture size and rate the header says
         // The sensor's readout as the air unit says it (its info, "readout",
         // us; kestrel-air from 2026-10-12): used instead of the learned one,

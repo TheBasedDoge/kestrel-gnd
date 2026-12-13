@@ -91,6 +91,10 @@ void build_stats(const StatsFrame* frames, size_t n_frames, const StatsFlip* fli
     uint32_t n_sliced = 0;
     // The newest picture's number of slices: only pictures cut the same way count.
     const int ns = n_frames ? frames[n_frames - 1].nslices : 0;
+    static thread_local uint32_t e2e_glass_hist[3][kTotBins];
+    static thread_local uint32_t e2e_stage_hist[E2eFrame::kStages][kStageBins];
+    std::memset(e2e_glass_hist, 0, sizeof(e2e_glass_hist));
+    std::memset(e2e_stage_hist, 0, sizeof(e2e_stage_hist));
     static thread_local uint32_t stage_hist[S][kStageBins];
     static thread_local uint32_t wait_hist[S][kStageBins], active_hist[S][kStageBins];
     std::memset(tot_hist, 0, sizeof(tot_hist));
@@ -152,6 +156,21 @@ void build_stats(const StatsFrame* frames, size_t n_frames, const StatsFlip* fli
             out.dist_max = std::max(out.dist_max, (float)f.dist_m);
         }
         n_pics++;
+        out.e2e_pics++;
+        if (f.e2e.valid) {
+            out.e2e_n++;
+            for (int b = 0; b < 3; b++)
+                if (f.e2e.glass_ms[b] >= 0.0f) {
+                    e2e_glass_hist[b][std::min(kTotBins - 1, (int)(f.e2e.glass_ms[b] * 10.0f))]++;
+                    out.e2e_glass_n[b]++;
+                }
+            for (int k = 0; k < E2eFrame::kStages; k++)
+                if (f.e2e.stage_ms[k] >= 0.0f) {
+                    e2e_stage_hist[k][std::min(kStageBins - 1, (int)(f.e2e.stage_ms[k] * 10.0f))]++;
+                    out.e2e_stage_n[k]++;
+                }
+            if (f.e2e.clock_q >= 0 && f.e2e.clock_q < 4) out.e2e_clock_n[f.e2e.clock_q]++;
+        }
         if (f.t_us + 2000000 > now_us) { n_recent++; skipped_recent += f.skipped; }
         tot_hist[std::min(kTotBins - 1, (int)(tot * 10.0f))]++;
         if (ns >= 1 && f.nslices == ns) {
@@ -238,6 +257,17 @@ void build_stats(const StatsFrame* frames, size_t n_frames, const StatsFlip* fli
                                    : hist_pct(sl_hist[s][q], kStageBins, 0.1f, n_sliced, 0.5);
             }
         }
+        // E2E OSD block: same 0.1 ms histogram dialect as the
+        // rest of this screen. A band/stage nobody reported
+        // stays 0 with its n at 0 - the draw shows --, not 0.0.
+        for (int b = 0; b < 3; b++)
+            if (out.e2e_glass_n[b]) {
+                out.e2e_glass_p50[b] = hist_pct(e2e_glass_hist[b], kTotBins, 0.1f, out.e2e_glass_n[b], 0.5);
+                out.e2e_glass_p95[b] = hist_pct(e2e_glass_hist[b], kTotBins, 0.1f, out.e2e_glass_n[b], 0.95);
+            }
+        for (int k = 0; k < E2eFrame::kStages; k++)
+            if (out.e2e_stage_n[k])
+                out.e2e_stage_p50[k] = hist_pct(e2e_stage_hist[k], kStageBins, 0.1f, out.e2e_stage_n[k], 0.5);
         // A stage the link never reports is exactly zero, not the middle of the lowest bin.
         for (int k = 0; k < S; k++) {
             out.stage_p50[k] = stage_nonzero[k] ? hist_pct(stage_hist[k], kStageBins, 0.1f, n_pics, 0.5) : 0.0f;

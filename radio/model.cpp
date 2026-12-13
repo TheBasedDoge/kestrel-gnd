@@ -233,7 +233,7 @@ void Model::save(Settings& s, const Command& c) {
     } else if (const auto* a = std::get_if<cmd::PredictMcs>(&c)) {
         s.set(setting::ar8030_predict_mcs, a->profile);   // sent when its info says predict=1
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
-        s.set(setting::ar8030_e2e_ts, a->mode);           // ground only; never sent to the air unit
+        s.set(setting::ar8030_e2e_ts, a->mode < 0 ? 0 : a->mode > 2 ? 2 : a->mode);  // ground only; never sent to the air unit
     } else if (std::get_if<cmd::HtsPoke>(&c)) {
         // TEMPORARY HTS Poke: deliberately NOT saved (session-only
         // bench poke; 2240 at every start, never resent).

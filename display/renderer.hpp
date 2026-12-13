@@ -232,8 +232,9 @@ class Renderer : public display::Presenter {
             uint32_t slowest[3] = {0, 0, 0};  // first, middle, last
             uint64_t since = 0;
         } slice_log_;
-        // E2E Timestamps LOG (run 64): per-strip stage series
-        // + glass bands, sampled only while the gate is on.
+        // E2E Timestamps LOG/OSD (run 64/67): per-strip stage
+        // series + glass bands, sampled only while the gate
+        // is on (OSD implies LOG).
         struct {
             // enc, queue, radio, parse, dec_wait, dec_work,
             // disp, total, write_prev
@@ -257,7 +258,7 @@ class Renderer : public display::Presenter {
                                 const float* slice_ms = nullptr, int nslices = 0,
                                 const SliceLatency* waits = nullptr,
                                 const SliceStages* sl = nullptr, uint64_t shown_us = 0, uint64_t cap_us = 0,
-                                bool air = true);
+                                bool air = true, const E2eFrame* e2e = nullptr);
         template <typename RowTime>
         bool whole_picture_sample(const SliceTimes &st, double period, int rows, RowTime row_us, unsigned skipped);
         int64_t last_shown_pts_ = -1;      // the last picture that reached the screen (per-slice path)

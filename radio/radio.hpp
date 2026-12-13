@@ -245,7 +245,7 @@ struct State {
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
     int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
-    int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG; ground only, no sky cmd)
+    int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only, no sky cmd)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -302,7 +302,7 @@ struct StripOverlap { int profile; };   // strip overlap rows (0: 16 today, 1: 8
 struct ChromaQp { int profile; };       // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
 struct QueueReorder { int profile; };   // queue reorder shadow (0 OFF, 1 SHADOW)
 struct PredictMcs { int profile; };     // predictive MCS shadow (0 OFF, 1 SHADOW)
-struct E2eTs { int mode; };             // E2E Timestamps (0 OFF, 1 LOG; ground only)
+struct E2eTs { int mode; };             // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
 struct Binned544 { int on; };           // the bench binned 960x544 variant (0: off, 1: on)
 struct Debug540 { int packed; };        // TEMPORARY debug540 packed variant+pokes
 struct RaceMode { int mode; };          // Race Mode: 0 OFF, 1 AUTO, 2 RACE

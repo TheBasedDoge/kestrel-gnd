@@ -33,9 +33,10 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       video_dump_path(cfg.video_dump_path), decode_enabled(cfg.decode_enabled),
       mode_w(cfg.mode_w), mode_h(cfg.mode_h), mode_fps(cfg.mode_fps), mode_chn(cfg.mode_chn),
       probe_modes(cfg.probe_modes), probe_rf(cfg.probe_rf) {
-    // E2E Timestamps (run 64): ground-only gate, applied here
-    // and on the menu command; nothing goes to the air unit.
-    e2e_ts = cfg.e2e_ts == 1 ? 1 : 0;
+    // E2E Timestamps (run 64, OSD run 67): ground-only gate,
+    // applied here and on the menu command; nothing goes to
+    // the air unit.
+    e2e_ts = e2e::clamp_mode(cfg.e2e_ts);
     e2e::mode().store(e2e_ts.load(), std::memory_order_relaxed);
     if (cfg.peer) {
         peers_ = {*cfg.peer};
@@ -222,11 +223,12 @@ void Ar8030Link::apply(const radio::Command& c) {
         predict_mcs = a->profile == 1 ? 1 : 0;
         request_setting(CAM_PREDICT, predict_mcs.load());
     } else if (const auto* a = std::get_if<cmd::E2eTs>(&c)) {
-        // Ground only: the renderer's 5 s E2E line. No sky
-        // command, no air caps, no control consumer.
-        e2e_ts = a->mode == 1 ? 1 : 0;
+        // Ground only: the renderer's 5 s E2E line, and at
+        // OSD the stats-screen block. No sky command, no air
+        // caps, no control consumer.
+        e2e_ts = e2e::clamp_mode(a->mode);
         e2e::mode().store(e2e_ts.load(), std::memory_order_relaxed);
-        printf("ar8030: e2e timestamps %s\n", e2e_ts.load() ? "LOG" : "OFF");
+        printf("ar8030: e2e timestamps %s\n", e2e::mode_name(e2e_ts.load()));
     } else if (const auto* a = std::get_if<cmd::Binned544>(&c)) {
         // Asked now of an air unit that takes it (the switch in
         // ar8030_link_air.cpp keeps it otherwise); the saved value is

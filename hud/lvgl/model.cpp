@@ -383,13 +383,14 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
         // diagnostic must not shift the camera rows above it.
         if (backend.controls.count("E2E Timestamps"))
             result.push_back(unavailable("E2E Timestamps", "E2E Timestamps",
-                "Ground-only end-to-end stage timing, log only. OFF is today's behaviour "
+                "Ground-only end-to-end stage timing. OFF is today's behaviour "
                 "and log lines exactly. LOG adds a 5 s line per strip (enc, air queue, "
                 "radio, header parse, decode wait and work, display) with unified "
                 "percentiles, picture sequence range and clock quality, plus glass "
-                "age-at-lit bands with panel response excluded and named. Nothing is "
-                "sent to the air unit and no control loop reads it. No OSD readout in "
-                "stage 1. OFF is the rollback."));
+                "age-at-lit bands with panel response excluded and named. OSD is LOG "
+                "plus that readout on the stats screen: glass top/mid/bot p50 and p95, "
+                "stage p50 of the slowest strip, clock quality and n. Nothing is "
+                "sent to the air unit and no control loop reads it. OFF is the rollback."));
         return result;
     }
     if (tab == 1) {

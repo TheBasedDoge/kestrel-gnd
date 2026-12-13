@@ -349,15 +349,17 @@ int main() {
             encoder.calls=0;
             controls.apply("Predictive MCS",0,now);
             check(encoder.calls==1 && encoder.last==0,"Predictive MCS asks the encoder for OFF");
-            // E2E Timestamps (run 64): ground only, always
-            // listed/editable, OFF/LOG, at the end of VIDEO.
+            // E2E Timestamps (run 64, OSD run 67): ground
+            // only, always listed/editable, OFF/LOG/OSD, at
+            // the end of VIDEO.
             { const auto& e2e=state.controls.at("E2E Timestamps");
-              check(e2e.enabled && e2e.choices.size()==2 &&
-                    e2e.choices[0].label=="OFF" && e2e.choices[1].label=="LOG",
-                    "E2E Timestamps offers OFF/LOG without air caps"); }
+              check(e2e.enabled && e2e.choices.size()==3 &&
+                    e2e.choices[0].label=="OFF" && e2e.choices[1].label=="LOG" &&
+                    e2e.choices[2].label=="OSD",
+                    "E2E Timestamps offers OFF/LOG/OSD without air caps"); }
             encoder.calls=0;
-            controls.apply("E2E Timestamps",1,now);
-            check(encoder.calls==1 && encoder.last==1,"E2E Timestamps asks for LOG");
+            controls.apply("E2E Timestamps",2,now);
+            check(encoder.calls==1 && encoder.last==2,"E2E Timestamps asks for OSD");
             encoder.calls=0; unit.value.loop_filter=false; unit.value.hts_poke=false;
             unit.value.strip_geom=false; unit.value.search_prune=false;
             unit.value.strip_overlap=false; unit.value.chroma_qp=false;

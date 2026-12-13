@@ -1,10 +1,12 @@
-// E2E Timestamps stage 1 (run 64): the unified percentile
-// dialect and the slice stage split (queue/radio, dec
-// wait/work, parse honesty). Header-only, no display.
+// E2E Timestamps (run 64 stage 1, run 67 OSD): the unified
+// percentile dialect, the gate semantics (OSD implies LOG)
+// and the slice stage split (queue/radio, dec wait/work,
+// parse honesty). Header-only, no display.
 #include "base/e2e_stats.hpp"
 #include "base/slice_times.hpp"
 
 #include <cstdio>
+#include <string>
 
 namespace {
 int failures = 0;
@@ -25,7 +27,17 @@ int main() {
         s.clear();
         CHECK(s.n() == 0, "clear");
     }
-    CHECK(e2e::mode().load() == 0 && !e2e::log_on(), "gate default OFF");
+    CHECK(e2e::mode().load() == 0 && !e2e::log_on() && !e2e::osd_on(), "gate default OFF");
+    e2e::mode().store(1);
+    CHECK(e2e::log_on() && !e2e::osd_on(), "LOG is not OSD");
+    e2e::mode().store(2);
+    CHECK(e2e::log_on() && e2e::osd_on(), "OSD implies LOG");
+    e2e::mode().store(0);
+    CHECK(e2e::clamp_mode(-1) == 0 && e2e::clamp_mode(1) == 1 &&
+          e2e::clamp_mode(2) == 2 && e2e::clamp_mode(9) == 2, "clamp_mode");
+    CHECK(std::string(e2e::mode_name(0)) == "OFF" &&
+          std::string(e2e::mode_name(1)) == "LOG" &&
+          std::string(e2e::mode_name(2)) == "OSD", "mode_name");
 
     // Stage split: cap 1000, out 9000 (enc 8000), here 15000
     // (rf 6000 = queue 2000 + radio 4000), fed 16000

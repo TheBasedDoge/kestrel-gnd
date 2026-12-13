@@ -21,6 +21,24 @@ struct SliceStages {
     float off = 0, enc = 0, rf = 0, dec = 0, dec_wait = 0, disp = 0, disp_wait = 0, enc_read = 0, exp = 0;
 };
 
+// One picture's E2E Timestamps summary (run 67, OSD mode
+// only; valid false otherwise): glass age at lit + exposure/2
+// per row band (top/mid/bottom strip's first row, panel
+// response excluded - unmeasured in software), the slowest
+// strip's stages, and the clock quality the enc/queue/radio
+// split rests on (e2e::ClockQ; the glass total needs no clock
+// offset). Stage order: enc, queue, radio, parse, dec,
+// dec_wait, disp. -1: that stage was not said (no header
+// queue/parse stamp, no decoder feed stamp) - never a fake 0.
+// Parse is inside dec_wait, not added to anything.
+struct E2eFrame {
+    static constexpr int kStages = 7;
+    bool valid = false;
+    float glass_ms[3] = {-1, -1, -1};
+    float stage_ms[kStages] = {-1, -1, -1, -1, -1, -1, -1};
+    int8_t clock_q = -1;
+};
+
 typedef struct {
 	float min;
 	float max;
@@ -74,6 +92,7 @@ typedef struct {
     uint8_t nslices = 0;
     float slice_ms[kLatSlices] = {0, 0, 0, 0};
     SliceStages sl[kLatSlices];   // each slice's stages and when it was captured
+    E2eFrame e2e;                 // E2E Timestamps OSD summary (valid only in OSD mode)
 } LatencyFrame;
 
 namespace display {

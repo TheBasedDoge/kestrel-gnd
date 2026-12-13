@@ -1,13 +1,14 @@
 #pragma once
-// E2E Timestamps, stage 1 (run 64, round11/e2e-timestamps.md):
-// ground-only, log-only measurement. VIDEO > E2E Timestamps
-// OFF (default: today's behaviour and log lines exactly) / LOG
-// (the renderer's 5 s E2E line). No OSD value in stage 1 - the
-// stats-screen block and counter burn-in are stage 3 of the
-// design, deliberately not built here; LOG is the whole gate.
+// E2E Timestamps (run 64 stage 1, run 67 OSD stage,
+// round11/e2e-timestamps.md): ground-only measurement.
+// VIDEO > E2E Timestamps OFF (default: today's behaviour and
+// log lines exactly) / LOG (the renderer's 5 s E2E line) /
+// OSD (LOG plus the stats-screen block: glass top/mid/bot
+// p50/p95, stage p50, clock quality, n). The counter burn-in
+// is not built.
 // No protocol: nothing is sent to the air unit (no sky command
-// allocated; 0x5a stays the next free after Search Prune's
-// 0x59), no control loop consumes any of it - measurement only,
+// allocated for it), no control loop consumes any of it -
+// measurement only,
 // like the pacing stats. The mode lives here as one atomic so
 // the radio (which owns the setting) and the renderer (which
 // prints) share it without a new dependency either way.
@@ -19,10 +20,17 @@
 namespace e2e {
 
 inline std::atomic<int>& mode() {
-    static std::atomic<int> m{0};   // 0 OFF, 1 LOG
+    static std::atomic<int> m{0};   // 0 OFF, 1 LOG, 2 OSD
     return m;
 }
-inline bool log_on() { return mode().load(std::memory_order_relaxed) == 1; }
+// OSD implies LOG: the block and the 5 s line are the same
+// samples, so a screen figure can be checked against the log.
+inline bool log_on() { return mode().load(std::memory_order_relaxed) >= 1; }
+inline bool osd_on() { return mode().load(std::memory_order_relaxed) == 2; }
+inline int clamp_mode(int m) { return m < 0 ? 0 : m > 2 ? 2 : m; }
+inline const char* mode_name(int m) {
+    return m == 2 ? "OSD" : m == 1 ? "LOG" : "OFF";
+}
 
 // Which clock the enc/rf split rests on (the total never does:
 // capture is here - (d + enc), so offset error shifts capture

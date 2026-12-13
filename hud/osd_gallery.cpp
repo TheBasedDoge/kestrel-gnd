@@ -9,6 +9,7 @@
 // Everything else - the backdrop, the recordings' thumbnails, text - is on the
 // OSD plane around it.
 
+#include "base/e2e_stats.hpp"
 #include "base/frame_mode.hpp"
 #include "hud/osd.hpp"
 #include "dvr/dvr.hpp"
@@ -233,6 +234,7 @@ void OSD::stats_history_update(uint64_t now) {
         sf.shown_us = f.shown_us; sf.cap_us = f.cap_us;
         sf.nslices = f.nslices;
         for (int s = 0; s < kLatSlices; s++) { sf.slice_ms[s] = f.slice_ms[s]; sf.sl[s] = f.sl[s]; }
+        sf.e2e = f.e2e;
         fresh.push_back(sf);
     }
     // The air radio's resends since the newest held: the HUD keeps them as
@@ -1140,6 +1142,79 @@ bool OSD::render_gallery(int W, int H) {
                     table(&one, 1, "slowest slice", "", &sh.p50, &sh.p99);
                 }
             }
+        }
+        // E2E Timestamps OSD block (run 67): only while the
+        // gate is OSD. It takes the slice table's place in
+        // the right column (the timelines above stay; OFF/LOG
+        // restores the table) - the screen has no free row,
+        // and the table's stage figures are the ones this
+        // block supersedes. Glass is age at lit + exposure/2
+        // with panel response excluded and named, every time;
+        // the clock quality is the enc/queue/radio split's
+        // (the glass total needs no offset); n is survivors
+        // over pictures, always shown.
+        if (e2e::osd_on()) {
+            const float ex0 = 464, ey0 = 296;
+            fill(X(ex0 - 4), Yd(ey0), (674 - ex0 + 8) * m, 82 * m, panel, A);
+            const float ef = 8.5f * fs;
+            auto fmt = [](char* dst, size_t cap, float v, uint32_t n) {
+                if (n) snprintf(dst, cap, "%.1f", v);
+                else snprintf(dst, cap, "--");
+            };
+            char v[3][16];
+            float ey = ey0 + 10;
+            auto line = [&](const char* t, const float* col) {
+                text(t, X(ex0), Yd(ey), ef, 0, col, A);
+                ey += 9.5f;
+            };
+            line("E2E glass +exp/2, panel excl (ms)", quiet);
+            for (int b = 0; b < 3; b++) fmt(v[b], sizeof(v[b]), sh.e2e_glass_p50[b], sh.e2e_glass_n[b]);
+            snprintf(b, sizeof(b), "p50 top %s mid %s bot %s", v[0], v[1], v[2]);
+            line(b, ink);
+            for (int b = 0; b < 3; b++) fmt(v[b], sizeof(v[b]), sh.e2e_glass_p95[b], sh.e2e_glass_n[b]);
+            snprintf(b, sizeof(b), "p95 top %s mid %s bot %s", v[0], v[1], v[2]);
+            line(b, ink);
+            char s[E2eFrame::kStages][16];
+            for (int k = 0; k < E2eFrame::kStages; k++)
+                fmt(s[k], sizeof(s[k]), sh.e2e_stage_p50[k], sh.e2e_stage_n[k]);
+            snprintf(b, sizeof(b), "stage p50 slowest enc %s queue %s", s[0], s[1]);
+            line(b, ink);
+            snprintf(b, sizeof(b), "radio %s parse %s dec %s wait %s", s[2], s[3], s[4], s[5]);
+            line(b, ink);
+            snprintf(b, sizeof(b), "disp %s (parse inside wait)", s[6]);
+            line(b, ink);
+            {
+                int kinds = 0, only = -1;
+                for (int q = 0; q < 4; q++)
+                    if (sh.e2e_clock_n[q]) { kinds++; only = q; }
+                if (!kinds) {
+                    snprintf(b, sizeof(b), "clock -- (no samples yet)");
+                } else if (kinds == 1) {
+                    const char* unc = only == e2e::kClockCoarse ? " +/-1"
+                                    : only == e2e::kClockCounted ? ""
+                                    : " +/-0.02";
+                    snprintf(b, sizeof(b), "clock %s%s split only", e2e::clock_name(only), unc);
+                } else {
+                    static const char* const kShort[4] = { "coarse", "unverif", "verified", "exact" };
+                    int w = snprintf(b, sizeof(b), "clock");
+                    for (int q = 0; q < 4 && w > 0 && (size_t)w < sizeof(b); q++)
+                        if (sh.e2e_clock_n[q])
+                            w += snprintf(b + w, sizeof(b) - (size_t)w, " %s %u",
+                                          kShort[q], (unsigned)sh.e2e_clock_n[q]);
+                    if (w > 0 && (size_t)w < sizeof(b))
+                        snprintf(b + w, sizeof(b) - (size_t)w, " split only");
+                }
+            }
+            line(b, quiet);
+            if (sh.e2e_glass_n[0] == sh.e2e_n && sh.e2e_glass_n[1] == sh.e2e_n &&
+                sh.e2e_glass_n[2] == sh.e2e_n)
+                snprintf(b, sizeof(b), "n=%u/%u pics", (unsigned)sh.e2e_n, (unsigned)sh.e2e_pics);
+            else
+                snprintf(b, sizeof(b), "n=%u/%u pics bands %u/%u/%u",
+                         (unsigned)sh.e2e_n, (unsigned)sh.e2e_pics,
+                         (unsigned)sh.e2e_glass_n[0], (unsigned)sh.e2e_glass_n[1],
+                         (unsigned)sh.e2e_glass_n[2]);
+            line(b, quiet);
         }
         gflush();
     };

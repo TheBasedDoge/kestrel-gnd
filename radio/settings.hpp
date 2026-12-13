@@ -118,13 +118,13 @@ inline constexpr Setting<int> ar8030_queue_reorder{"ar8030_queue_reorder", 0};
 // bitrate scale, Race untouched). Sent once its info says
 // predict=1 (the air records it for log context only).
 inline constexpr Setting<int> ar8030_predict_mcs{"ar8030_predict_mcs", 0};
-// VIDEO > E2E Timestamps (run 64, stage 1): ground-only,
-// log-only end-to-end stage timing (0: OFF, the default -
+// VIDEO > E2E Timestamps (run 64 stage 1, run 67 OSD):
+// ground-only end-to-end stage timing (0: OFF, the default -
 // today's behaviour and log lines exactly; 1: LOG - the
-// renderer's 5 s E2E line, per strip, unified percentiles).
-// No OSD value in stage 1 (design stage 3, not built), no
-// sky command, nothing sent to the air unit, no control
-// consumer. Saved like the other VIDEO rows.
+// renderer's 5 s E2E line, per strip, unified percentiles;
+// 2: OSD - LOG plus the stats-screen block). No sky command,
+// nothing sent to the air unit, no control consumer. Saved
+// like the other VIDEO rows.
 inline constexpr Setting<int> ar8030_e2e_ts{"ar8030_e2e_ts", 0};
 // VIDEO > HTS Poke (run 62) deliberately has NO setting here: it
 // is a session-only bench poke (2240 normal at every start, never

@@ -1564,17 +1564,27 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
             }
             nslices = all ? m : 0;
         }
-        // E2E LOG (run 64): every slice, not the HUD's sampled
-        // few. OFF: nothing sampled, lines unchanged.
+        // E2E LOG/OSD (run 64/67): every slice, not the HUD's
+        // sampled few. OFF: nothing sampled, lines unchanged.
+        // At OSD the same pass fills the picture's E2eFrame
+        // for the stats screen (glass bands + slowest strip's
+        // stages + clock quality); LOG alone fills nothing.
+        E2eFrame e2e_frame;
         if (e2e::log_on() && n >= 1) {
             int mid = 0;
             for (int i = 0; i < n; i++)
                 if (st.height && st.s[i].row <= st.height / 2) mid = i;
             bool any = false;
+            SliceLatency slowest_e2e;
+            bool have_slowest_e2e = false;
             for (int i = 0; i < n; i++) {
                 SliceLatency e;
                 if (!slice_latency(st, i, period, rows, row_us, e)) continue;
                 any = true;
+                if (!have_slowest_e2e || e.total() > slowest_e2e.total()) {
+                    slowest_e2e = e;
+                    have_slowest_e2e = true;
+                }
                 auto& per = e2e_log_.stage[i];
                 per[0].add(e.enc);
                 if (e.queue >= 0) { per[1].add((uint32_t)e.queue); per[2].add((uint32_t)e.radio); }
@@ -1595,6 +1605,23 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
                 if (i == 0) e2e_log_.glass[0].add(glass);
                 if (i == mid) e2e_log_.glass[1].add(glass);
                 if (i == n - 1) e2e_log_.glass[2].add(glass);
+                if (e2e::osd_on()) {
+                    if (i == 0) e2e_frame.glass_ms[0] = glass / 1000.0f;
+                    if (i == mid) e2e_frame.glass_ms[1] = glass / 1000.0f;
+                    if (i == n - 1) e2e_frame.glass_ms[2] = glass / 1000.0f;
+                }
+            }
+            if (e2e::osd_on() && have_slowest_e2e) {
+                const SliceLatency& e = slowest_e2e;
+                e2e_frame.valid = true;
+                e2e_frame.clock_q = st.clock_q < 4 ? (int8_t)st.clock_q : -1;
+                e2e_frame.stage_ms[0] = e.enc / 1000.0f;
+                e2e_frame.stage_ms[1] = e.queue >= 0 ? e.queue / 1000.0f : -1.0f;
+                e2e_frame.stage_ms[2] = e.radio >= 0 ? e.radio / 1000.0f : -1.0f;
+                e2e_frame.stage_ms[3] = e.parse >= 0 ? e.parse / 1000.0f : -1.0f;
+                e2e_frame.stage_ms[4] = e.dec / 1000.0f;
+                e2e_frame.stage_ms[5] = e.dec_wait_known ? e.dec_wait / 1000.0f : -1.0f;
+                e2e_frame.stage_ms[6] = e.disp / 1000.0f;
             }
             if (any) {
                 e2e_log_.pics++;
@@ -1607,7 +1634,8 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
         }
         if (slowest_slice(st, period, rows, row_us, l, &which)) {
             add_latency_sample(l.enc, l.rf, l.dec, l.disp, l.total(), st.key, skipped_pending_ + f.skipped,
-                               slice_ms, nslices, &l, sl, st.lit_vblank(0), st.frame_cap_us);
+                               slice_ms, nslices, &l, sl, st.lit_vblank(0), st.frame_cap_us, true,
+                               e2e_frame.valid ? &e2e_frame : nullptr);
             skipped_pending_ = 0;
             samples_sliced_++;
             slice_log_.slowest[which == 0 ? 0 : which == n - 1 ? 2 : 1]++;
@@ -1752,7 +1780,8 @@ bool Renderer::whole_picture_sample(const SliceTimes &st, double period, int row
 void Renderer::add_latency_sample(uint64_t tx_enc, uint64_t tx_proc, uint64_t dec_lat,
                                   uint64_t disp_lat, uint64_t total_lat, bool key, unsigned skipped,
                                   const float* slice_ms, int nslices, const SliceLatency* waits,
-                                  const SliceStages* sl, uint64_t shown_us, uint64_t cap_us, bool air) {
+                                  const SliceStages* sl, uint64_t shown_us, uint64_t cap_us, bool air,
+                                  const E2eFrame* e2e) {
     skipped_5s_ += skipped;
     if (stats_.frame_counter >= Stats::kMaxFrames) return;
     const uint64_t now = get_time_us();
@@ -1794,6 +1823,7 @@ void Renderer::add_latency_sample(uint64_t tx_enc, uint64_t tx_proc, uint64_t de
             lf.dec_wait_ms = waits->dec_wait / 1000.0f;
             lf.disp_wait_ms = waits->disp_wait / 1000.0f;
         }
+        if (e2e) lf.e2e = *e2e;
         if (slice_ms && nslices >= 1 && nslices <= kLatSlices) {
             lf.nslices = (uint8_t)nslices;
             for (int k = 0; k < nslices; k++) lf.slice_ms[k] = slice_ms[k];

@@ -171,7 +171,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     { auto& rc = controls_["E2E Timestamps"];
       rc.known = true; rc.enabled = true;
       rc.reason = e.e2e_ts == 0 ? "Off is today's behaviour and log lines exactly."
-        : "LOG: 5 s per-strip stage line in the ground log (enc/queue/radio/parse/dec wait+work/disp, glass bands panel-excluded). Nothing sent to the air unit; no OSD in stage 1."; }
+        : e.e2e_ts == 1 ? "LOG: 5 s per-strip stage line in the ground log (enc/queue/radio/parse/dec wait+work/disp, glass bands panel-excluded). Nothing sent to the air unit."
+        : "OSD: LOG plus a block on the stats screen - glass top/mid/bot p50/p95 (age at lit + exposure/2, panel excluded), stage p50, clock quality and n. Nothing sent to the air unit; no control loop reads it."; }
     // TEMPORARY HTS Poke: only where the air unit takes it
     // (htspoke=1, sc231ai only). Session-only; the reason carries
     // the warning where it is seen before the row moves.

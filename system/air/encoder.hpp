@@ -28,7 +28,7 @@ struct EncoderState {
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
     int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
-    int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG; ground only)
+    int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -205,13 +205,14 @@ static const int kArQueueReorderCount = 2;
 static const int kArPredictMcsVals[]     = { 0, 1 };
 static const char* kArPredictMcsLabels[] = { "OFF", "SHADOW" };
 static const int kArPredictMcsCount = 2;
-// E2E Timestamps (run 64, stage 1): ground-only log gate
-// (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG: the
-// renderer's 5 s per-strip stage line). No OSD value in
-// stage 1, nothing sent to the air unit.
-static const int kArE2eTsVals[] = { 0, 1 };
-static const char* kArE2eTsLabels[] = { "OFF", "LOG" };
-static const int kArE2eTsCount = 2;
+// E2E Timestamps (run 64 stage 1, run 67 OSD): ground-only
+// gate (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG:
+// the renderer's 5 s per-strip stage line, OSD: LOG plus the
+// stats-screen glass/stage block). Nothing sent to the air
+// unit either way.
+static const int kArE2eTsVals[] = { 0, 1, 2 };
+static const char* kArE2eTsLabels[] = { "OFF", "LOG", "OSD" };
+static const int kArE2eTsCount = 3;
 
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
