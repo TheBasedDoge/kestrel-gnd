@@ -1134,19 +1134,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             fast_settle_control.text=fast_settle_control.value==2 ? "SCHED"
                 : fast_settle_control.value==1 ? "FAST" : "STANDARD";
             fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"},{2,"SCHED"}};
-            auto& commit_lead_control=model.backend.controls["commit_lead"];
-            commit_lead_control={}; commit_lead_control.known=true; commit_lead_control.enabled=false;
-            commit_lead_control.reason="Fixed internal 2.0 ms (run 87); TEAR slack geometry + gated/UI deadline, not a flight control.";
-            commit_lead_control.value=2000;
-            commit_lead_control.text="2.0 ms fixed";
-            commit_lead_control.choices={{2000,"2.0 ms fixed"}};
-            auto& slack_floor_control=model.backend.controls["slack_floor"];
-            slack_floor_control={}; slack_floor_control.known=true;
-            slack_floor_control.enabled=false;
-            slack_floor_control.reason="Constant 6.0 ms (run 92): tightening walk deleted, safety loosen only.";
-            slack_floor_control.value=6000;
-            slack_floor_control.text="6.0 ms constant";
-            slack_floor_control.choices={{6000,"6.0 ms constant"}};
             auto& phase_target_control=model.backend.controls["phase_target"];
             phase_target_control={}; phase_target_control.known=true;
             // TEAR front-buffer only (run 36): gated/OFF ignore
@@ -1177,11 +1164,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 std::to_string(session_late_pct)+"% ARMED off "+
                 std::to_string(int(receiver.screen->late_target_offset_us()/1000.0*10)/10.0)+"ms";
             late_control.choices={{0,"OFF"},{1,"1% ARMED"},{2,"2% ARMED"},{5,"5% ARMED"}};
-            auto& estimator_control=model.backend.controls["estimator"];
-            estimator_control={}; estimator_control.known=true; estimator_control.enabled=false; estimator_control.reason="LSQ deleted run 87; CURRENT is the one phase owner.";
-            estimator_control.value=0;
-            estimator_control.text="CURRENT";
-            estimator_control.choices={{0,"CURRENT"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;
             tear_fallback_control.enabled=settings.get(display::setting::beam_race)!=0;
