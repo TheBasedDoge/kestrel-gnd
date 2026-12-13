@@ -90,6 +90,41 @@ int main() {
         for (int i = 0; i < 12; ++i) pc.add(-210 + i * 10);
         CHECK(pc.stats().max - pc.stats().min > 80);
     }
+    // Jump vs slope: +5 ms offset step at 30 s, constant slope.
+    // Skew must stay ~0, step counted ~+5000, offset jumps.
+    {
+        display::ClockSkewLong skew;
+        const uint64_t cap0 = 400000000, off = 7000000;
+        for (int k = 0; k < 7200; ++k) {  // 120 s
+            const double cap = cap0 + k * period;
+            const double step = k >= 1800 ? 5000 : 0;
+            const double burst = (k % 600 == 300) ? 8000 : 0;  // resend burst
+            skew.feed(uint64_t(cap),
+                      uint64_t(cap + off + 20000 + step + burst +
+                               std::fabs(pipe(rng))));
+        }
+        const auto s = skew.result();
+        std::printf("jump skew valid %d skew %+.1f ppm steps %u last %+.0f outliers %u\n",
+                    s.valid, s.skew_ppm, s.steps, s.last_step_us, s.outliers);
+        CHECK(s.valid && std::fabs(s.skew_ppm) < 40);
+        CHECK(s.steps == 1 && std::fabs(s.last_step_us - 5000) < 1500);
+        CHECK(s.outliers > 0);
+    }
+    // Air stamp jump: +5 ms at 2 s, period constant. Slope
+    // re-forms clean, step counted, period not dragged.
+    {
+        display::AirLsq4s air;
+        for (int k = 0; k < 600; ++k) {
+            const double cap = 500000000 + k * period * (1 - 210e-6) +
+                               (k >= 120 ? 5000 : 0);
+            air.feed(uint64_t(cap));
+        }
+        const auto a = air.result();
+        std::printf("air jump valid %d period %+.1f ppm steps %u last %+.0f\n",
+                    a.valid, a.period_ppm, a.steps, a.last_step_us);
+        CHECK(a.valid && std::fabs(a.period_ppm + 210) < 40);
+        CHECK(a.steps == 1 && std::fabs(a.last_step_us - 5000) < 500);
+    }
     if (fails) { std::printf("%d failures\n", fails); return 1; }
     std::printf("air_lsq_test: all pass\n");
     return 0;

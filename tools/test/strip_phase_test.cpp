@@ -69,6 +69,39 @@ int main() {
     empty.clear();
     CHECK(empty.pictures == 0 && empty.invalid == 0);
 
+    // Boundary: phase crossing 0 (done at reach -/+), uniform
+    // and bimodal distributions, vblank-roll boundary pics.
+    {
+        display::StripPhaseStats b;
+        const uint32_t r1[1] = {816};
+        const uint64_t reach = display::beam_reach_us(V, 816, 1080, 1080, row_us);
+        for (int k = -50; k < 50; ++k) {  // uniform -5000..+4900
+            const uint64_t done[1] = {uint64_t(int64_t(reach) + k * 100)};
+            b.add_picture(V, r1, done, 1, 1080, 1080, row_us);
+        }
+        const auto bs = b.summary(0);
+        CHECK(bs.valid && bs.n == 100);
+        CHECK(bs.p50 > -200 && bs.p50 < 200);       // crosses 0 cleanly
+        CHECK(bs.p05 < -4000 && bs.p95 > 4000);     // no wrap corruption
+        CHECK(b.boundary_pics == 0);
+        // Vblank roll: strip0 done 1 ms before next vblank, v
+        // rolled a refresh ahead -> phase0 ~+15.7 ms, counted bnd.
+        display::StripPhaseStats roll;
+        const uint32_t r0[1] = {0};
+        const uint64_t done_roll[1] = {V - 500};
+        roll.add_picture(V + 16667, r0, done_roll, 1, 1080, 1080, row_us);
+        CHECK(roll.boundary_pics == 1);
+        CHECK(roll.summary(0).p50 > 14000);
+        // Bimodal: half -4000, half +4000 -> p05/p95 at modes.
+        display::StripPhaseStats bi;
+        for (int k = 0; k < 100; ++k) {
+            const uint64_t done[1] = {uint64_t(int64_t(reach) +
+                                        (k % 2 ? -4000 : 4000))};
+            bi.add_picture(V, r1, done, 1, 1080, 1080, row_us);
+        }
+        CHECK(NEAR(bi.summary(0).p05, -4000));
+        CHECK(NEAR(bi.summary(0).p95, 4000));
+    }
     if (fails) { std::printf("%d failures\n", fails); return 1; }
     std::printf("strip_phase_test: all pass\n");
     return 0;

@@ -39,7 +39,8 @@ struct AirLsq4s {
         unsigned n = 0;
         double span_s = 0, period_us = 0, period_ppm = 0;
         double resid_rms_us = 0, resid_p95_us = 0, resid_max_us = 0;
-        unsigned gaps = 0, resets = 0;
+        unsigned gaps = 0, resets = 0, steps = 0;
+        double last_step_us = 0;
     };
     // cap_air_us stamps, air clock. Zero = missing, skipped.
     // A stamp that does not advance, or jumps implausibly,
@@ -56,8 +57,17 @@ struct AirLsq4s {
                 // Infer dropped pictures from the interval so the
                 // index axis stays true across a lost picture.
                 const long steps = std::lround(double(d) / kNominalPeriodUs);
-                if (steps < 1 || std::fabs(double(d) - steps * kNominalPeriodUs) >
-                                     0.4 * kNominalPeriodUs) {
+                const double dev = double(d) - steps * kNominalPeriodUs;
+                if (steps < 1 || std::fabs(dev) > 2000.0) {
+                    // Big jump in air stamps: an offset/epoch step,
+                    // not a slope change (Alex: jumps jump
+                    // directly). Reset the segment - intercept
+                    // steps at once, slope re-forms clean - and
+                    // count it separately from period.
+                    if (steps >= 1 && std::fabs(dev) <= 0.4 * kNominalPeriodUs) {
+                        ++steps_;
+                        last_step_us_ = dev;
+                    }
                     caps_.clear();
                     ++resets_;
                     index_ = 0;
@@ -77,6 +87,8 @@ struct AirLsq4s {
         Result r;
         r.gaps = gaps_;
         r.resets = resets_;
+        r.steps = steps_;
+        r.last_step_us = last_step_us_;
         r.n = unsigned(caps_.size());
         if (caps_.size() < 120) return r;
         const double span = double(caps_.back().second - caps_.front().second);
@@ -116,7 +128,8 @@ struct AirLsq4s {
   private:
     std::deque<std::pair<uint64_t, uint64_t>> caps_;  // (index, cap_air_us)
     uint64_t index_ = 0;
-    unsigned gaps_ = 0, resets_ = 0;
+    unsigned gaps_ = 0, resets_ = 0, steps_ = 0;
+    double last_step_us_ = 0;
 };
 
 struct ClockSkewLong {
@@ -127,7 +140,8 @@ struct ClockSkewLong {
         double span_s = 0, skew_ppm = 0;
         double floor_us = 0;      // p10 of d, recent half (offset+floor delay)
         double resid_p95_us = 0;  // detrended delay spread above floor
-        unsigned resets = 0;
+        unsigned resets = 0, steps = 0, outliers = 0;
+        double last_step_us = 0;
     };
     // Paired stamps: air capture, goggle ready (strip-0 decode
     // end in TEAR). Either zero = skipped.
@@ -135,17 +149,65 @@ struct ClockSkewLong {
         if (!cap_air_us || !ready_goggle_us) return;
         if (!pairs_.empty() && cap_air_us <= pairs_.back().first) {
             pairs_.clear();
+            recent_d_.clear();
+            pending_.clear();
             ++resets_;
         }
+        // Step vs slope (Alex: big jumps jump directly, they do
+        // not change the slope): a sustained shift of the delay
+        // floor is an offset step (RF/resend/transport), handled
+        // by resetting the segment so skew re-forms on the new
+        // floor; transient bursts are outliers the lower
+        // envelope already ignores, counted here.
+        const double d = double(int64_t(ready_goggle_us) -
+                                int64_t(cap_air_us));
+        if (recent_d_.size() >= 120) {
+            std::vector<double> sorted(recent_d_.begin(), recent_d_.end());
+            std::sort(sorted.begin(), sorted.end());
+            const double floor = sorted[size_t(0.10 * double(sorted.size() - 1))];
+            if (std::fabs(d - floor) > 3000.0) {
+                ++outliers_;
+                pending_.push_back({cap_air_us, ready_goggle_us});
+                if (pending_.size() >= 60) {
+                    // 1 s sustained at the new level: step.
+                    std::vector<double> pd;
+                    for (const auto& pr : pending_)
+                        pd.push_back(double(int64_t(pr.second) -
+                                            int64_t(pr.first)));
+                    std::sort(pd.begin(), pd.end());
+                    const double new_floor =
+                        pd[size_t(0.10 * double(pd.size() - 1))];
+                    if (std::fabs(new_floor - floor) > 3000.0) {
+                        ++steps_;
+                        last_step_us_ = new_floor - floor;
+                        pairs_.clear();
+                        recent_d_.clear();
+                        for (const auto& pr : pending_) {
+                            pairs_.push_back(pr);
+                            recent_d_.push_back(double(
+                                int64_t(pr.second) - int64_t(pr.first)));
+                        }
+                    }
+                    pending_.clear();
+                }
+                return;  // held out of the fit either way
+            }
+            pending_.clear();
+        }
+        recent_d_.push_back(d);
+        while (recent_d_.size() > 180) recent_d_.pop_front();
         pairs_.push_back({cap_air_us, ready_goggle_us});
         while (pairs_.size() > 1 &&
                cap_air_us - pairs_.front().first > kWindowUs)
             pairs_.pop_front();
     }
-    void reset() { pairs_.clear(); ++resets_; }
+    void reset() { pairs_.clear(); recent_d_.clear(); pending_.clear(); ++resets_; }
     Result result() const {
         Result r;
         r.resets = resets_;
+        r.steps = steps_;
+        r.outliers = outliers_;
+        r.last_step_us = last_step_us_;
         r.n = unsigned(pairs_.size());
         if (pairs_.size() < 600) return r;  // ~10 s minimum to judge
         const double span = double(pairs_.back().first - pairs_.front().first);
@@ -190,7 +252,10 @@ struct ClockSkewLong {
 
   private:
     std::deque<std::pair<uint64_t, uint64_t>> pairs_;
-    unsigned resets_ = 0;
+    std::deque<double> recent_d_;
+    std::vector<std::pair<uint64_t, uint64_t>> pending_;
+    unsigned resets_ = 0, steps_ = 0, outliers_ = 0;
+    double last_step_us_ = 0;
 };
 
 // Window-to-window constancy of the fitted air period (Alex:

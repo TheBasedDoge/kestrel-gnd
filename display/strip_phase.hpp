@@ -53,6 +53,7 @@ struct StripPhaseStats {
     unsigned missing[kStrips] = {};      // expected strip, no done stamp
     unsigned invalid = 0;                // stamps refused (see above)
     unsigned pictures = 0;               // pictures offered
+    unsigned boundary_pics = 0;          // vblank rolled (phase0 > refresh/2)
 
     void reserve(size_t n) {
         for (auto& v : phase) v.reserve(n);
@@ -62,6 +63,7 @@ struct StripPhaseStats {
         for (auto& m : missing) m = 0;
         invalid = 0;
         pictures = 0;
+        boundary_pics = 0;
     }
     // One picture: rows/done per strip (done 0 = missing), expected
     // = strips the picture had (2..4 judged; anything else counted
@@ -69,15 +71,24 @@ struct StripPhaseStats {
     void add_picture(uint64_t vblank_us, const uint32_t* rows,
                      const uint64_t* done_us, int expected,
                      uint32_t source_height, uint32_t panel_height,
-                     double row_time_us) {
+                     double row_time_us, double refresh_us = 16667.0) {
         ++pictures;
         if (expected < 1 || expected > kStrips) { ++invalid; return; }
         for (int i = 0; i < expected; ++i) {
             if (!done_us[i]) { ++missing[i]; continue; }
             double p;
             if (strip_phase_us(vblank_us, rows[i], source_height,
-                               panel_height, row_time_us, done_us[i], p))
+                               panel_height, row_time_us, done_us[i], p)) {
                 phase[i].push_back(p);
+                // Boundary picture: strip 0 finished past the
+                // commit cliff, so vblank_for rolled to the next
+                // refresh and every phase reads ~one refresh
+                // higher than the previous picture's. Counted,
+                // not wrapped: legit last-strip phase can exceed
+                // refresh/2, so circular wrapping would corrupt
+                // percentiles worse than the artefact it fixes.
+                if (i == 0 && p > refresh_us / 2) ++boundary_pics;
+            }
             else
                 ++invalid;
         }

@@ -1859,15 +1859,15 @@ class Ar9311Screen final : public PlaneScreen {
                 const int worst = strip_phase_.worst_strip(&wp);
                 if (worst >= 0)
                     at += std::snprintf(line + at, sizeof(line) - size_t(at),
-                        ", worst s%d p05 %+.0f min %+.0f, pics %u invalid %u beam %s",
+                        ", worst s%d p05 %+.0f min %+.0f, pics %u invalid %u bnd %u beam %s",
                         worst, wp, strip_phase_.summary(worst).min,
                         strip_phase_.pictures, strip_phase_.invalid,
-                        beam_state);
+                        strip_phase_.boundary_pics, beam_state);
                 else
                     at += std::snprintf(line + at, sizeof(line) - size_t(at),
-                        ", worst na, pics %u invalid %u beam %s",
+                        ", worst na, pics %u invalid %u bnd %u beam %s",
                         strip_phase_.pictures, strip_phase_.invalid,
-                        beam_state);
+                        strip_phase_.boundary_pics, beam_state);
                 printf("%s\n", line);
                 strip_phase_.clear();
             }
@@ -1879,12 +1879,13 @@ class Ar9311Screen final : public PlaneScreen {
                 const auto sk = clock_skew_.result();
                 if (a.valid) air_period_constancy_.add(a.period_ppm);
                 const auto pc = air_period_constancy_.stats();
-                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u constancy n %u range %+.1f..%+.1f sd %.1f ppm, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u\n",
+                printf("air lsq4s: valid %d n %u span %.1f s period %.2f us (%+.1f ppm vs 60Hz, air-clock) resid rms %.0f p95 %.0f max %.0f us gaps %u resets %u constancy n %u range %+.1f..%+.1f sd %.1f ppm steps %u last %+.0f us, clock skew60s: valid %d n %u span %.1f s skew %+.1f ppm floor %.0f us resid-p95 %.0f us resets %u steps %u last %+.0f us outliers %u\n",
                        a.valid ? 1 : 0, a.n, a.span_s, a.period_us,
                        a.period_ppm, a.resid_rms_us, a.resid_p95_us,
-                       a.resid_max_us, a.gaps, a.resets, pc.n, pc.min, pc.max, pc.sd,
+                       a.resid_max_us, a.gaps, a.resets, pc.n, pc.min, pc.max, pc.sd, a.steps, a.last_step_us,
                        sk.valid ? 1 : 0, sk.n, sk.span_s, sk.skew_ppm,
-                       sk.floor_us, sk.resid_p95_us, sk.resets);
+                       sk.floor_us, sk.resid_p95_us, sk.resets, sk.steps,
+                       sk.last_step_us, sk.outliers);
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
