@@ -195,6 +195,51 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "and 100 C reverts that end to 300 MHz. DEFAULT restores the "
                 "bootloader rate only at next boot, so note the dmesg clock register "
                 "before raising it."));
+        // Grouped experiment profiles (run 71) head the experiment
+        // block, above the individual rows they set: one flip for
+        // the grouped bench cell, the rows below for the fallback
+        // cells. CUSTOM means the underlying rows were set
+        // individually and match no profile; selecting CUSTOM
+        // changes nothing.
+        if (backend.controls.count("Fast Encode"))
+            result.insert(result.begin() + at++, unavailable("Fast Encode", "Fast Encode",
+                "Grouped profile over the four encode rows below. OFF is today's behaviour "
+                "exactly (RDO Skip OFF, Search Prune CURRENT, Loop Filter ON, Chroma QP "
+                "CURRENT) and the safe default. ON sets all four to their bound-first "
+                "experiment cells at once (RDO Skip ON, Search Prune BOTH, Loop Filter OFF, "
+                "Chroma QP +12) for one grouped bench cell; only rows that change are sent, "
+                "and each changed row recreates the encoder channel as its own flip would "
+                "(brief picture break - bench/pre-flight). The individual rows stay "
+                "editable: flip one after ON and this row reads CUSTOM, which is individual "
+                "control and changes nothing when selected. Judge ON against OFF in one "
+                "session (air log strip encode line, span/glass, PPS proofs for Loop Filter "
+                "and Chroma QP first, quality on a complex scene); if the group gains or "
+                "loses, the individual rows below isolate which lever. OFF is the rollback."));
+        if (backend.controls.count("Strip Profile"))
+            result.insert(result.begin() + at++, unavailable("Strip Profile", "Strip Profile",
+                "Grouped profile over Strip Geom, Strip Shape and Strip Overlap below. "
+                "CURRENT is today's behaviour exactly (Geom CURRENT, Shape CURRENT, Overlap "
+                "16) and the safe default. MILD sets Geom FRONT1, Shape MILD, Overlap 8; "
+                "STRONG sets Geom FRONT2, Shape STRONG, Overlap 8. Only rows that change "
+                "are sent; Geom and Overlap recreate the encoder channel as their own flips "
+                "would (brief picture break - bench/pre-flight, not mid-recording), Shape "
+                "is live. The individual rows stay editable: flip one and this row reads "
+                "CUSTOM (individual control, selecting it changes nothing). Judge margin "
+                "and severe tears at fixed phase, not span (Geom grows span by design), "
+                "plus seam stills at the joins and top-band quality; CURRENT is the "
+                "rollback."));
+        if (backend.controls.count("Diagnostics"))
+            result.insert(result.begin() + at++, unavailable("Diagnostics", "Diagnostics",
+                "Grouped profile over the shadow rows: Queue Reorder, Predictive MCS, Byte "
+                "Cap and Decode Defer, plus E2E Timestamps. OFF is today's behaviour and "
+                "log lines exactly and the safe default. SHADOW sets all four shadows to "
+                "SHADOW and E2E Timestamps to LOG (an E2E OSD already set is kept); OFF "
+                "turns all five off. Log-only either way: nothing is reordered, capped, "
+                "predicted into the link or deferred, and no actuation cell exists behind "
+                "any of them - safe to fly, and the grouped cell is the one to leave on "
+                "for range flights. The individual rows stay editable: flip one and this "
+                "row reads CUSTOM (individual control, selecting it changes nothing). OFF "
+                "is the rollback."));
         if (backend.controls.count("RDO Skip"))
             result.insert(result.begin() + at++, unavailable("RDO Skip", "RDO Skip",
                 "Skip rate-distortion optimisation in the air encoder (the Wave5 rdo_skip "

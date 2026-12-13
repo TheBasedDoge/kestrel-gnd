@@ -215,6 +215,11 @@ int main() {
             // after Early Strip, OFF/CURRENT first (today exactly).
             check(!state.controls.count("RDO Skip"),"RDO Skip not listed without rdoskip=1");
             check(!state.controls.count("Strip Shape"),"Strip Shape not listed without stripshape=1");
+            // Grouped profiles (run 71): not listed until every
+            // underlying row they set is taken by the air unit.
+            check(!state.controls.count("Fast Encode") && !state.controls.count("Strip Profile") &&
+                  !state.controls.count("Diagnostics"),
+                  "Profiles not listed without all their underlying caps");
             unit.value.rdo_skip=true; unit.value.strip_shape=true;
             encoder.value.rdo_skip=1; encoder.value.strip_shape=1;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
@@ -328,21 +333,51 @@ int main() {
                   dd.choices[1].label=="SHADOW",
                   "Decode Defer offers OFF/SHADOW without air caps");
             const auto rows_lf=model.rows(now);
-            check(rows_lf[6].id=="Loop Filter" && rows_lf[6].value=="OFF" &&
-                  rows_lf[7].id=="Strip Geom" && rows_lf[7].value=="FRONT2" &&
-                  rows_lf[8].id=="Search Prune" && rows_lf[8].value=="BOTH" &&
-                  rows_lf[9].id=="Strip Overlap" && rows_lf[9].value=="8" &&
-                  rows_lf[10].id=="Chroma QP" && rows_lf[10].value=="+12" &&
-                  rows_lf[11].id=="Queue Reorder" && rows_lf[11].value=="SHADOW" &&
-                  rows_lf[12].id=="Predictive MCS" && rows_lf[12].value=="SHADOW" &&
-                  rows_lf[13].id=="Byte Cap" && rows_lf[13].value=="SHADOW" &&
-                  rows_lf[14].id=="HTS Poke" && rows_lf[14].value=="2080" &&
-                  rows_lf[15].id=="Ring Cap" &&
-                  rows_lf[6].editable && rows_lf[7].editable &&
-                  rows_lf[8].editable && rows_lf[9].editable &&
-                  rows_lf[10].editable && rows_lf[11].editable &&
-                  rows_lf[12].editable && rows_lf[13].editable && rows_lf[14].editable,
+            // Grouped profiles (run 71) head the experiment block:
+            // Fast Encode derives ON from (1,BOTH,OFF,+12), Strip
+            // Profile CUSTOM from (FRONT2,MILD,8), Diagnostics
+            // CUSTOM from four SHADOWs with E2E still OFF.
+            check(rows_lf[4].id=="Fast Encode" && rows_lf[4].value=="ON" &&
+                  rows_lf[5].id=="Strip Profile" && rows_lf[5].value=="CUSTOM" &&
+                  rows_lf[6].id=="Diagnostics" && rows_lf[6].value=="CUSTOM" &&
+                  rows_lf[7].id=="RDO Skip" && rows_lf[8].id=="Strip Shape" &&
+                  rows_lf[4].editable && rows_lf[5].editable && rows_lf[6].editable,
+                  "Fast Encode/Strip Profile/Diagnostics head the experiment rows and derive from the underlying values");
+            check(rows_lf[9].id=="Loop Filter" && rows_lf[9].value=="OFF" &&
+                  rows_lf[10].id=="Strip Geom" && rows_lf[10].value=="FRONT2" &&
+                  rows_lf[11].id=="Search Prune" && rows_lf[11].value=="BOTH" &&
+                  rows_lf[12].id=="Strip Overlap" && rows_lf[12].value=="8" &&
+                  rows_lf[13].id=="Chroma QP" && rows_lf[13].value=="+12" &&
+                  rows_lf[14].id=="Queue Reorder" && rows_lf[14].value=="SHADOW" &&
+                  rows_lf[15].id=="Predictive MCS" && rows_lf[15].value=="SHADOW" &&
+                  rows_lf[16].id=="Byte Cap" && rows_lf[16].value=="SHADOW" &&
+                  rows_lf[17].id=="HTS Poke" && rows_lf[17].value=="2080" &&
+                  rows_lf[18].id=="Ring Cap" &&
+                  rows_lf[9].editable && rows_lf[10].editable &&
+                  rows_lf[11].editable && rows_lf[12].editable &&
+                  rows_lf[13].editable && rows_lf[14].editable &&
+                  rows_lf[15].editable && rows_lf[16].editable && rows_lf[17].editable,
                   "Loop Filter, Strip Geom, Search Prune, Strip Overlap, Chroma QP, Queue Reorder, Predictive MCS, Byte Cap and HTS Poke follow Strip Shape and show their values");
+            // Profile apply expands to the underlying setters, only
+            // where a value changes; CUSTOM is a no-op. The fake
+            // encoder's state does not move, so counts are against
+            // the tuple above: Fast ON already holds (0), Fast OFF
+            // flips all four, Strip MILD flips Geom only (Shape
+            // MILD and Overlap 8 already hold), Diagnostics SHADOW
+            // adds E2E LOG only, Diagnostics OFF flips the four
+            // shadows (E2E already OFF).
+            encoder.calls=0; controls.apply("Fast Encode",1,now);
+            check(encoder.calls==0,"Fast Encode ON already holding asks for nothing");
+            encoder.calls=0; controls.apply("Fast Encode",0,now);
+            check(encoder.calls==4,"Fast Encode OFF asks all four underlying rows");
+            encoder.calls=0; controls.apply("Strip Profile",3,now);
+            check(encoder.calls==0,"Strip Profile CUSTOM asks for nothing");
+            encoder.calls=0; controls.apply("Strip Profile",1,now);
+            check(encoder.calls==1 && encoder.last==1,"Strip Profile MILD asks only the rows that change");
+            encoder.calls=0; controls.apply("Diagnostics",1,now);
+            check(encoder.calls==1 && encoder.last==1,"Diagnostics SHADOW adds E2E LOG to four holding shadows");
+            encoder.calls=0; controls.apply("Diagnostics",0,now);
+            check(encoder.calls==4,"Diagnostics OFF asks the four shadows off");
             encoder.calls=0;
             controls.apply("Loop Filter",1,now);
             check(encoder.calls==1 && encoder.last==1,"Loop Filter asks the encoder for on/off");
@@ -399,6 +434,9 @@ int main() {
             check(!state.controls.count("Queue Reorder"),"Queue Reorder goes when qreorder does");
             check(!state.controls.count("Predictive MCS"),"Predictive MCS goes when predict does");
             check(!state.controls.count("Byte Cap"),"Byte Cap goes when bytecap does");
+            check(!state.controls.count("Fast Encode") && !state.controls.count("Strip Profile") &&
+                  !state.controls.count("Diagnostics"),
+                  "Profiles go when an underlying cap does");
             check(state.controls.count("Decode Defer"),"Decode Defer stays without air caps");
             encoder.calls=0; unit.value.rdo_skip=false; unit.value.strip_shape=false;
             ++unit.revision; controls.update(state,now);

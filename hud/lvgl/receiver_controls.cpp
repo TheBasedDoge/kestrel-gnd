@@ -184,6 +184,39 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
       rc.reason = e.e2e_ts == 0 ? "Off is today's behaviour and log lines exactly."
         : e.e2e_ts == 1 ? "LOG: 5 s per-strip stage line in the ground log (enc/queue/radio/parse/dec wait+work/disp, glass bands panel-excluded). Nothing sent to the air unit."
         : "OSD: LOG plus a block on the stats screen - glass top/mid/bot p50/p95 (age at lit + exposure/2, panel excluded), stage p50, clock quality and n. Nothing sent to the air unit; no control loop reads it."; }
+    // Grouped experiment profiles (run 71): ground-only grouping
+    // over the rows above, derived from their values (CUSTOM when
+    // they match no profile). Each listed only where the air unit
+    // takes every underlying row it would set; Decode Defer and
+    // E2E Timestamps are ground-only and always available.
+    if(linked && u.rdo_skip && u.search_prune && u.loop_filter && u.chroma_qp) {
+        choice("Fast Encode",
+               air::fast_encode_profile(e.rdo_skip,e.search_prune,e.loop_filter,e.chroma_qp),
+               true,true,table(air::kArFastEncodeVals,air::kArFastEncodeLabels,air::kArFastEncodeCount));
+        if(controls_["Fast Encode"].enabled)
+            controls_["Fast Encode"].reason=
+                "ON sets RDO Skip ON, Search Prune BOTH, Loop Filter OFF, Chroma QP +12; "
+                "OFF restores today's values. CUSTOM: the rows below were set individually.";
+    }
+    if(linked && u.strip_geom && u.strip_shape && u.strip_overlap) {
+        choice("Strip Profile",
+               air::strip_profile(e.strip_geom,e.strip_shape,e.strip_overlap),
+               true,true,table(air::kArStripProfileVals,air::kArStripProfileLabels,air::kArStripProfileCount));
+        if(controls_["Strip Profile"].enabled)
+            controls_["Strip Profile"].reason=
+                "MILD sets Strip Geom FRONT1, Strip Shape MILD, Strip Overlap 8; STRONG sets "
+                "FRONT2, STRONG, 8; CURRENT restores today's values. CUSTOM: set individually.";
+    }
+    if(linked && u.queue_reorder && u.predict_mcs && u.byte_cap) {
+        choice("Diagnostics",
+               air::diagnostics_profile(e.queue_reorder,e.predict_mcs,e.byte_cap,e.decode_defer,e.e2e_ts),
+               true,true,table(air::kArDiagnosticsVals,air::kArDiagnosticsLabels,air::kArDiagnosticsCount));
+        if(controls_["Diagnostics"].enabled)
+            controls_["Diagnostics"].reason=
+                "SHADOW sets Queue Reorder, Predictive MCS, Byte Cap and Decode Defer to "
+                "SHADOW and E2E Timestamps to LOG (OSD kept); OFF turns all five off. "
+                "Log-only either way. CUSTOM: set individually.";
+    }
     // TEMPORARY HTS Poke: only where the air unit takes it
     // (htspoke=1, sc231ai only). Session-only; the reason carries
     // the warning where it is seen before the row moves.
@@ -295,6 +328,41 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Byte Cap") encoder_.set_byte_cap(value);
     else if(id=="Decode Defer") encoder_.set_decode_defer(value);
     else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
+    // Grouped profiles (run 71): expand to the underlying rows'
+    // existing setters, only where the value actually changes (a
+    // recreate row already at its tuple value must not recreate
+    // again). CUSTOM is individual control: applying it is a
+    // no-op, the rows below keep whatever they hold.
+    else if(id=="Fast Encode") {
+        if(value==0 || value==1) {
+            const auto e=encoder_.state(); const auto& t=air::kFastEncodeTuples[value];
+            if(e.rdo_skip!=t.rdo_skip) encoder_.set_rdo_skip(t.rdo_skip);
+            if(e.search_prune!=t.search_prune) encoder_.set_search_prune(t.search_prune);
+            if(e.loop_filter!=t.loop_filter) encoder_.set_loop_filter(t.loop_filter);
+            if(e.chroma_qp!=t.chroma_qp) encoder_.set_chroma_qp(t.chroma_qp);
+        }
+    }
+    else if(id=="Strip Profile") {
+        if(value>=0 && value<=2) {
+            const auto e=encoder_.state(); const auto& t=air::kStripTuples[value];
+            if(e.strip_geom!=t.strip_geom) encoder_.set_strip_geom(t.strip_geom);
+            if(e.strip_shape!=t.strip_shape) encoder_.set_strip_shape(t.strip_shape);
+            if(e.strip_overlap!=t.strip_overlap) encoder_.set_strip_overlap(t.strip_overlap);
+        }
+    }
+    else if(id=="Diagnostics") {
+        if(value==0 || value==1) {
+            const auto e=encoder_.state();
+            if(e.queue_reorder!=value) encoder_.set_queue_reorder(value);
+            if(e.predict_mcs!=value) encoder_.set_predict_mcs(value);
+            if(e.byte_cap!=value) encoder_.set_byte_cap(value);
+            if(e.decode_defer!=value) encoder_.set_decode_defer(value);
+            // SHADOW brings E2E LOG up from OFF and keeps OSD;
+            // OFF turns E2E off with the shadows.
+            if(value==1 && e.e2e_ts==0) encoder_.set_e2e_ts(1);
+            if(value==0 && e.e2e_ts!=0) encoder_.set_e2e_ts(0);
+        }
+    }
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
     else if(id=="Binned 544") encoder_.set_binned544(value);
     // TEMPORARY debug540: merge the row's field into the packed value.

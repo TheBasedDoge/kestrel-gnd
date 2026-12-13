@@ -146,9 +146,14 @@ int main(int argc, char** argv) {
         controller.key(Key::Enter); controller.key(Key::Down); check(model.theme == 2, "Theme preview");
         model.tab = 2; controller.key(Key::Enter);
         check(model.theme == 1 && model.stage == MenuStage::Browse, "Changing rows during editing cancels; it cannot activate another action");
-        model.tab = 3; model.selected = 4; controller.key(Key::Down);
-        check(model.selected == 6, "Navigation skips the ADVANCED group heading");
-        model.selected = 1; controller.key(Key::Enter);
+        // DISPLAY rows: Theme, UI Scaling, Brightness, ADVANCED
+        // heading, Screen Mode, ... - Down from Brightness must
+        // land on Screen Mode, skipping the heading. (Was
+        // selected 4 -> 6 before the Phase Target/OSD Overlay
+        // rows moved the heading up; stale since then.)
+        model.tab = 3; model.selected = 2; controller.key(Key::Down);
+        check(model.selected == 4, "Navigation skips the ADVANCED group heading");
+        model.selected = 2; controller.key(Key::Enter);  // Brightness: MONITOR reading here
         check(model.stage == MenuStage::Browse, "Unavailable controls cannot start editing");
         model.tab = 2; model.selected = 0; controller.key(Key::Enter); controller.key(Key::Up); controller.key(Key::Enter);
         check(!model.show_hud && controller.hud_data(2300000).panels[0].visible, "HUD visibility setting applies");
