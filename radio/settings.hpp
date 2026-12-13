@@ -70,6 +70,18 @@ inline constexpr Setting<int> ar8030_rdo_skip{"ar8030_rdo_skip", 0};
 // strip 0 is the beam-race gate). Live. Sent once its info says
 // stripshape=1.
 inline constexpr Setting<int> ar8030_strip_shape{"ar8030_strip_shape", 0};
+// VIDEO > Loop Filter (run 62): the Wave5 HEVC deblocking loop
+// filter (1: ON, the default, today's behaviour exactly - the
+// control is not even set air-side; 0: OFF, sequence-init
+// DISABLED, PPS disable_deblk so the decoder skips it too; SAO is
+// already off either way). A change recreates the air encoder
+// channel. Sent once its info says loopfilter=1.
+inline constexpr Setting<int> ar8030_loop_filter{"ar8030_loop_filter", 1};
+// VIDEO > HTS Poke (run 62) deliberately has NO setting here: it
+// is a session-only bench poke (2240 normal at every start, never
+// saved, never resent - a saved trim would reapply uncommanded at
+// link-up, possibly into a mode whose compensation is invalid).
+// Do not "fix" this by adding one.
 // VIDEO > Binned 544: bench variant of the 540p mode (0: OFF, the
 // default: the CVISP scaler 960x540 from 1920x1080; 1: ON, the sensor
 // binned 960x544 at the next 540p selection, encoder crops to 540 -

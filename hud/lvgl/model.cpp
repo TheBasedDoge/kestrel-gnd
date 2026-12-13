@@ -215,6 +215,31 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "is at the top and shaping starves it. Live, no picture break. Judge it on "
                 "the air log's coded KB/strip (did the shares move?) plus span/margin and "
                 "glass; CURRENT is the rollback."));
+        if (backend.controls.count("Loop Filter"))
+            result.insert(result.begin() + at++, unavailable("Loop Filter", "Loop Filter",
+                "HEVC deblocking loop filter in the air encoder. ON is today's behaviour "
+                "exactly and the safe default (SAO is already off in the shipped stream "
+                "either way - this is deblock only). OFF should encode and decode faster; "
+                "at the same bitrate the rate control pays in QP, so judge blocking on a "
+                "complex scene (foliage, fast pan, gradients) and check the strip joins "
+                "on a horizon, not a static room. A change recreates the encoder channel "
+                "(a brief picture break) - bench/pre-flight, not in-flight flipping. "
+                "Judge it on the air log's strip encode line (lf 1/0, mean/min, coded "
+                "KB) plus span/glass, ON-OFF-ON in one session. ON is the rollback."));
+        if (backend.controls.count("HTS Poke"))
+            result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
+                "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "
+                "blanking live, frame length raised to hold 60 fps; readout falls about "
+                "0.29 ms per 40 step at the bottom row. Camera Lock must be OFF - the "
+                "air refuses the poke while it holds, and refuses Camera Lock while "
+                "poked. 1080p60 only. Step down one at a time, about 30 s each, watch "
+                "picture integrity (banding, dropped lines, black level - repeat the "
+                "last clean step in the dark at high gain; seams may be Early Strip, "
+                "raise it a notch and re-judge) and span p95 in the screen lock log; "
+                "the air log carries readbacks and VIF/ISP/CVISP counter deltas. "
+                "Exposure readings read high by the trim ratio while poked. 2240 "
+                "restores normal exactly; a mode round-trip or air restart also does. "
+                "Not saved: every start is 2240. Bench only, do not fly it."));
         if (backend.controls.count("Binned 544"))
             result.insert(result.begin() + at++, unavailable("Binned 544", "Binned 544",
                 "Bench variant of 540p: OFF is the CVISP scaler 960x540 from the full "

@@ -103,6 +103,8 @@ struct UnitState {
     bool codec_clock = false;    // takes VIDEO > Codec Clock live (its info's codecclock=1)
     bool rdo_skip = false;       // takes VIDEO > RDO Skip (its info's rdoskip=1)
     bool strip_shape = false;    // takes VIDEO > Strip Shape live (its info's stripshape=1)
+    bool loop_filter = false;    // takes VIDEO > Loop Filter (its info's loopfilter=1)
+    bool hts_poke = false;       // TEMPORARY: takes VIDEO > HTS Poke (its info's htspoke=1, sc231ai only)
     bool binned544 = false;      // takes VIDEO > Binned 544 (its info's binned544=1)
     bool debug540 = false;       // TEMPORARY: takes the debug540 rows (its info's debug540=1)
     bool race = false;         // takes VIDEO > Race Mode rungs (its info's race=1)

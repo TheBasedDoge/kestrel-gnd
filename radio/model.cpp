@@ -75,6 +75,14 @@ Ticket EncoderPart::set_strip_shape(int profile) {
     const CommandMsg m = m_.post(cmd::StripShape{profile});
     return ticket(m, std::get<cmd::StripShape>(m.c).profile);
 }
+Ticket EncoderPart::set_loop_filter(int on) {
+    const CommandMsg m = m_.post(cmd::LoopFilter{on});
+    return ticket(m, std::get<cmd::LoopFilter>(m.c).on);
+}
+Ticket EncoderPart::set_hts_poke(int hts) {  // TEMPORARY, session-only
+    const CommandMsg m = m_.post(cmd::HtsPoke{hts});
+    return ticket(m, std::get<cmd::HtsPoke>(m.c).hts);
+}
 Ticket EncoderPart::set_binned544(int on) {
     const CommandMsg m = m_.post(cmd::Binned544{on});
     return ticket(m, std::get<cmd::Binned544>(m.c).on);
@@ -182,6 +190,11 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_rdo_skip, a->on);           // sent when its info says rdoskip=1
     } else if (const auto* a = std::get_if<cmd::StripShape>(&c)) {
         s.set(setting::ar8030_strip_shape, a->profile);   // sent when its info says stripshape=1
+    } else if (const auto* a = std::get_if<cmd::LoopFilter>(&c)) {
+        s.set(setting::ar8030_loop_filter, a->on);        // sent when its info says loopfilter=1
+    } else if (std::get_if<cmd::HtsPoke>(&c)) {
+        // TEMPORARY HTS Poke: deliberately NOT saved (session-only
+        // bench poke; 2240 at every start, never resent).
     } else if (const auto* a = std::get_if<cmd::Binned544>(&c)) {
         s.set(setting::ar8030_binned544, a->on);          // sent when its info says binned544=1
     } else if (const auto* a = std::get_if<cmd::Debug540>(&c)) {
@@ -287,6 +300,8 @@ void Model::held(const State& h) {
     encoder_s_.codec_clock = h.codec_clock;
     encoder_s_.rdo_skip = h.rdo_skip;
     encoder_s_.strip_shape = h.strip_shape;
+    encoder_s_.loop_filter = h.loop_filter;
+    encoder_s_.hts_poke = h.hts_poke;  // TEMPORARY, session-only
     encoder_s_.binned544 = h.binned544;
     encoder_s_.debug540 = h.debug540;  // TEMPORARY debug540
     encoder_s_.race_mode = h.race_mode;

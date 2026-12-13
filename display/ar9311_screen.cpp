@@ -415,7 +415,8 @@ class Ar9311Screen final : public PlaneScreen {
     unsigned lsq_pairs_mismatch_ = 0;
     // Pipeline config change pending (run 39): menu thread stores
     // the toggle code (1 video mode, 2 Codec Clock, 3 Strips,
-    // 4 Early Strip), the tick consumes it before feeding that
+    // 4 Early Strip, 5 Bitrate Share, 6 RDO Skip, 7 Strip Shape,
+    // 8 Loop Filter), the tick consumes it before feeding that
     // second's pairs - those samples straddle the toggle, so the
     // fit resets and the second is not fed; the fit re-forms
     // from post-toggle pictures only.
@@ -822,9 +823,9 @@ class Ar9311Screen final : public PlaneScreen {
             clock_lock_.lsq_config_reset();
             static const char* const kCfgNames[] = {
                 "?", "video mode", "codec clock", "strips", "early strip",
-                "bitrate share"};
+                "bitrate share", "rdo skip", "strip shape", "loop filter"};
             printf("screen lock: LSQ config reset (%s) - fit re-forms from post-toggle pictures, config resets %u\n",
-                   kCfgNames[cfg >= 1 && cfg <= 5 ? cfg : 0],
+                   kCfgNames[cfg >= 1 && cfg <= 8 ? cfg : 0],
                    clock_lock_.lsq_fit().config_resets);
             if (pairs.size() == ready.size())
                 clock_lock_.feed_pictures(pairs, false, event_tag_q);
@@ -2080,7 +2081,7 @@ class Ar9311Screen final : public PlaneScreen {
     // code, the tick resets the fits before feeding that
     // second's straddling samples (see lsq_config_pending_).
     void note_pipeline_config_change(int code) override {
-        if (code >= 1 && code <= 5) lsq_config_pending_.store(code);
+        if (code >= 1 && code <= 8) lsq_config_pending_.store(code);
     }
     // Tear Fallback: the tick reads the atomic within a second.
     // OFF never trips degraded and restores a hold in progress

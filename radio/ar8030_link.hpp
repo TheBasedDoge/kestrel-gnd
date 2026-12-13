@@ -247,6 +247,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  codec_clock; // ar8030_codec_clock: codec MHz, sent when its info says codecclock=1
         std::atomic<int>  rdo_skip;       // ar8030_rdo_skip: Wave5 rdo_skip on/off, sent when its info says rdoskip=1
         std::atomic<int>  strip_shape;    // ar8030_strip_shape: per-strip bitrate profile, sent when its info says stripshape=1
+        std::atomic<int>  loop_filter;    // ar8030_loop_filter: HEVC loop filter on/off, sent when its info says loopfilter=1
+        std::atomic<int>  hts_poke;       // TEMPORARY HTS poke: session-only, sent only when the row moves
         std::atomic<int>  binned544;      // ar8030_binned544: bench variant on/off, sent when its info says binned544=1
         std::atomic<int>  debug540;       // TEMPORARY ar8030_debug540 packed, sent when its info says debug540=1
         std::atomic<int>  tdd_phase; // tdd_phase: N3 on/off, sent when its info says tddphase=1
@@ -275,6 +277,9 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // Its info said rdoskip=1 / stripshape=1: bools of their own.
         std::atomic<bool> air_takes_rdo_skip_{false};     // written by the info, read by apply()
         std::atomic<bool> air_takes_strip_shape_{false};  // written by the info, read by apply()    // written by the info, read by apply()
+        // Its info said loopfilter=1 / htspoke=1: bools of their own.
+        std::atomic<bool> air_takes_loop_filter_{false};  // written by the info, read by apply()
+        std::atomic<bool> air_takes_hts_poke_{false};     // TEMPORARY, written by the info, read by apply()
         // Its info said binned544=1: likewise a bool of its own.
         std::atomic<bool> air_takes_binned544_{false};      // written by the info, read by apply()
         // TEMPORARY: its info said debug540=1.

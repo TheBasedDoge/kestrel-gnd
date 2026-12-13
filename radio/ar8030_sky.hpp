@@ -164,6 +164,26 @@ enum Cmd : uint8_t {
                                   // kestrel-air that says stripshape=1
                                   // in its info; live. 0x55 is the next
                                   // free command after RDO Skip's 0x54.
+    CMD_KA_LOOP_FILTER    = 0x56,  // u8 on (1) or off (0): VIDEO > Loop
+                                  // Filter, the Wave5 HEVC deblocking
+                                  // loop filter - kestrel-air that
+                                  // says loopfilter=1 in its info; a
+                                  // change recreates its encoder
+                                  // channel. ON is today exactly
+                                  // (control untouched, SAO already
+                                  // off either way). 0x56 is the next
+                                  // free command after Strip Shape's
+                                  // 0x55.
+    CMD_KA_HTS_POKE       = 0x57,  // TEMPORARY: u16 LE HTS (2240 normal
+                                  // .. 1960 by 40): VIDEO > HTS Poke,
+                                  // the SC231AI line-blanking bench
+                                  // poke - kestrel-air that says
+                                  // htspoke=1 (sc231ai only).
+                                  // Session-only, never saved or
+                                  // resent. 0x57 is the next free
+                                  // command after Loop Filter's 0x56.
+                                  // Remove with the stage-2 driver
+                                  // setting.
     CMD_KA_DEBUG540       = 0x4f,  // TEMPORARY: u8 variant, u8 pokes (ratio
                                   // bits 0-1, enable 2-3, out-geom 4-5) -
                                   // kestrel-air that says debug540=1.

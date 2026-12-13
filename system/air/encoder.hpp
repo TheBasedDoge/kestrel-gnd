@@ -20,6 +20,8 @@ struct EncoderState {
     int codec_clock = 0;           // Wave521C codec clock MHz (0: bootloader rate)
     int rdo_skip = 0;              // Wave5 rdo_skip (0: vendor off, 1: on)
     int strip_shape = 0;           // per-strip bitrate profile (0 CURRENT, 1 MILD, 2 STRONG)
+    int loop_filter = 1;           // HEVC deblocking loop filter (1: on/today, 0: off)
+    int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal; session-only, never saved)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
     int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
@@ -131,6 +133,24 @@ static const int kArRdoSkipCount = 2;
 static const int kArStripShapeVals[]     = { 0, 1, 2 };
 static const char* kArStripShapeLabels[] = { "CURRENT", "MILD", "STRONG" };
 static const int kArStripShapeCount = 3;
+// Loop Filter (run 62): the Wave5 HEVC deblocking loop filter
+// (ar8030_loop_filter; ON: today's behaviour exactly, the control
+// untouched air-side; OFF: sequence-init DISABLED, the PPS tells
+// this unit's decoder to skip deblocking too). SAO is already off
+// in the shipped stream either way. A change recreates the air
+// encoder channel. Only an air unit that says loopfilter=1.
+static const int kArLoopFilterVals[]     = { 1, 0 };
+static const char* kArLoopFilterLabels[] = { "ON", "OFF" };
+static const int kArLoopFilterCount = 2;
+// TEMPORARY HTS Poke (run 62): the SC231AI's line length, 2240
+// (normal) down to 1960 in 40 steps, VTS raised air-side to hold
+// 60 fps. Session-only: no setting, 2240 at every start, reset
+// when the air restarts, never resent. Camera Lock must be OFF
+// (the air refuses both ways). Only an air unit that says
+// htspoke=1 (sc231ai only). Remove with the stage-2 setting.
+static const int kArHtsPokeVals[]     = { 2240, 2200, 2160, 2120, 2080, 2040, 2000, 1960 };
+static const char* kArHtsPokeLabels[] = { "2240", "2200", "2160", "2120", "2080", "2040", "2000", "1960" };
+static const int kArHtsPokeCount = 8;
 
 // Binned 544: the bench binned 960x544 variant of the 540p mode
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
@@ -182,6 +202,8 @@ public:
     virtual Ticket set_codec_clock(int mhz) = 0;        // VIDEO > Codec Clock (one that says codecclock=1)      // VIDEO > Binning Filter (one that says binningfilter=1)
     virtual Ticket set_rdo_skip(int on) = 0;            // VIDEO > RDO Skip (one that says rdoskip=1)
     virtual Ticket set_strip_shape(int profile) = 0;    // VIDEO > Strip Shape (one that says stripshape=1)
+    virtual Ticket set_loop_filter(int on) = 0;         // VIDEO > Loop Filter (one that says loopfilter=1)
+    virtual Ticket set_hts_poke(int hts) = 0;           // TEMPORARY VIDEO > HTS Poke (one that says htspoke=1)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
     virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)

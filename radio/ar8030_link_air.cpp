@@ -803,6 +803,8 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_CODEC_CLOCK: cmd = sky::CMD_KA_CODEC_CLOCK; name = "codec clock MHz"; break;
             case CAM_RDO_SKIP: cmd = sky::CMD_KA_RDO_SKIP; name = "rdo skip on/off"; break;
             case CAM_STRIP_SHAPE: cmd = sky::CMD_KA_STRIP_SHAPE; name = "strip shape profile"; break;
+            case CAM_LOOP_FILTER: cmd = sky::CMD_KA_LOOP_FILTER; name = "loop filter on/off"; break;
+            case CAM_HTS_POKE: cmd = sky::CMD_KA_HTS_POKE; name = "hts poke"; break;  // TEMPORARY
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
@@ -900,6 +902,21 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
+        // Loop Filter likewise (loopfilter=1): only to an air unit
+        // whose info says it takes it. One byte, with those below
+        // (the air reads its first byte as on/off); a saved ON
+        // reaching it is today's behaviour stated, not a change.
+        if (item.first == CAM_LOOP_FILTER && !air_takes_loop_filter_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
+        // TEMPORARY HTS Poke likewise (htspoke=1, sc231ai only):
+        // u32 payload below, the air reads HTS LE from its first
+        // two bytes. Only ever queued when the row moves.
+        if (item.first == CAM_HTS_POKE && !air_takes_hts_poke_) {
+            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
+            continue;
+        }
         // Binned 544 likewise (binned544=1): only to an air unit
         // whose info says it takes it. One byte, with those below;
         // a saved OFF reaching it is the scaler path stated.
@@ -970,6 +987,7 @@ void Ar8030Link::apply_pending_settings() {
                    item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
                    item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
                    item.first == CAM_RDO_SKIP || item.first == CAM_STRIP_SHAPE ||
+                   item.first == CAM_LOOP_FILTER ||
                    item.first == CAM_BINNED544) {
             f = sky_proto.build_u8(cmd, (uint8_t)item.second);
         } else {
@@ -1268,6 +1286,33 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (ss) request_setting(CAM_STRIP_SHAPE, strip_shape.load());
         }
     }
+    // Loop Filter (loopfilter=1): likewise a bool of its own. The
+    // saved value (ON by default) is sent when its info first says
+    // it takes it, so a relink restores it without the menu being
+    // touched; the menu row is gated on it (UnitState.loop_filter).
+    {
+        bool lf = false;
+        for (const auto &e : kv)
+            if (e.first == "loopfilter" && e.second == "1") lf = true;
+        if (lf != air_takes_loop_filter_) {
+            air_takes_loop_filter_ = lf;
+            model_.update_unit([&](air::UnitState &a) { a.loop_filter = lf; });
+            if (lf) request_setting(CAM_LOOP_FILTER, loop_filter.load());
+        }
+    }
+    // TEMPORARY HTS Poke (htspoke=1, sc231ai only): likewise a
+    // bool of its own, but NOTHING is sent from here - session-only
+    // bench poke, 2240 at every start, sent only when the row
+    // moves. The menu row is gated on it (UnitState.hts_poke).
+    {
+        bool hp = false;
+        for (const auto &e : kv)
+            if (e.first == "htspoke" && e.second == "1") hp = true;
+        if (hp != air_takes_hts_poke_) {
+            air_takes_hts_poke_ = hp;
+            model_.update_unit([&](air::UnitState &a) { a.hts_poke = hp; });
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1370,6 +1415,12 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_codec_clock_) request_setting(CAM_CODEC_CLOCK, codec_clock.load());
                 if (air_takes_rdo_skip_) request_setting(CAM_RDO_SKIP, rdo_skip.load());
                 if (air_takes_strip_shape_) request_setting(CAM_STRIP_SHAPE, strip_shape.load());
+                if (air_takes_loop_filter_) request_setting(CAM_LOOP_FILTER, loop_filter.load());
+                // TEMPORARY HTS Poke is NOT resent: the restarted
+                // air runs 2240, so the row resets to match.
+                if (hts_poke.load() != 2240)
+                    printf("ar8030: air restarted, HTS poke back to 2240 (not resent)\n");
+                hts_poke = 2240;
                 if (air_takes_binned544_) request_setting(CAM_BINNED544, binned544.load());
                 if (air_takes_debug540_) request_setting(CAM_DEBUG540, debug540.load());  // TEMPORARY
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
