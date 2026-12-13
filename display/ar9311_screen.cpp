@@ -9,6 +9,7 @@
 #include "display/pacing_stats.hpp"
 #include "display/phase_auto.hpp"
 #include "display/banding_detector.hpp"
+#include "display/shadow_pi.hpp"
 #include "display/slack_floor.hpp"
 #include "display/span_target.hpp"
 #include "base/ltrace.hpp"
@@ -412,6 +413,7 @@ class Ar9311Screen final : public PlaneScreen {
     // dial (stored untouched); gated/OFF/degraded/camlock freeze it.
     std::atomic<bool> phase_auto_{false};
     mutable std::mutex phase_status_mu_; std::string phase_status_; display::BandingDetector banding_; std::string banding_state_="off";
+    display::ShadowPi shadow_pi_;  // run 84: log-only measurement/PI shadow, no control reads it
     display::PhaseAuto phase_auto_ctl_;
     double phase_auto_applied_us_ = -1;  // run thread: last AUTO target applied
     // Estimator (DISPLAY > ADVANCED, run 30): 0 CURRENT (today's
@@ -880,13 +882,15 @@ class Ar9311Screen final : public PlaneScreen {
                    kCfgNames[cfg >= 1 && cfg <= 12 ? cfg : 0],
                    (cfgmask & (cfgmask - 1)) ? "+more" : "",
                    clock_lock_.lsq_fit().config_resets);
+            shadow_pi_.note_config_reset();  // straddle second: shadow population clears too
             if (pairs.size() == ready.size())
                 clock_lock_.feed_pictures(pairs, false, event_tag_q);
             else
                 ++lsq_pairs_mismatch_;
-        } else if (pairs.size() == ready.size())
+        } else if (pairs.size() == ready.size()) {
             clock_lock_.feed_pictures(pairs, qualified_q, event_tag_q);
-        else
+            shadow_pi_.feed_pairs(pairs, qualified_q, event_tag_q);
+        } else
             ++lsq_pairs_mismatch_;
         // LSQ starvation watchdog (see member comment): judged
         // seconds with no valid-and-fresh fit, whatever n says.
@@ -957,6 +961,15 @@ class Ar9311Screen final : public PlaneScreen {
         std::vector<double> sorted = slacks;
         std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
         const double median = sorted[sorted.size() / 2];
+        // Run 84 shadow: this second's slack tail (sorted copy,
+        // log/PI-shadow only - the median above is unchanged).
+        std::vector<double> slack_sorted = slacks;
+        std::sort(slack_sorted.begin(), slack_sorted.end());
+        const auto slack_at = [&](double q) {
+            return slack_sorted[size_t(q * double(slack_sorted.size() - 1))];
+        };
+        const double slack_p05_1s = slack_at(0.05);
+        const double slack_p10_1s = slack_at(0.10);
         // LSQ-4S phase: fitted slack of the newest picture, and
         // fitted-minus-median delta (run 39, wrapped): computed
         // every judged second whichever loop owns the phase, so
@@ -1377,6 +1390,31 @@ class Ar9311Screen final : public PlaneScreen {
                            ? (cam_sender_.settled() ? "settled" : "acquiring")
                            : "off");
             ramp_trim(ppm, now);
+            {  // Run 84 PI shadow tick (log-only): same caps as the
+               // live mode, base feedforward, median + slack-p10
+               // error channels. Reads copies; writes nothing back.
+                display::ShadowPi::Tick st;
+                st.t_s = double(now) / 1e6;
+                st.qualified = qualified_q;
+                st.escaping = median < P * 0.15 || median > P * 0.85;
+                st.err_med_us = clock_lock_.target_us() - median;
+                st.err_tail_us = clock_lock_.target_us() - slack_p10_1s;
+                st.ff_from_base = clock_lock_.estimated();
+                st.ff_ppm = st.ff_from_base
+                    ? clock_lock_.base_ppm()
+                    : ppm - clock_lock_.drift_ppm();
+                st.actual_trim_ppm = ppm;
+                st.actual_base_ppm = clock_lock_.base_ppm();
+                st.actual_drift_ppm = clock_lock_.drift_ppm();
+                if (settle_mode_.load() == 2 && !clock_lock_.settle_track()) {
+                    st.drift_cap = 400; st.room_slew = 40;
+                    st.slew_coarse = 40; st.slew_fine = 2;
+                } else if (settle_mode_.load() == 1) {
+                    st.drift_cap = 500; st.room_slew = 40;
+                    st.slew_coarse = 40; st.slew_fine = 2;
+                }  // else Standard caps (struct defaults 200/4/4/1)
+                shadow_pi_.tick_second(st);
+            }
             // SCHED settle events (run 74): one line per settle,
             // re-acquire and prior release, so acquisition time
             // is a log fact, not an inference from 5 s lines.
@@ -1448,7 +1486,7 @@ class Ar9311Screen final : public PlaneScreen {
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear-front" : "on");
             const auto pacing = pacing_.finalize();
             const auto presented_win = presented_stats_.finalize();
-            double margin_p50 = -1, margin_min = -1, margin_p10 = 1e18,
+            double margin_p50 = -1, margin_min = -1, margin_p10 = 1e18, margin_p05 = 1e18,
                    r0_commit_mean = -1, commit_flip_mean = -1;
             if (!pic_margin_us_.empty()) {
                 std::vector<double> m = pic_margin_us_;
@@ -1459,6 +1497,7 @@ class Ar9311Screen final : public PlaneScreen {
                 // deep enough to price tearing headroom, shallow
                 // enough to not be one resend outlier (min is).
                 margin_p10 = m[size_t(0.10 * double(m.size() - 1))];
+                margin_p05 = m[size_t(0.05 * double(m.size() - 1))];  // run 84 shadow tail
             }
             const auto mean_of = [](const std::vector<double>& v) {
                 if (v.empty()) return -1.0;
@@ -1655,6 +1694,83 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_shadow_base_ppm() - clock_lock_.base_ppm(),
                    clock_lock_.lsq_shadow_drift_ppm() - clock_lock_.drift_ppm(),
                    clock_lock_.fitmed_ema_us(), phase_auto_state, banding_state_.c_str());
+            {  // Run 84 shadow line (log-only, own line so existing
+               // parsers are untouched): capture-tail rate/phase,
+               // slack/margin/span tails + candidate setpoints,
+               // PI would-be trim/drift vs actual. tdd/resendflag
+               // are honestly unavailable at the display (TDD
+               // retired/off; no per-picture resend flag reaches
+               // here) - late2/late4 are the labelled proxy.
+                const auto& tl = shadow_pi_.tail();
+                const auto& pm = shadow_pi_.pi_med();
+                const auto& pt = shadow_pi_.pi_tail();
+                const auto& lt = shadow_pi_.last();
+                double span_p50, span_p90, span_p95s, span_p99;
+                { std::lock_guard<std::mutex> lk(span_dist_mu_);
+                  span_p50 = span_dist_.percentile_us(0.50);
+                  span_p90 = span_dist_.percentile_us(0.90);
+                  span_p95s = span_dist_.p95_us();
+                  span_p99 = span_dist_.percentile_us(0.99); }
+                const double cand_span = display::span_derived_target_us(span_p95s);
+                const double cand_margin = margin_p05 < 1e17
+                    ? std::clamp(shown_target_us - margin_p05, 500.0, 14000.0) : -1;
+                const double cand_slacktail = std::clamp(
+                    2 * shown_target_us - at(0.05), 500.0, 14000.0);
+                double tail_slack = -1, tail_delta = -99999;
+                const bool tail_fresh = shadow_pi_.last_ready_us() &&
+                    now >= shadow_pi_.last_ready_us() &&
+                    now - shadow_pi_.last_ready_us() <= 2000000;
+                const double tail_pred = tail_fresh
+                    ? shadow_pi_.predicted_ready_tail_us(
+                          shadow_pi_.last_cap_us()) : -1;
+                if (tail_pred > 0) {
+                    tail_slack = display::commit_slack_us(
+                        uint64_t(tail_pred), V, P, lead_us);
+                    tail_delta = tail_slack - at(0.5);
+                    while (tail_delta > P / 2) tail_delta -= P;
+                    while (tail_delta < -P / 2) tail_delta += P;
+                }
+                printf("screen lock shadow: cap-tail valid %d n %u span %.1f s rate-p10 %+.1f rate-p05 %+.1f rate-med %+.1f ppm dcap-med %.0f dcap-mad %.0f us resid-p05 %+.0f p50 %+.0f p90 %+.0f p99 %+.0f us late2 %.1f%% late4 %.1f%% tail-slack %.0f tail-delta %+.0f us tail-age %.1f s, slack5s p05 %.0f p10 %.0f p50 %.0f err-p05 %+.0f err-p10 %+.0f err-med %+.0f us slack1s-p05 %.0f, margin p05 %.0f p10 %.0f p50 %.0f min %.0f us n %u, span p50 %.1f p90 %.1f p95 %.1f p99 %.1f ms cand span %.0f margin %.0f slacktail %.0f us, pi-med err %+.0f p %+.1f i %+.1f drift %+.1f want %+.1f trim %+.1f dtrim %+.1f ddrift %+.1f sat %u slew %u aw %u iclamp %u, pi-tail err %+.0f p %+.1f i %+.1f drift %+.1f want %+.1f trim %+.1f dtrim %+.1f sat %u slew %u aw %u, ff %+.1f (%s) caps drift %.0f room-slew %.0f slew %.0f/%.0f actual trim %+.1f base %+.1f drift %+.1f, judged %u held %u gapreset %u evreset %u cfgreset %u epoch %u rej zero %u interval %u unqual %u, tdd off-retired resendflag na\n",
+                       tl.valid ? 1 : 0, tl.n, tl.span_s,
+                       tl.rate_p10_ppm, tl.rate_p05_ppm, tl.rate_med_ppm,
+                       tl.dcap_med_us, tl.dcap_mad_us,
+                       tl.resid_p05_us, tl.resid_p50_us, tl.resid_p90_us,
+                       tl.resid_p99_us, tl.late2_pct, tl.late4_pct,
+                       tail_slack, tail_delta,
+                       shadow_pi_.last_ready_us() && now >= shadow_pi_.last_ready_us()
+                           ? double(now - shadow_pi_.last_ready_us()) / 1e6 : -1.0,
+                       at(0.05), at(0.10), at(0.5),
+                       shown_target_us - at(0.05),
+                       shown_target_us - at(0.10),
+                       shown_target_us - at(0.5), slack_p05_1s,
+                       margin_p05 > 1e17 ? -99999.0 : margin_p05,
+                       margin_p10 > 1e17 ? -99999.0 : margin_p10,
+                       margin_p50, margin_min,
+                       unsigned(pic_margin_us_.size()),
+                       span_p50 >= 0 ? span_p50 / 1000.0 : -1.0,
+                       span_p90 >= 0 ? span_p90 / 1000.0 : -1.0,
+                       span_p95s >= 0 ? span_p95s / 1000.0 : -1.0,
+                       span_p99 >= 0 ? span_p99 / 1000.0 : -1.0,
+                       cand_span, cand_margin, cand_slacktail,
+                       pm.err_us, pm.p_ppm, pm.i_ppm, pm.drift_ppm,
+                       pm.want_ppm, pm.trim_ppm,
+                       pm.trim_ppm - lt.actual_trim_ppm,
+                       pm.drift_ppm - lt.actual_drift_ppm,
+                       pm.sat_s, pm.slew_s, pm.aw_s, pm.i_clamp_s,
+                       pt.err_us, pt.p_ppm, pt.i_ppm, pt.drift_ppm,
+                       pt.want_ppm, pt.trim_ppm,
+                       pt.trim_ppm - lt.actual_trim_ppm,
+                       pt.sat_s, pt.slew_s, pt.aw_s,
+                       lt.ff_ppm, lt.ff_from_base ? "base" : "trim-drift",
+                       lt.drift_cap, lt.room_slew, lt.slew_coarse,
+                       lt.slew_fine, lt.actual_trim_ppm,
+                       lt.actual_base_ppm, lt.actual_drift_ppm,
+                       shadow_pi_.judged_s(), shadow_pi_.held_s(),
+                       shadow_pi_.gap_resets(), shadow_pi_.event_resets(),
+                       shadow_pi_.config_resets(),
+                       shadow_pi_.epoch_resets(), shadow_pi_.rej_zero(),
+                       shadow_pi_.rej_interval(), shadow_pi_.unqualified());
+            }
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass

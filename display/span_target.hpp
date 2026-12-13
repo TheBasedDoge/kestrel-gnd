@@ -262,10 +262,13 @@ class SpanDistribution {
     // percentiles (sorted[size_t(q * (n - 1))]). -1 until enough
     // samples: a target derived from a handful of pictures is
     // noise, and the walk's level runs meanwhile.
-    double p95_us() const {
+    double p95_us() const { return percentile_us(0.95); }
+    // Any percentile, same convention/gate as p95 (run 84 shadow
+    // log reads p50/p90/p99; read-only, no control path).
+    double percentile_us(double q) const {
         if (samples_.size() < kSpanTargetMinSamples) return -1;
         std::vector<double> sorted(samples_.begin(), samples_.end());
-        const size_t i = size_t(0.95 * double(sorted.size() - 1));
+        const size_t i = size_t(q * double(sorted.size() - 1));
         std::nth_element(sorted.begin(), sorted.begin() + i, sorted.end());
         return sorted[i];
     }
