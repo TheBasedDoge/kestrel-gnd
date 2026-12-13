@@ -117,6 +117,7 @@ void StreamRecorder::run() {
     // at close; a track with no samples keeps 0 and is refused by the reader.
     std::vector<uint64_t> strip_first_us(kMaxStrips, 0);
     std::vector<int> strip_track_order;
+    std::vector<int> strip_coded(kMaxStrips, 0);  // strip -> coded height (its SPS)
     // Ready: 64 MiB free, or that much to be had from the oldest finished
     // recordings, which REC start and the writer clear (purge_oldest_recordings)
     // as the VRX Pro does - a full card of old clips must not refuse REC.
@@ -210,6 +211,7 @@ void StreamRecorder::run() {
         if(strip_params[k].empty()) return false;
         int w=0,h=0;stream_size_for(strip_params[k],w,h);
         if(mp4_h26x_write_init(&strip_video[k],mux,w,h,codec_==VideoCodec::H265)!=MP4E_STATUS_OK) return false;
+        strip_coded[k]=h;
         strip_ready[k]=true;
         strip_track_order.push_back(k);
         if(any_sample && !strip_late_warned) {
@@ -246,6 +248,11 @@ void StreamRecorder::run() {
             for(size_t j=0;j<strip_track_order.size();++j) {if(j)comment+=',';comment+=std::to_string(strip_track_order[j]);}
             comment+="; start_us=";
             for(size_t j=0;j<strip_track_order.size();++j) {if(j)comment+=',';comment+=std::to_string(strip_first_us[strip_track_order[j]]);}
+            // Each track's coded height: with the picture height it names
+            // the overlap the strips were coded with (16, or 8 in the
+            // MILD/STRONG profiles), which the combine infers from these.
+            comment+="; coded=";
+            for(size_t j=0;j<strip_track_order.size();++j) {if(j)comment+=',';comment+=std::to_string(strip_coded[strip_track_order[j]]);}
             MP4E_set_text_comment(mux,comment.c_str());
         }
         if(mux) {
@@ -277,6 +284,7 @@ void StreamRecorder::run() {
         strip_latched=false;strip_other_written=0;any_sample=false;strip_late_warned=false;
         strip_drop_warned=false;
         strip_first_us.assign(kMaxStrips,0);
+        strip_coded.assign(kMaxStrips,0);
         strip_track_order.clear();
         strip_ready.assign(kMaxStrips,false);
         // The stored parameter sets stay, as params does: the sinks only send

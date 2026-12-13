@@ -23,6 +23,36 @@ namespace dvr {
 // of the dropped gaps (a fraction of a millisecond per drop, a random walk
 // over drops), so a 6 ms window - under half a frame, over any realistic
 // drift - groups one capture's strips without ever merging two captures.
+// The strips' overlap rows, from their coded heights. Each strip codes
+// `ov` rows past each join it shares (Strip Overlap: 16 today, 8 in the
+// MILD/STRONG profiles), so sum(coded) = picture height + 2*ov*(n-1).
+// The recording's comment did not name the overlap (older files name
+// neither it nor the coded heights), and assuming 16 made every
+// overlap-8 recording fail combine with a dimension error (MILD coded
+// 264/272/272/320 sums to 1128, which at ov=16 joins to 1032, not
+// 1080). Infer it instead: the picture height is the supported one for
+// the width, and only an even ov in [0,64] (StripLayout::make's range)
+// that lands exactly on it counts. Returns ov, or -1 when no supported
+// picture height fits; *height_out gets the picture height on success.
+inline int combine_overlap(const std::vector<unsigned> &coded_by_strip, unsigned width,
+                           unsigned *height_out) {
+    const unsigned n = unsigned(coded_by_strip.size());
+    if (n < 2 || n > 4) return -1;
+    unsigned sum = 0;
+    for (unsigned c : coded_by_strip) {
+        if (!c || (c & 1)) return -1;
+        sum += c;
+    }
+    const unsigned picture = width == 1920 ? 1080 : width == 1280 ? 720 : width == 960 ? 540 : 0;
+    if (!picture || sum < picture) return -1;
+    const unsigned excess = sum - picture, joins = 2 * (n - 1);
+    if (excess % joins) return -1;
+    const unsigned ov = excess / joins;
+    if (ov > 64 || (ov & 1)) return -1;
+    if (height_out) *height_out = picture;
+    return int(ov);
+}
+
 struct CombinePicture {
     uint64_t us = 0;              // picture time, microseconds (lowest track's sample)
     unsigned ticks = 0;           // 90 kHz duration to the next picture

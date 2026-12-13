@@ -42,6 +42,7 @@ bool is_strip_tracks(const std::string& path);
 struct StripTrackInfo {
     std::vector<unsigned> track_order;  // file track -> strip index
     std::vector<uint64_t> start_us;     // file track -> first sample's capture time
+    std::vector<unsigned> coded;        // file track -> strip coded height (empty: older file)
 };
 bool strip_track_info(const std::string& path, StripTrackInfo& info);
 

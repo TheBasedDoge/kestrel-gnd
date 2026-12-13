@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
                                          durations1[i]) == 0,
                       "strip fixture track 1 sample");
             MP4E_set_text_comment(mux, "kestrel strip tracks: one HEVC track per strip, top to bottom; "
-                                       "track_order=0,1; start_us=1000000,1016667");
+                                       "track_order=0,1; start_us=1000000,1016667; coded=64,32");
             check(MP4E_close(mux) == 0, "strip fixture finalize");
             mp4_h26x_write_close(&w0);
             mp4_h26x_write_close(&w1);
@@ -178,6 +178,8 @@ int main(int argc, char **argv) {
                   "strip track order parsed");
             check(info.start_us.size() == 2 && info.start_us[0] == 1000000 && info.start_us[1] == 1016667,
                   "strip track start stamps parsed");
+            check(info.coded.size() == 2 && info.coded[0] == 64 && info.coded[1] == 32,
+                  "strip track coded heights parsed");
             dvr_lib::StripTrackInfo none;
             check(!dvr_lib::strip_track_info(input, none), "whole-picture file has no strip layout");
         }
@@ -220,6 +222,30 @@ int main(int argc, char **argv) {
             check(empty.empty(), "empty plan");
             const auto single = dvr::combine_plan({{5000000}});
             check(single.size() == 1 && single[0].ticks == 1500, "single-picture plan lasts a frame");
+        }
+        {
+            // Overlap inference from coded heights: sum(coded) is the
+            // picture height plus 2*ov per join. The MILD profile
+            // (FRONT1 geometry, overlap 8) is the case that failed on
+            // device when combine assumed ov=16 (1128 joined to 1032).
+            unsigned h = 0;
+            check(dvr::combine_overlap({336, 288, 288, 264}, 1920, &h) == 16 && h == 1080,
+                  "CURRENT geometry overlap 16");
+            check(dvr::combine_overlap({272, 288, 288, 328}, 1920, &h) == 16 && h == 1080,
+                  "FRONT1 geometry overlap 16");
+            check(dvr::combine_overlap({264, 272, 272, 320}, 1920, &h) == 8 && h == 1080,
+                  "MILD profile overlap 8");
+            check(dvr::combine_overlap({200, 272, 336, 320}, 1920, &h) == 8 && h == 1080,
+                  "STRONG profile overlap 8");
+            check(dvr::combine_overlap({328, 272, 272, 256}, 1920, &h) == 8 && h == 1080,
+                  "CURRENT geometry overlap 8");
+            check(dvr::combine_overlap({216, 184, 184, 184}, 1280, &h) == 8 && h == 720,
+                  "720p overlap 8");
+            check(dvr::combine_overlap({264, 272, 272, 322}, 1920, &h) == -1,
+                  "coded heights that make no picture refused");
+            check(dvr::combine_overlap({336, 288, 288, 264}, 1280, &h) == -1,
+                  "coded heights at the wrong width refused");
+            check(dvr::combine_overlap({1080}, 1920, &h) == -1, "one strip refused");
         }
         {
             std::ifstream in(input, std::ios::binary);

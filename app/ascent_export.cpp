@@ -132,8 +132,9 @@ struct CombineDecode {
     }
 };
 // Join one picture's strips into the output surface, in strip order, each
-// strip's full coded rows at its origin: later strips overwrite the 32-row
-// overlaps, which is exactly how the live joiner fills the slot buffer. The
+// strip's full coded rows at its origin: later strips overwrite the
+// overlaps (2*ov rows per join), which is exactly how the live joiner
+// fills the slot buffer. The
 // decoder's frames are CPU-readable (mmap'd capture buffers); the output is
 // a dumb buffer, so this is a plain row copy, no GE2D. The encoder's planes
 // start at the coded height (DmaSurface::yuv), not at the layout's hp -
@@ -193,21 +194,33 @@ void run_combine(int argc, char **argv) {
     std::vector<unsigned> file_of_strip(n);  // strip index -> file track
     for (unsigned k = 0; k < n; ++k) file_of_strip[strip_of[k]] = k;
     // The strips, in strip order: each file track's height is its strip's
-    // coded height, and StripLayout::make gives the origins (16 rows of
-    // overlap per join) that the live joiner uses.
+    // coded height, and StripLayout::make gives the origins the live
+    // joiner uses. The overlap is inferred from the coded heights
+    // (dvr::combine_overlap): it is 16 at the default Strip Overlap but
+    // 8 in the MILD/STRONG profiles, and recordings made before the
+    // comment named the coded heights carry no other record of it.
     std::vector<unsigned> coded_by_strip(n), visible_by_strip(n);
     for (unsigned k = 0; k < n; ++k) {
         coded_by_strip[strip_of[k]] = source.track(k).height;
         visible_by_strip[strip_of[k]] = source.track(k).height;
+        if (have_info && !info.coded.empty())
+            require(info.coded[k] == source.track(k).height,
+                    "Strip track coded height does not match the recording");
+    }
+    unsigned picture_height = 0;
+    const int ov = dvr::combine_overlap(coded_by_strip, source.width, &picture_height);
+    if (ov < 0) {
+        std::string coded;
+        for (unsigned s = 0; s < n; ++s) coded += (s ? "/" : "") + std::to_string(coded_by_strip[s]);
+        throw std::runtime_error("Strip tracks do not make a whole picture (coded " + coded +
+                                 " at width " + std::to_string(source.width) + ")");
     }
     hal::StripLayout layout;
-    require(hal::StripLayout::make(int(n), 16, source.width, visible_by_strip.data(), coded_by_strip.data(),
-                                   &layout),
+    require(hal::StripLayout::make(int(n), ov, source.width, visible_by_strip.data(), coded_by_strip.data(),
+                                   &layout) &&
+                layout.h == picture_height,
             "Strip tracks do not make a whole picture");
     const unsigned width = source.width, height = layout.h;
-    require((width == 1920 && height == 1080) || (width == 1280 && height == 720) ||
-                (width == 960 && height == 540),
-            "Combine supports 540p, 720p and 1080p recordings");
     // Absolute capture times per track, then the pairing plan.
     std::vector<std::vector<uint64_t>> stamps(n);
     for (unsigned k = 0; k < n; ++k) {

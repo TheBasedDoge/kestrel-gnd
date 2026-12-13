@@ -293,8 +293,15 @@ bool strip_track_info(const std::string& path, StripTrackInfo& info) {
     if (order.size() != starts.size()) return false;
     info.track_order.clear();
     info.start_us.clear();
+    info.coded.clear();
     for (uint64_t v : order) info.track_order.push_back(unsigned(v));
     info.start_us = starts;
+    // Optional, newer files only: each track's strip coded height, which
+    // the combine validates against the track headers before inferring
+    // the overlap from them (dvr::combine_overlap).
+    std::vector<uint64_t> coded;
+    if (parse_list(comment, "coded", coded) && coded.size() == order.size())
+        for (uint64_t v : coded) info.coded.push_back(unsigned(v));
     return true;
 }
 
