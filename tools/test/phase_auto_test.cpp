@@ -210,6 +210,25 @@ int main() {
         CHECK(near(a.target_us(), 6000), "disabled freezes");
     }
 
+    // Run 82: frozen inner loop (ACQUIRE / LSQ off-target) may
+    // still receive a safety raise, never a lowering. Flown:
+    // slack walked to 3.5 ms vs 6.26 target, severe 21, AUTO
+    // ineligible/frozen the whole time.
+    {
+        PhaseAuto a;
+        a.enable(0, 11700);  // target 6000
+        auto o = clean_obs();
+        o.settled = false;
+        o.slack_error_us = -2700;
+        o.span_p95_us = 15500;       // fat span prices 9000 cap
+        o.margin_tail_us = -9000;    // deep tail prices raise
+        o.severe = 21;
+        auto e = a.tick(20, o);
+        CHECK(e.action == PhaseAuto::Action::Adjust && e.to_us > 6000,
+              "frozen safety raise adjusts");
+        CHECK(a.target_us() <= 6500, "frozen raise slew-limited");
+    }
+
     if (failures) std::printf("phase_auto: %d failures\n", failures);
     else std::printf("phase_auto: all checks passed\n");
     return failures ? 1 : 0;

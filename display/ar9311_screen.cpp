@@ -857,6 +857,19 @@ class Ar9311Screen final : public PlaneScreen {
         if (const int cfgmask = lsq_config_pending_.exchange(0)) {
             const int cfg = __builtin_ctz(unsigned(cfgmask)) + 1;
             clock_lock_.lsq_config_reset();
+            // Run 82: a pipeline toggle steps span/phase geometry,
+            // not just the LSQ fit. Clear every population that
+            // straddles it - span distribution (AUTO pricing),
+            // slack p01 window, CURRENT median history - and
+            // re-acquire SCHED, or the old geometry's state holds
+            // the new one at the wrong phase indefinitely (MILD
+            // switch flown: span 15.5 ms, slack 11 ms vs 6.26
+            // target, presented 2x 73, no recovery on switch-back).
+            clock_lock_.note_config_change();
+            { std::lock_guard<std::mutex> lock(span_dist_mu_);
+              span_dist_.reset(); }
+            span_ewma_us_.store(-1);
+            slack_p01_samples_.clear();
             if (phase_auto_ctl_.enabled())
                 phase_auto_ctl_.note_disturbance(double(now) / 1e6);
             static const char* const kCfgNames[] = {
@@ -1129,9 +1142,12 @@ class Ar9311Screen final : public PlaneScreen {
             // 1 s emergency guard: this second's severe count alone
             // can raise the setpoint before the 5 s window judges.
             if (auto_on && phase_auto_ctl_.enabled()) {
+                // Run 82: either estimator. Requiring CURRENT made
+                // AUTO silently ineligible the moment Alex switched
+                // to LSQ (log: ineligible every window, target
+                // frozen 6.26 ms while tearing grew).
                 const bool eligible = racing_live() &&
-                                      !cam_sender_.engaged() &&
-                                      estimator_mode_.load() == 0;
+                                      !cam_sender_.engaged();
                 const auto ev = phase_auto_ctl_.tick_second(
                     double(now) / 1e6, eligible, degrade_torn_);
                 if (ev.action == display::PhaseAuto::Action::Adjust)
@@ -1486,10 +1502,13 @@ class Ar9311Screen final : public PlaneScreen {
                   span_p95 = span_dist_.p95_us(); }
                 display::PhaseAuto::Observation o;
                 o.eligible = beam_tear_.load() && racing_live() &&
-                             !cam_sender_.engaged() &&
-                             estimator_mode_.load() == 0;
-                o.settled = settle_mode_.load() == 2 &&
-                            clock_lock_.settle_track();
+                             !cam_sender_.engaged();
+                // Settled = inner loop holding, whichever it is:
+                // SCHED TRACK on CURRENT, or a settled LSQ fit.
+                o.settled = (settle_mode_.load() == 2 &&
+                             clock_lock_.settle_track()) ||
+                            (estimator_mode_.load() == 1 &&
+                             clock_lock_.lsq_fit().settled);
                 o.span_p95_us = span_p95;
                 o.margin_tail_us = margin_p10;
                 o.slack_error_us = at(0.5) - shown_target_us;

@@ -816,6 +816,25 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             else if (id=="Search Prune") receiver.screen->note_pipeline_config_change(10);
             else if (id=="Strip Overlap") receiver.screen->note_pipeline_config_change(11);
             else if (id=="Chroma QP") receiver.screen->note_pipeline_config_change(12);
+            // Grouped profiles expand to underlying rows inside
+            // ReceiverControls::apply, bypassing the per-row ids
+            // above (run 82: Strip Profile MILD mid-flight got NO
+            // config reset - cfgreset stayed 3 while span p95 went
+            // 12.1->15.5 ms, r0->commit 0.4->4.4 ms, presented 2x
+            // 8->73, and switching back never recovered because
+            // every estimator population still straddled the
+            // toggle). Note every underlying code the profile can
+            // move; the bitmask coalesces them into one reset.
+            else if (id=="Strip Profile") {
+                receiver.screen->note_pipeline_config_change(7);
+                receiver.screen->note_pipeline_config_change(9);
+                receiver.screen->note_pipeline_config_change(11);
+            } else if (id=="Fast Encode") {
+                receiver.screen->note_pipeline_config_change(6);
+                receiver.screen->note_pipeline_config_change(8);
+                receiver.screen->note_pipeline_config_change(10);
+                receiver.screen->note_pipeline_config_change(12);
+            }
             return applied;
         };
         if (!o.preferences.empty())

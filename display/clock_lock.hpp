@@ -681,7 +681,7 @@ class ClockLock {
                 // that cannot see phase. A later far-err
                 // re-acquire starts the count over only via
                 // reset/seed; settle to TRACK clears it.
-                if (acq_qualified_s_ > 60 &&
+                if (acq_qualified_s_ > 35 &&
                     std::fabs(err_ema_us_) > 1500) {
                     ++acq_trap_count_;
                     if (acq_trap_count_ == 1) {
@@ -859,6 +859,15 @@ class ClockLock {
     // Screen thread (the AUTO tick) or menu thread; consumed at
     // the next qualified second. No-op outside SCHED TRACK.
     void request_reacquire() { reacquire_requested_.store(true); }
+    // Pipeline config change (run 82): geometry/span stepped.
+    // Median history straddles two populations - clear it; SCHED
+    // re-acquires from the kept base/prior (crystal unchanged).
+    // Called on the screen thread from the tick.
+    void note_config_change() {
+        history_.clear();
+        err_ema_valid_ = false;
+        if (sched()) enter_acquire();
+    }
     // Saved default rate at screen start (SCHED): base and
     // trim seed from it estimated, prior sigma 30 - the
     // first noisy fit no longer blends a good prior away.

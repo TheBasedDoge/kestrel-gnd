@@ -124,7 +124,7 @@ class PhaseAuto {
         Guard, Ineligible
     };
     struct Observation {
-        bool eligible = false;  // TEAR front, racing, no camlock, CURRENT
+        bool eligible = false;  // TEAR front, racing, no camlock (either estimator, run 82)
         bool settled = false;   // SCHED TRACK (inner loop holding)
         double span_p95_us = -1;
         double margin_tail_us = 1e18;  // pic margin p10 this window
@@ -193,11 +193,24 @@ class PhaseAuto {
             last_reason_ = Reason::Ineligible;
             return event(Action::Hold, Reason::Ineligible);
         }
-        // Freeze during ACQUIRE / unheld phase: measurements taken
-        // while the inner loop is slewing price the slew, not the
-        // setpoint. EMAs do not update either - a frozen outer loop
-        // must not accumulate a stale desired and jump on unfreeze.
-        if (!o.settled || std::fabs(o.slack_error_us) > 1000) {
+        // Freeze during ACQUIRE / unheld phase for the latency
+        // direction: measurements taken while the inner loop is
+        // slewing price the slew, not the setpoint. Run 82: the
+        // freeze was total, and flown with LSQ (ineligible) +
+        // SCHED stuck ACQUIRE, AUTO held 6.26 ms while slack
+        // walked 7.7->3.5 ms and severe rose 0->21 - a regulator
+        // that cannot raise headroom while tearing is decoration.
+        // EMAs now always update on eligible windows; a frozen
+        // inner loop may still receive a safety RAISE (desired
+        // above target by >deadband, dwell-bound, slew-limited),
+        // never a lowering.
+        const bool frozen = !o.settled ||
+                            std::fabs(o.slack_error_us) > 1000;
+        // Only the tearing side (slack far below target) earns
+        // the frozen raise; a merely-unsettled window with slack
+        // near/above target still freezes total, EMAs included,
+        // so slew garbage cannot price a raise.
+        if (frozen && o.slack_error_us > -1000) {
             last_reason_ = Reason::Frozen;
             return event(Action::Hold, Reason::Frozen);
         }
@@ -222,6 +235,10 @@ class PhaseAuto {
             margin_price > span_price ? Reason::Margin : Reason::Span;
 
         const double delta = desired_us_ - target_us_;
+        if (frozen && delta <= kPhaseAutoDeadbandUs) {
+            last_reason_ = Reason::Frozen;
+            return event(Action::Hold, Reason::Frozen);
+        }
         if (std::fabs(delta) <= kPhaseAutoDeadbandUs) {
             last_reason_ = Reason::Deadband;
             return event(Action::Hold, Reason::Deadband);
