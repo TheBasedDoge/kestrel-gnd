@@ -37,6 +37,16 @@ class ClockLock {
     // it with the error and drift at the fire, instead of one
     // undifferentiated DIVERGED line for two different faults.
     enum class Watchdog { None = 0, Clamp = 1, OffTarget = 2 };
+    // Fast Settle cell (DISPLAY > ADVANCED > Fast Settle):
+    // Standard and Fast are today's presets exactly. Sched
+    // (run 74, gated, default Standard) is gain-scheduled
+    // ACQUISITION only - scheduled gain, delay-compensated
+    // braking drift, exponential slew, precision-weighted
+    // base prior - over Standard tracking bit-for-bit once
+    // settled. CURRENT estimator only; LSQ-4S actuating is
+    // bench-only and the state machine is inert under it.
+    enum class SettleMode { Standard = 0, Fast = 1, Sched = 2 };
+    enum class AcqState { Track = 0, Acquire = 1 };
     // Off-target deadline scaled by drift authority (run 34): the
     // drift term can move slack at most max_drift ppm = us/s, so
     // correcting |err| takes at least |err|/max_drift seconds; the
@@ -128,7 +138,7 @@ class ClockLock {
     };
 
     explicit ClockLock(double trim_ppm = 0) : ClockLock(Config{}, trim_ppm) {}
-    ClockLock(Config c, double trim_ppm) : c_(c), trim_(clamp_trim(trim_ppm)), base_(trim_) {}
+    ClockLock(Config c, double trim_ppm) : c_(c), trim_(clamp_trim(trim_ppm)), base_(trim_), shadow_base_ppm_(trim_) {}
     // beam_race_ is atomic (set from the menu thread, read on the screen
     // thread): an explicit copy, since an atomic member deletes the
     // implicit one. Copying carries the mode with it; the screen's start
@@ -136,9 +146,11 @@ class ClockLock {
     ClockLock(const ClockLock& o)
         : c_(o.c_), trim_(o.trim_), base_(o.base_), have_(o.have_), estimated_(o.estimated_),
           last_t_(o.last_t_), last_slack_(o.last_slack_), phase_(o.phase_), integral_(o.integral_),
-          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), lsq_rate_gated_s_(o.lsq_rate_gated_s_), lsq_prior_valid_(o.lsq_prior_valid_), lsq_prior_ppm_(o.lsq_prior_ppm_), lsq_prior_ready_us_(o.lsq_prior_ready_us_), lsq_event_carries_(o.lsq_event_carries_), lsq_prior_s_(o.lsq_prior_s_), lsq_judged_s_(o.lsq_judged_s_), lsq_valid_s_(o.lsq_valid_s_), lsq_settled_s_(o.lsq_settled_s_), lsq_ever_settled_(o.lsq_ever_settled_), lsq_duty_judged_s_(o.lsq_duty_judged_s_), lsq_duty_settled_s_(o.lsq_duty_settled_s_), lsq_since_event_s_(o.lsq_since_event_s_), lsq_await_valid_(o.lsq_await_valid_), lsq_await_settled_(o.lsq_await_settled_), lsq_last_ev_valid_s_(o.lsq_last_ev_valid_s_), lsq_last_ev_settle_s_(o.lsq_last_ev_settle_s_), lsq_max_ev_valid_s_(o.lsq_max_ev_valid_s_), lsq_max_ev_settle_s_(o.lsq_max_ev_settle_s_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_) {
+          escape_dir_(o.escape_dir_), updates_(o.updates_), history_(o.history_), event_(o.event_), clamp_s_(o.clamp_s_), off_target_s_(o.off_target_s_), diverged_(o.diverged_), drift_ppm_(o.drift_ppm_), fit_clamp_hits_(o.fit_clamp_hits_), base_clamp_hits_(o.base_clamp_hits_), drift_cap_hits_(o.drift_cap_hits_), lsq_(o.lsq_), lsq_event_(o.lsq_event_), lsq_zero_cap_(o.lsq_zero_cap_), lsq_unqualified_(o.lsq_unqualified_), lsq_event_resets_(o.lsq_event_resets_), lsq_watchdog_resets_(o.lsq_watchdog_resets_), lsq_rate_gated_s_(o.lsq_rate_gated_s_), lsq_prior_valid_(o.lsq_prior_valid_), lsq_prior_ppm_(o.lsq_prior_ppm_), lsq_prior_ready_us_(o.lsq_prior_ready_us_), lsq_event_carries_(o.lsq_event_carries_), lsq_prior_s_(o.lsq_prior_s_), lsq_judged_s_(o.lsq_judged_s_), lsq_valid_s_(o.lsq_valid_s_), lsq_settled_s_(o.lsq_settled_s_), lsq_ever_settled_(o.lsq_ever_settled_), lsq_duty_judged_s_(o.lsq_duty_judged_s_), lsq_duty_settled_s_(o.lsq_duty_settled_s_), lsq_since_event_s_(o.lsq_since_event_s_), lsq_await_valid_(o.lsq_await_valid_), lsq_await_settled_(o.lsq_await_settled_), lsq_last_ev_valid_s_(o.lsq_last_ev_valid_s_), lsq_last_ev_settle_s_(o.lsq_last_ev_settle_s_), lsq_max_ev_valid_s_(o.lsq_max_ev_valid_s_), lsq_max_ev_settle_s_(o.lsq_max_ev_settle_s_), last_watchdog_(o.last_watchdog_), last_watchdog_err_us_(o.last_watchdog_err_us_), last_watchdog_drift_ppm_(o.last_watchdog_drift_ppm_), last_watchdog_deadline_s_(o.last_watchdog_deadline_s_), last_watchdog_count_s_(o.last_watchdog_count_s_), settle_state_(o.settle_state_), last_mode_seen_(o.last_mode_seen_), last_err_us_(o.last_err_us_), have_err_(o.have_err_), err_ema_us_(o.err_ema_us_), err_ema_valid_(o.err_ema_valid_), far_streak_(o.far_streak_), settle_streak_(o.settle_streak_), acq_qualified_s_(o.acq_qualified_s_), last_acq_s_(o.last_acq_s_), overshoot_us_(o.overshoot_us_), acq_err_sign_(o.acq_err_sign_), reacquire_count_(o.reacquire_count_), settle_events_(o.settle_events_), prior_ppm_(o.prior_ppm_), prior_sigma_ppm_(o.prior_sigma_ppm_), prior_valid_(o.prior_valid_), prior_released_(o.prior_released_), prior_released_count_(o.prior_released_count_), stale_prior_streak_(o.stale_prior_streak_), base_move_ppm_(o.base_move_ppm_), shadow_base_ppm_(o.shadow_base_ppm_), shadow_estimated_(o.shadow_estimated_), shadow_drift_ppm_(o.shadow_drift_ppm_), fitmed_ema_us_(o.fitmed_ema_us_), fitmed_ema_valid_(o.fitmed_ema_valid_) {
         beam_race_.store(o.beam_race_.load());
         estimator_.store(o.estimator_.load());
+        settle_mode_.store(o.settle_mode_.load());
+        pending_target_step_us_.store(o.pending_target_step_us_.load());
     }
     ClockLock& operator=(const ClockLock& o) {
         if (this == &o) return *this;
@@ -179,6 +191,24 @@ class ClockLock {
         last_watchdog_deadline_s_ = o.last_watchdog_deadline_s_;
         last_watchdog_count_s_ = o.last_watchdog_count_s_;
         estimator_.store(o.estimator_.load());
+        settle_mode_.store(o.settle_mode_.load());
+        pending_target_step_us_.store(o.pending_target_step_us_.load());
+        settle_state_ = o.settle_state_; last_mode_seen_ = o.last_mode_seen_;
+        last_err_us_ = o.last_err_us_; have_err_ = o.have_err_;
+        err_ema_us_ = o.err_ema_us_; err_ema_valid_ = o.err_ema_valid_;
+        far_streak_ = o.far_streak_; settle_streak_ = o.settle_streak_;
+        acq_qualified_s_ = o.acq_qualified_s_; last_acq_s_ = o.last_acq_s_;
+        overshoot_us_ = o.overshoot_us_; acq_err_sign_ = o.acq_err_sign_;
+        reacquire_count_ = o.reacquire_count_; settle_events_ = o.settle_events_;
+        prior_ppm_ = o.prior_ppm_; prior_sigma_ppm_ = o.prior_sigma_ppm_;
+        prior_valid_ = o.prior_valid_; prior_released_ = o.prior_released_;
+        prior_released_count_ = o.prior_released_count_;
+        stale_prior_streak_ = o.stale_prior_streak_;
+        base_move_ppm_ = o.base_move_ppm_;
+        shadow_base_ppm_ = o.shadow_base_ppm_;
+        shadow_estimated_ = o.shadow_estimated_;
+        shadow_drift_ppm_ = o.shadow_drift_ppm_;
+        fitmed_ema_us_ = o.fitmed_ema_us_; fitmed_ema_valid_ = o.fitmed_ema_valid_;
         return *this;
     }
 
@@ -210,7 +240,15 @@ class ClockLock {
                   bool qualified = true, int event_racing = -1,
                   double fitted_slack_us = -1,
                   bool suppress_off_target = false) {
-        if (have_ && (t - last_t_ > 3 || t <= last_t_)) reset();
+        if (have_ && (t - last_t_ > 3 || t <= last_t_)) {
+            // SCHED rearm (run 74): the crystal did not change
+            // in the gap - keep an estimated base as the prior
+            // instead of disowning it and re-seeding phase from
+            // drift-contaminated trim. Other cells: today's
+            // reset, bit-for-bit.
+            if (sched() && estimated_) resume_preserve_base();
+            else reset();
+        }
         double dt = 1;
         if (have_) {
             dt = t - last_t_;
@@ -225,7 +263,10 @@ class ClockLock {
             // the median by ms in one second - no crystal does that.
             // Clear the fit window so the step cannot read as a
             // ~1000 ppm slope; base_ itself is kept.
-            if (std::fabs(d) > 4000) history_.clear();
+            if (std::fabs(d) > 4000) {
+                history_.clear();
+                if (sched() && estimated_) seed_prior(base_, 40);
+            }
         } else {
             phase_ = slack_us;
             integral_ = 0;
@@ -235,7 +276,13 @@ class ClockLock {
         last_slack_ = slack_us;
         ++updates_;
         if (event_racing >= 0 && event_ != event_racing) {
-            if (event_ >= 0) history_.clear();
+            if (event_ >= 0) {
+                history_.clear();
+                // Event reset: prior = current base (the crystal
+                // is event-independent). No ACQUIRE entry by
+                // itself - the sustained-err rule decides.
+                if (sched() && estimated_) seed_prior(base_, 40);
+            }
             event_ = event_racing;
         }
         // Divergence watchdog: base_ pinned at the clamp >20 s,
@@ -281,6 +328,7 @@ class ClockLock {
             estimated_ = false;
             history_.clear();
             base_ = std::clamp(trim_, -300.0, 300.0);
+            if (sched()) { seed_prior(base_, 150); enter_acquire(); }
             clamp_s_ = off_target_s_ = 0;
             ++diverged_;
             // In Lsq4 the reset must reach the fit (run 39): a
@@ -300,7 +348,35 @@ class ClockLock {
                 lsq_prior_valid_ = false;
             }
         }
-        if (!qualified) return trim_;
+        if (!qualified) return trim_;  // timers hold (SCHED too)
+        base_move_ppm_ = 0;
+        // SCHED entry decisions land here, on the screen
+        // thread: the menu thread only stores the mode / step
+        // in atomics. Flipping to SCHED mid-lock enters
+        // ACQUIRE only when phase is actually far (>2.5 ms)
+        // or unknown; a known target step >1 ms re-enters at
+        // once. Flipping away needs nothing - the preset
+        // atomics already carry Standard/Fast.
+        {
+            const SettleMode mode = settle_mode_.load();
+            if (mode != last_mode_seen_) {
+                last_mode_seen_ = mode;
+                if (mode == SettleMode::Sched) {
+                    if (!prior_valid_)
+                        seed_prior(estimated_ ? base_ : trim_,
+                                   estimated_ ? 40 : 150);
+                    if (!have_err_ || std::fabs(last_err_us_) > 2500)
+                        enter_acquire();
+                    else settle_state_ = AcqState::Track;
+                }
+            }
+            const double step = pending_target_step_us_.exchange(0);
+            if (sched() && std::fabs(step) > 1000 &&
+                settle_state_ == AcqState::Track) {
+                ++reacquire_count_;
+                enter_acquire();
+            }
+        }
         if (estimator_.load() == Estimator::Lsq4 &&
             lsq_.valid_at(uint64_t(t * 1e6))) {
             // Phase early, rate sigma-gated (run 42, round9
@@ -382,8 +458,54 @@ class ClockLock {
             if (lsq_actuating) slack_us = fitted_slack_us;
         } else {
         history_.push_back({t, phase_ - integral_});
-        while (!history_.empty() && t - history_.front().t > c_.window_s) history_.pop_front();
-        if (history_.size() >= c_.min_samples) {
+        // SCHED keeps 30 s of medians for the acquisition fit;
+        // every other cell pops at today's 5 s exactly.
+        const double keep_s = sched() ? 30.0 : c_.window_s;
+        while (!history_.empty() && t - history_.front().t > keep_s) history_.pop_front();
+        base_move_ppm_ = 0;
+        if (sched() && settle_state_ == AcqState::Acquire) {
+            // Precision-weighted base (run 74): prior and fit
+            // combined by 1/sigma^2, recomputed from the prior
+            // each second (sliding windows are correlated;
+            // incremental blending double-counts). sigma_slope
+            // = residual rms / sqrt(Sxx): as the window grows
+            // 5->30 s it falls ~15x, so the fit takes over from
+            // the prior exactly as it earns it. Movement capped
+            // 25 ppm/s in ACQUIRE. A prior the tight fit
+            // disagrees with by >80 ppm for 5 s is stale
+            // (different unit, stale save): sigma0 releases to
+            // 150 and the log says so.
+            double rms = 0, sxx = 0; unsigned n = 0;
+            const double slope = fit_slope_window(t, 30.0, &rms, &sxx, &n);
+            if (n >= c_.min_samples && sxx > 0) {
+                const double raw_fit = -slope;
+                if (raw_fit > 300.0 || raw_fit < -300.0) ++fit_clamp_hits_;
+                const double fit = std::clamp(raw_fit, -300.0, 300.0);
+                const double sigma = std::max(rms / std::sqrt(sxx), 2.0);
+                if (prior_valid_ && !prior_released_ && sigma < 25 &&
+                    std::fabs(fit - prior_ppm_) > 80) {
+                    if (++stale_prior_streak_ >= 5) {
+                        prior_sigma_ppm_ = 150;
+                        prior_released_ = true;
+                        ++prior_released_count_;
+                        stale_prior_streak_ = 0;
+                    }
+                } else stale_prior_streak_ = 0;
+                double combined = fit;
+                if (prior_valid_) {
+                    const double wp = 1.0 / (prior_sigma_ppm_ * prior_sigma_ppm_);
+                    const double wf = 1.0 / (sigma * sigma);
+                    combined = (prior_ppm_ * wp + fit * wf) / (wp + wf);
+                }
+                const double before = base_;
+                base_ += std::clamp(combined - base_, -25.0, 25.0);
+                if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
+                base_ = std::clamp(base_, -300.0, 300.0);
+                base_move_ppm_ = std::fabs(base_ - before);
+                estimated_ = true;
+            }
+        } else if (history_.size() >= c_.min_samples &&
+                   (!sched() || window_count(t, c_.window_s) >= c_.min_samples)) {
             // Estimator robustness (2026-12-10 flight: camera ppm
             // wandering +-1000-1500, phase rotating, replaced frames
             // even with Beam Racing OFF): a 5 s fit over ms-noise
@@ -409,9 +531,15 @@ class ClockLock {
             // counted and logged (screen-lock line), so the next log
             // proves which term is large. The watchdog above is
             // unchanged: base pinned at the clamp >20 s still resets.
-            const double raw_fit = -fit_slope();
+            // SCHED TRACK lands here too, fitting the same last
+            // 5 s subset Standard would hold: locked tracking is
+            // Standard bit-for-bit (golden-trace test).
+            const double raw_fit = sched()
+                ? -fit_slope_window(t, c_.window_s, nullptr, nullptr, nullptr)
+                : -fit_slope();
             if (raw_fit > 300.0 || raw_fit < -300.0) ++fit_clamp_hits_;
             const double fit = std::clamp(raw_fit, -300.0, 300.0);
+            const double before = base_;
             if (!estimated_) {
                 base_ = trim_ + std::clamp(0.25 * (fit - trim_), -100.0, 100.0);
             } else {
@@ -419,9 +547,44 @@ class ClockLock {
             }
             if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
             base_ = std::clamp(base_, -300.0, 300.0);
+            base_move_ppm_ = std::fabs(base_ - before);
             estimated_ = true;
         }
         }  // Current estimator fit
+        // LSQ shadow would-be actuation (run 74, CURRENT only,
+        // log-only): shadow base updated with run-72 authority
+        // when the rate gate is open, shadow drift from fitted
+        // slack clamped median+-600 us as actuating does, and
+        // the fitmed |delta| EMA. Open-loop by construction -
+        // judge rate agreement and fitmed, not shadow err.
+        // Pure arithmetic: it cannot move trim (golden test).
+        if (estimator_.load() == Estimator::Current) {
+            if (fitted_slack_us >= 0) {
+                const double d = std::fabs(fitted_slack_us - slack_us);
+                fitmed_ema_us_ = fitmed_ema_valid_
+                    ? fitmed_ema_us_ + 0.1 * (d - fitmed_ema_us_) : d;
+                fitmed_ema_valid_ = true;
+                const double fslack = std::clamp(fitted_slack_us,
+                                                 slack_us - 600, slack_us + 600);
+                const double serr = target_us() - fslack;
+                const double sroom =
+                    std::sqrt(2 * c_.slew_ppm_per_s.load() * std::fabs(serr)) * 0.7;
+                shadow_drift_ppm_ = std::copysign(
+                    std::min({c_.max_drift_ppm.load(), sroom,
+                              c_.gain_per_s.load() * std::fabs(serr)}), serr);
+            }
+            const auto& sfit = lsq_.fit();
+            if (lsq_.valid_at(uint64_t(t * 1e6)) &&
+                LsqEstimator::rate_gate_open(sfit)) {
+                const double want = std::clamp(sfit.rate_ppm, -300.0, 300.0);
+                const double w = LsqEstimator::rate_blend_weight(sfit);
+                const double cap = shadow_estimated_ ? 10.0 : 50.0;
+                shadow_base_ppm_ += std::clamp(w * (want - shadow_base_ppm_),
+                                               -cap, cap);
+                shadow_base_ppm_ = std::clamp(shadow_base_ppm_, -300.0, 300.0);
+                shadow_estimated_ = true;
+            }
+        }
         // Toward the target without crossing the deadline: the error is taken
         // inside [0, refresh), never round it. As fast as can still be undone
         // in time at the trim's slew (stopping distance v^2 / 2a), slower near
@@ -445,14 +608,101 @@ class ClockLock {
         } else if (std::fabs(err) < refresh_us * 0.30) {
             escape_dir_ = 0;
         }
+        // SCHED state machine (run 74, CURRENT only): judged
+        // on the raw err, not the escape-forced one. Exit to
+        // TRACK needs 5 consecutive qualified seconds with
+        // |err| <= 500 us AND |drift| <= 25 ppm AND base
+        // movement <= 2 ppm/s - err small with drift large
+        // means base is still wrong and tracking gain would
+        // let err walk back out. Re-enter only on |err| >
+        // 2.5 ms for 3 consecutive qualified seconds, so one
+        // jitter second or a degrade flap never re-enters.
+        // Escape seconds never count toward settle.
+        const double raw_err = target_us() - slack_us;
+        const bool escaping = slack_us < edge || slack_us > refresh_us - edge;
+        const bool sched_acquire = sched() &&
+            estimator_.load() == Estimator::Current;
+        if (sched_acquire) {
+            err_ema_us_ = err_ema_valid_
+                ? err_ema_us_ + 0.3 * (raw_err - err_ema_us_) : raw_err;
+            err_ema_valid_ = true;
+            if (settle_state_ == AcqState::Acquire) {
+                ++acq_qualified_s_;
+                if (!escaping) {
+                    if (acq_err_sign_ == 0 && std::fabs(raw_err) > 500)
+                        acq_err_sign_ = raw_err > 0 ? 1 : -1;
+                    if (acq_err_sign_ != 0)
+                        overshoot_us_ = std::max(
+                            overshoot_us_, -acq_err_sign_ * raw_err);
+                }
+                if (!escaping && std::fabs(raw_err) <= 500 &&
+                    std::fabs(drift_ppm_) <= 25 && base_move_ppm_ <= 2) {
+                    if (++settle_streak_ >= 5) {
+                        settle_state_ = AcqState::Track;
+                        last_acq_s_ = int(acq_qualified_s_);
+                        ++settle_events_;
+                        settle_streak_ = far_streak_ = 0;
+                    }
+                } else settle_streak_ = 0;
+            } else {
+                if (std::fabs(raw_err) > 2500) {
+                    if (++far_streak_ >= 3) {
+                        ++reacquire_count_;
+                        enter_acquire();
+                    }
+                } else far_streak_ = 0;
+            }
+        }
+        last_err_us_ = raw_err;
+        have_err_ = true;
+        double drift;
+        double step;
+        if (sched_acquire && settle_state_ == AcqState::Acquire) {
+            // Scheduled acquisition: gain smoothsteps 0.08
+            // in-band to 0.22 far (one sample of delay is
+            // critically damped at 0.25, so 0.22 does not ring
+            // by construction); drift judges the predicted err
+            // (own previous drift, noiseless - the velocity
+            // braking term: drift reverses before the crossing
+            // instead of after it); the room term at the
+            // acquisition slew is the stopping-distance cap, so
+            // drift can always be slewed back to zero before
+            // the target. Slew approaches want exponentially
+            // (clamp(0.5*|want-trim|, 2, 40) ppm/s): full
+            // 40 only when far, never overshoots want.
+            const double x = std::clamp(
+                (std::fabs(err_ema_us_) - 750) / 1750, 0.0, 1.0);
+            const double acq_gain = 0.08 + 0.14 * x * x * (3 - 2 * x);
+            // Escape latch: sign latched as today, magnitude
+            // from the raw err - the flat +-refresh/2 command
+            // is bang-bang excitation that defeats the braking
+            // term exactly on the deadline side (audit 6.4,
+            // scoped to SCHED acquisition; other cells and
+            // TRACK keep today's forced err bit-for-bit).
+            const double err_use = escaping
+                ? escape_dir_ * std::min(std::fabs(raw_err), refresh_us * 0.5)
+                : raw_err;
+            const double err_pred = err_use - 0.7 * drift_ppm_;
+            const double room =
+                std::sqrt(2 * 40.0 * std::fabs(err_pred)) * 0.7;
+            drift = std::copysign(
+                std::min({400.0, room, acq_gain * std::fabs(err_pred)}),
+                err_pred);
+            if (std::fabs(drift) >= 400) ++drift_cap_hits_;
+            drift_ppm_ = drift;
+            const double want =
+                clamp_trim((estimated_ ? base_ : trim_) + drift);
+            step = std::clamp(0.5 * std::fabs(want - trim_), 2.0, 40.0) * dt;
+            trim_ += std::clamp(want - trim_, -step, step);
+            return trim_;
+        }
         const double room = std::sqrt(2 * slew * std::fabs(err)) * 0.7;
-        const double drift =
-            std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
+        drift = std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
         drift_ppm_ = drift;
         if (std::fabs(drift) >= max_drift) ++drift_cap_hits_;
         const double want = clamp_trim((estimated_ ? base_ : trim_) + drift);
         const bool far = std::fabs(want - trim_) > c_.fine_band_ppm;
-        const double step = (far ? slew : fine_slew) * dt;
+        step = (far ? slew : fine_slew) * dt;
         trim_ += std::clamp(want - trim_, -step, step);
         return trim_;
     }
@@ -460,17 +710,24 @@ class ClockLock {
     double trim_ppm() const { return trim_; }
     double target_us() const { return beam_race_.load() ? c_.beam_slack_us.load() : c_.target_slack_us.load(); }
     double beam_target_us() const { return c_.beam_slack_us.load(); }
-    // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle): the
-    // clock-lock-gain-test retune, applied LIVE. The retune fields are
-    // atomics, read on the screen thread in update(), so the running lock
-    // picks the new gain and slew up at its next one-second update - no
-    // link-up or restart. Standard is today's values (gain 0.02/s, slew
-    // 4/1 ppm/s, drift cap 200 ppm); Fast is the test branch's (gain
-    // 0.06/s, slew 40/2 ppm/s, drift cap 500 ppm). The 0.05 estimate blend
-    // and the +-2500 ppm trim cap are unchanged in both presets, as are
-    // the 5 s window and min_samples 4.
-    void set_fast_settle(bool fast) {
-        if (fast) {
+    // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle):
+    // Standard / Fast / SCHED, applied LIVE. Standard is
+    // today's values (gain 0.02/s, slew 4/1 ppm/s, drift cap
+    // 200 ppm); Fast is the test branch's (gain 0.06/s, slew
+    // 40/2 ppm/s, drift cap 500 ppm). SCHED writes the
+    // Standard values into the preset atomics - tracking,
+    // the watchdog deadline and every other reader see
+    // Standard - and overrides gain/slew/cap locally in
+    // update() while ACQUIRE lasts. Stored values outside
+    // 0..2 clamp to Standard, never Fast-by-!=0. The state
+    // machine entry decision lands on the screen thread at
+    // the next qualified second (see update()).
+    void set_settle_mode(int mode) {
+        const SettleMode m = mode == 1 ? SettleMode::Fast
+                             : mode == 2 ? SettleMode::Sched
+                                         : SettleMode::Standard;
+        settle_mode_.store(m);
+        if (m == SettleMode::Fast) {
             c_.gain_per_s.store(0.06);
             c_.slew_ppm_per_s.store(40.0);
             c_.fine_slew_ppm_per_s.store(2.0);
@@ -481,6 +738,61 @@ class ClockLock {
             c_.fine_slew_ppm_per_s.store(1.0);
             c_.max_drift_ppm.store(200);
         }
+    }
+    SettleMode settle_mode() const { return settle_mode_.load(); }
+    AcqState settle_state() const { return settle_state_; }
+    bool settle_track() const { return settle_state_ == AcqState::Track; }
+    unsigned acq_qualified_s() const { return acq_qualified_s_; }
+    int last_acq_s() const { return last_acq_s_; }
+    double overshoot_us() const { return overshoot_us_; }
+    unsigned reacquire_count() const { return reacquire_count_; }
+    unsigned settle_events() const { return settle_events_; }
+    bool prior_valid() const { return prior_valid_; }
+    double prior_ppm() const { return prior_ppm_; }
+    double prior_sigma_ppm() const { return prior_sigma_ppm_; }
+    bool prior_released() const { return prior_released_; }
+    unsigned prior_released_count() const { return prior_released_count_; }
+    // LSQ shadow would-be actuation (log-only, CURRENT).
+    double lsq_shadow_base_ppm() const { return shadow_base_ppm_; }
+    double lsq_shadow_drift_ppm() const { return shadow_drift_ppm_; }
+    double fitmed_ema_us() const {
+        return fitmed_ema_valid_ ? fitmed_ema_us_ : -1;
+    }
+    // A known target step (Phase Target dial, slack-target
+    // flip), from the menu thread: >1 ms re-enters ACQUIRE
+    // at the next qualified second under SCHED.
+    void note_target_step(double step_us) {
+        double cur = pending_target_step_us_.load();
+        while (std::fabs(step_us) > std::fabs(cur) &&
+               !pending_target_step_us_.compare_exchange_weak(cur, step_us)) {
+        }
+    }
+    // Saved default rate at screen start (SCHED): base and
+    // trim seed from it estimated, prior sigma 30 - the
+    // first noisy fit no longer blends a good prior away.
+    // Screen thread (clock_lock_start).
+    void seed_saved_rate(double ppm) {
+        base_ = trim_ = clamp_trim(ppm);
+        estimated_ = true;
+        seed_prior(base_, 30);
+        shadow_base_ppm_ = base_;
+        shadow_estimated_ = true;
+        enter_acquire();
+    }
+    // Camera-Lock resume / rearm under SCHED: keep the
+    // estimated base as the prior (sigma 40) instead of
+    // reset() throwing it away exactly when phase is
+    // disturbed. History/escape/watchdog clear as reset;
+    // trim, base and the LSQ shadow survive.
+    void resume_preserve_base() {
+        have_ = false;
+        escape_dir_ = 0;
+        clamp_s_ = off_target_s_ = 0;
+        history_.clear();
+        updates_ = 0;
+        have_err_ = false;
+        seed_prior(base_, 40);
+        enter_acquire();
     }
     // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
     // live: the beam one while racing, the whole-picture one otherwise.
@@ -504,6 +816,15 @@ class ClockLock {
     bool estimated() const { return estimated_; }
     double base_ppm() const { return base_; }
     void reset() {
+        // SCHED: cold prior = trim (sigma 150), enter ACQUIRE.
+        // Inert in other cells.
+        seed_prior(std::clamp(trim_, -300.0, 300.0), 150);
+        enter_acquire();
+        have_err_ = false;
+        err_ema_valid_ = false;
+        shadow_base_ppm_ = base_;
+        shadow_estimated_ = false;
+        shadow_drift_ppm_ = 0;
         have_ = false;
         estimated_ = false;
         escape_dir_ = 0;
@@ -532,6 +853,9 @@ class ClockLock {
         reset();
         base_ = std::clamp(ppm, -300.0, 300.0);
         estimated_ = true;
+        seed_prior(base_, 30);
+        shadow_base_ppm_ = base_;
+        shadow_estimated_ = true;
     }
     // Seconds of pictures since the last reset or set_rate. The first
     // estimates swing (+240 ppm seen on the way to +135): an estimate is
@@ -644,6 +968,7 @@ class ClockLock {
     void lsq_config_reset() {
         lsq_.config_reset();
         history_.clear();
+        if (sched() && estimated_) seed_prior(base_, 40);
         // Scope (run 43): the carry is for degrade/event
         // resets. A config toggle keeps base_/trim as before
         // but does not arm the forming drift - its re-form
@@ -745,7 +1070,58 @@ class ClockLock {
             ++lsq_since_event_s_;
         }
     }
+    bool sched() const { return settle_mode_.load() == SettleMode::Sched; }
+    void seed_prior(double ppm, double sigma) {
+        prior_ppm_ = std::clamp(ppm, -300.0, 300.0);
+        prior_sigma_ppm_ = sigma;
+        prior_valid_ = true;
+        prior_released_ = false;
+        stale_prior_streak_ = 0;
+    }
+    void enter_acquire() {
+        settle_state_ = AcqState::Acquire;
+        acq_qualified_s_ = 0;
+        overshoot_us_ = 0;
+        acq_err_sign_ = 0;
+        settle_streak_ = far_streak_ = 0;
+    }
     struct Sample { double t, q; };
+    unsigned window_count(double now, double window_s) const {
+        unsigned n = 0;
+        for (auto &sm : history_) if (sm.t >= now - window_s) ++n;
+        return n;
+    }
+    // Slope over the samples inside [now-window_s, now], with
+    // residual rms and Sxx for the SCHED precision weight.
+    // Same summation order as fit_slope() over the same set,
+    // so SCHED TRACK's 5 s subset is bit-identical to the
+    // Standard fit over its popped 5 s history.
+    double fit_slope_window(double now, double window_s,
+                            double* rms_out, double* sxx_out,
+                            unsigned* n_out) const {
+        double st = 0, sq = 0; unsigned n = 0;
+        for (auto &sm : history_)
+            if (sm.t >= now - window_s) { st += sm.t; sq += sm.q; ++n; }
+        if (n_out) *n_out = n;
+        if (!n) { if (rms_out) *rms_out = 0; if (sxx_out) *sxx_out = 0; return 0; }
+        const double mt = st / n, mq = sq / n;
+        double num = 0, den = 0;
+        for (auto &sm : history_) if (sm.t >= now - window_s) {
+            num += (sm.t - mt) * (sm.q - mq);
+            den += (sm.t - mt) * (sm.t - mt);
+        }
+        const double slope = den > 0 ? num / den : 0;
+        if (sxx_out) *sxx_out = den;
+        if (rms_out) {
+            double ss = 0;
+            for (auto &sm : history_) if (sm.t >= now - window_s) {
+                const double r = sm.q - (mq + slope * (sm.t - mt));
+                ss += r * r;
+            }
+            *rms_out = std::sqrt(ss / n);
+        }
+        return slope;
+    }
     double fit_slope() const {
         double st = 0, sq = 0;
         for (auto &s : history_) { st += s.t; sq += s.q; }
@@ -788,6 +1164,27 @@ class ClockLock {
     bool lsq_await_valid_ = false, lsq_await_settled_ = false;
     int lsq_last_ev_valid_s_ = -1, lsq_last_ev_settle_s_ = -1;
     int lsq_max_ev_valid_s_ = -1, lsq_max_ev_settle_s_ = -1;
+    // SCHED acquisition state (run 74). settle_mode_ and
+    // pending_target_step_us_ are written from the menu
+    // thread; everything else is screen-thread only.
+    std::atomic<SettleMode> settle_mode_{SettleMode::Standard};
+    std::atomic<double> pending_target_step_us_{0};
+    AcqState settle_state_ = AcqState::Track;
+    SettleMode last_mode_seen_ = SettleMode::Standard;
+    double last_err_us_ = 0; bool have_err_ = false;
+    double err_ema_us_ = 0; bool err_ema_valid_ = false;
+    unsigned far_streak_ = 0, settle_streak_ = 0;
+    unsigned acq_qualified_s_ = 0;
+    int last_acq_s_ = -1;
+    double overshoot_us_ = 0; int acq_err_sign_ = 0;
+    unsigned reacquire_count_ = 0, settle_events_ = 0;
+    double prior_ppm_ = 0, prior_sigma_ppm_ = 150;
+    bool prior_valid_ = false, prior_released_ = false;
+    unsigned prior_released_count_ = 0, stale_prior_streak_ = 0;
+    double base_move_ppm_ = 0;
+    double shadow_base_ppm_ = 0; bool shadow_estimated_ = false;
+    double shadow_drift_ppm_ = 0;
+    double fitmed_ema_us_ = 0; bool fitmed_ema_valid_ = false;
     Watchdog last_watchdog_ = Watchdog::None;
     double last_watchdog_err_us_ = 0, last_watchdog_drift_ppm_ = 0;
     double last_watchdog_deadline_s_ = 0;

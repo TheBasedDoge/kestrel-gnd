@@ -38,10 +38,11 @@ class PlaneScreen : public hal::FrameSink {
     // Slack target (Ar9311Screen only): how long before the commit deadline
     // a picture waits, us. Other screens ignore it.
     virtual void set_slack_target_us(double) {}
-    // Fast Settle (Ar9311Screen only): the clock lock's trim-step retune
-    // (display/clock_lock.hpp) - Standard or the faster gain/slew preset.
+    // Fast Settle (Ar9311Screen only): the clock lock's settle
+    // cell (display/clock_lock.hpp) - 0 Standard, 1 Fast,
+    // 2 SCHED (scheduled acquisition, Standard tracking).
     // Applies live; other screens ignore it.
-    virtual void set_fast_settle(bool) {}
+    virtual void set_settle_mode(int) {}
     // Commit Lead (Ar9311Screen only): how long before the vblank the
     // screen commits, us - 2000 (the default) or 1200
     // (display/commit_lead.hpp). Applies live; other screens ignore it.

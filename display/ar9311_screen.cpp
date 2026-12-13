@@ -584,10 +584,14 @@ class Ar9311Screen final : public PlaneScreen {
     }
     std::vector<uint64_t> ready_us_;  // under mutex_
     display::ClockLock clock_lock_;
-    // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle): the preset the
-    // running lock has. Atomic: set_fast_settle (menu thread) writes it,
-    // clock_lock_start (screen thread) re-applies it to a fresh lock.
-    std::atomic<bool> fast_settle_{false};
+    // Fast Settle (HUD: DISPLAY > ADVANCED > Fast Settle): the settle
+    // cell the running lock has (0 Standard, 1 Fast, 2 SCHED). Atomic:
+    // set_settle_mode (menu thread) writes it, clock_lock_start
+    // (screen thread) re-applies it to a fresh lock.
+    std::atomic<int> settle_mode_{0};
+    // SCHED event-line counters last logged (tick thread).
+    unsigned settle_events_logged_ = 0, reacquire_logged_ = 0,
+             prior_released_logged_ = 0;
     // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
     // before the vblank the commit goes, us (display/commit_lead.hpp) -
     // 2000 (today's lead, the default) or 1200. Atomic: set_commit_lead_us
@@ -673,9 +677,14 @@ class Ar9311Screen final : public PlaneScreen {
         const bool racing = clock_lock_.beam_race();
         clock_lock_ = display::ClockLock(ppm);
         clock_lock_.set_beam_race(racing);
-        // Likewise the Fast Settle preset: a fresh lock reverts to the
-        // Standard gain/slew, so re-apply the remembered one.
-        clock_lock_.set_fast_settle(fast_settle_.load());
+        // Likewise the Fast Settle cell: a fresh lock reverts to
+        // Standard, so re-apply the remembered one. SCHED seeds
+        // base/trim from the saved default rate estimated (prior
+        // sigma 30) instead of blending the first noisy fit away
+        // from a good prior.
+        clock_lock_.set_settle_mode(settle_mode_.load());
+        if (settle_mode_.load() == 2 && saved_rates_.count("default"))
+            clock_lock_.seed_saved_rate(ppm);
         clock_lock_.set_estimator(estimator_mode_.load() == 1
             ? display::ClockLock::Estimator::Lsq4
             : display::ClockLock::Estimator::Current);
@@ -1224,8 +1233,13 @@ class Ar9311Screen final : public PlaneScreen {
             // the phase. Nothing is saved as the camera's rate.
             ppm = clock_lock_.trim_ppm();
         } else {
-            if (cam_lock_resume_.exchange(false))
-                clock_lock_.reset();
+            if (cam_lock_resume_.exchange(false)) {
+                // SCHED: resume on the estimated base as prior;
+                // other cells reset exactly as today.
+                if (settle_mode_.load() == 2 && clock_lock_.estimated())
+                    clock_lock_.resume_preserve_base();
+                else clock_lock_.reset();
+            }
             // Sample qualification (phase-reliability design 2.3):
             // no transition seconds (degraded/racing changed), no
             // replaced-heavy seconds (median describes pictures
@@ -1267,6 +1281,27 @@ class Ar9311Screen final : public PlaneScreen {
                            ? (cam_sender_.settled() ? "settled" : "acquiring")
                            : "off");
             ramp_trim(ppm, now);
+            // SCHED settle events (run 74): one line per settle,
+            // re-acquire and prior release, so acquisition time
+            // is a log fact, not an inference from 5 s lines.
+            if (clock_lock_.settle_events() != settle_events_logged_) {
+                settle_events_logged_ = clock_lock_.settle_events();
+                printf("screen lock: settle TRACK after %d qualified s (overshoot %.0f us, base %+.1f ppm, prior %+.1f/%.0f%s)\n",
+                       clock_lock_.last_acq_s(), clock_lock_.overshoot_us(),
+                       clock_lock_.base_ppm(), clock_lock_.prior_ppm(),
+                       clock_lock_.prior_sigma_ppm(),
+                       clock_lock_.prior_released() ? " released" : "");
+            }
+            if (clock_lock_.reacquire_count() != reacquire_logged_) {
+                reacquire_logged_ = clock_lock_.reacquire_count();
+                printf("screen lock: settle re-ACQUIRE #%u (median slack %.0f us, target %.0f us)\n",
+                       reacquire_logged_, median, clock_lock_.target_us());
+            }
+            if (clock_lock_.prior_released_count() != prior_released_logged_) {
+                prior_released_logged_ = clock_lock_.prior_released_count();
+                printf("screen lock: settle prior released (prior %+.1f ppm disagreed with tight fit, base %+.1f ppm)\n",
+                       clock_lock_.prior_ppm(), clock_lock_.base_ppm());
+            }
         }
         if (now >= lock_log_us_) {
             lock_log_us_ = now + 5000000;
@@ -1339,7 +1374,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s\n",
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s lsq-shadow base %+.0f drift %+.0f dbase %+.0f ddrift %+.0f fitmed-ema %.0f\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1417,7 +1452,29 @@ class Ar9311Screen final : public PlaneScreen {
                    degrade_.inhibit_remaining_s(now),
                    // Run 69: the effective overlay state this
                    // second ran under (menu forces on).
-                   osd_overlay_.load() ? "on" : "off");
+                   osd_overlay_.load() ? "on" : "off",
+                   // Run 73 settle fields, appended at the end
+                   // so existing parsers/greps keep working:
+                   // SCHED state/acquisition timer/overshoot/
+                   // prior, and the LSQ shadow would-be
+                   // actuation with deltas vs actual (log-only
+                   // in CURRENT; judge rate agreement, the
+                   // shadow is open-loop).
+                   settle_mode_.load() == 2
+                       ? (clock_lock_.settle_track() ? "SCHED-TRACK" : "SCHED-ACQUIRE")
+                       : settle_mode_.load() == 1 ? "FAST" : "STANDARD",
+                   clock_lock_.acq_qualified_s(),
+                   clock_lock_.last_acq_s(),
+                   clock_lock_.overshoot_us(),
+                   clock_lock_.reacquire_count(),
+                   clock_lock_.prior_valid() ? clock_lock_.prior_ppm() : -999.0,
+                   clock_lock_.prior_sigma_ppm(),
+                   clock_lock_.prior_released() ? " released" : "",
+                   clock_lock_.lsq_shadow_base_ppm(),
+                   clock_lock_.lsq_shadow_drift_ppm(),
+                   clock_lock_.lsq_shadow_base_ppm() - clock_lock_.base_ppm(),
+                   clock_lock_.lsq_shadow_drift_ppm() - clock_lock_.drift_ppm(),
+                   clock_lock_.fitmed_ema_us());
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -1502,7 +1559,9 @@ class Ar9311Screen final : public PlaneScreen {
             }
         }
         degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0;
-        if (!cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 && now >= lock_saved_us_) {
+        if (!cam && clock_lock_.estimated() && clock_lock_.updates() >= 120 &&
+            (settle_mode_.load() != 2 || clock_lock_.settle_track()) &&
+            now >= lock_saved_us_) {
             lock_saved_us_ = now + 60000000;
             const long long ppb = std::llround(clock_lock_.base_ppm() * 1000);
             saved_rates_["default"] = ppb;
@@ -2004,19 +2063,26 @@ class Ar9311Screen final : public PlaneScreen {
         // anything else, so a hand-edited settings value cannot run the
         // lock at an unadvertised target.
         if (us != 4000 && us != 7000) return;
+        clock_lock_.note_target_step(us - slack_target_us_.load());
         slack_target_us_.store(us);
         if (!beam_race_) clock_lock_.set_target_us(us);
         printf("display: slack target %.0f us\n", us);
     }
-    // Fast Settle: the running lock picks the new preset up at its next
-    // one-second update (ClockLock::set_fast_settle writes atomics); the
-    // preset is remembered so a fresh lock (clock_lock_start, link-up)
-    // keeps it. No restart, no link-up.
-    void set_fast_settle(bool on) override {
-        if (on == fast_settle_.exchange(on)) return;
-        clock_lock_.set_fast_settle(on);
-        printf("display: fast settle %s (clock lock gain %.2f/s, slew %.0f/%.0f ppm/s, drift cap %.0f ppm)\n",
-               on ? "on" : "off", on ? 0.06 : 0.02, on ? 20.0 : 4.0, on ? 2.0 : 1.0, on ? 500.0 : 200.0);
+    // Fast Settle: the running lock picks the new cell up at its
+    // next one-second update (ClockLock::set_settle_mode writes
+    // atomics); the cell is remembered so a fresh lock
+    // (clock_lock_start, link-up) keeps it. No restart, no
+    // link-up. Out-of-range clamps to Standard.
+    void set_settle_mode(int mode) override {
+        mode = (mode == 1 || mode == 2) ? mode : 0;
+        if (mode == settle_mode_.exchange(mode)) return;
+        clock_lock_.set_settle_mode(mode);
+        if (mode == 2)
+            printf("display: fast settle SCHED (scheduled acquisition gain 0.08-0.22/s, slew up to 40 ppm/s, drift cap 400 ppm; Standard tracking once settled, live within 1 s)\n");
+        else
+            printf("display: fast settle %s (clock lock gain %.2f/s, slew %.0f/%.0f ppm/s, drift cap %.0f ppm)\n",
+                   mode ? "FAST" : "STANDARD", mode ? 0.06 : 0.02,
+                   mode ? 40.0 : 4.0, mode ? 2.0 : 1.0, mode ? 500.0 : 200.0);
     }
     // Commit Lead: the next commit deadline and the next slack second
     // read the new lead from the atomic; waking the commit loop makes
@@ -2081,7 +2147,9 @@ class Ar9311Screen final : public PlaneScreen {
     // cannot run the target past the dial.
     void set_phase_target_ms(int ms) override {
         ms = display::clamp_phase_target_ms(ms);
-        if (ms == phase_target_ms_.exchange(ms)) return;
+        const int prev_ms = phase_target_ms_.exchange(ms);
+        if (ms == prev_ms) return;
+        clock_lock_.note_target_step(double(ms - prev_ms) * 1000);
         printf("display: phase target %+d ms (%s)\n", ms,
                ms == 0 ? "today's TEAR front phase, live within 1 s"
                : ms == display::kPhaseTargetLegacyOnMs

@@ -22,14 +22,14 @@ struct Result {
 };
 
 // base: the trim that matches the camera (ppm); start: the first slack (us).
-// fast: the Fast Settle preset (set_fast_settle), applied live before the run.
+// fast: the Fast Settle FAST cell (set_settle_mode(1)), applied live before the run.
 Result run(double base, double start_slack, double start_trim, double seconds, double jitter_us,
            unsigned seed = 1, bool fast = false) {
     const double P = 16667;
     std::mt19937 rng(seed);
     std::normal_distribution<double> noise(0, jitter_us);
     display::ClockLock lock(start_trim);
-    if (fast) lock.set_fast_settle(true);
+    if (fast) lock.set_settle_mode(1);
     double slack = start_slack, trim = start_trim, prev = trim, max_step = 0;
     Result r{0, 0, 0, -1, 0, 0, 0, 0};
     std::vector<double> late_trims;
@@ -127,7 +127,7 @@ int main() {
     t = lock.update(10, kTarget, 16667);
     CHECK(std::fabs(t - 100) <= 4.0001, "a gap moves the trim at most one step (%.2f)", t);
 
-    // Fast Settle: the trim-step retune, same camera and seed as the first
+    // Fast Settle FAST: the trim-step retune, same camera and seed as the first
     // run. Settles sooner, still lands on the camera's rate, and never
     // steps faster than its own 40 ppm/s slew.
     auto d = run(250, 12000, 0, 1500, 500, 1, true);
@@ -141,10 +141,10 @@ int main() {
     // Toggling Fast Settle live: the slew cap follows the toggle at once.
     {
         display::ClockLock k2(0);
-        k2.set_fast_settle(true);
+        k2.set_settle_mode(1);
         double t1 = k2.update(0, 12000, 16667);  // far from the target: a full-slew step
         CHECK(std::fabs(t1) <= 40.0001 && std::fabs(t1) > 20.0, "fast steps up to its 40 ppm/s slew (%.2f)", t1);
-        k2.set_fast_settle(false);
+        k2.set_settle_mode(0);
         double t2 = k2.update(1, 12000, 16667);
         CHECK(std::fabs(t2 - t1) <= 4.0001, "back to standard, steps capped at 4 ppm/s (%.2f)", t2 - t1);
     }
@@ -209,7 +209,7 @@ int main() {
     // leaving the crystal clamp; clamp/cap hits are counted.
     {
         display::ClockLock k7(-160);
-        k7.set_fast_settle(true);
+        k7.set_settle_mode(1);
         k7.set_beam_race(true);  // beam target 4000
         // Slack median pinned 3.5 ms over target: err -3500 us,
         // drift -210 ppm at Fast gain 0.06, trim toward -370.
@@ -592,6 +592,399 @@ int main() {
         CHECK(cold.lsq_judged_s() == 0 &&
                   cold.lsq_settled_duty_pct() == -1,
               "reset clears settle metrics");
+    }
+
+
+    // SCHED (run 74): gain-scheduled acquisition over Standard
+    // tracking. Golden traces first: Standard and Fast over the
+    // run() plant must stay bit-identical to the pre-SCHED code
+    // (captured at e030424), LSQ shadow computation included -
+    // it is log-only and cannot move trim.
+    {
+        struct Golden { int s; double trim, base, drift; };
+        const Golden kStd[] = {
+            {29, 84.951423752226006, 198.84381432056003, 32.076915755365334},
+            {59, 204.95142375222599, 237.99125420855535, 166.67000000000002},
+            {89, 324.95142375222599, 272.62871942481161, 166.67000000000002},
+            {119, 320.8088465565753, 277.38800483986608, 36.301001646127411},
+            {149, 269.8088465565753, 254.08977019137581, 9.2369516489240784},
+            {179, 258.79163537581167, 253.47870939699965, 3.6481377727599464},
+            {209, 253.42786032604954, 251.54125450617508, 1.5312627244192119},
+            {239, 251.252315917039, 248.1059630639725, -1.7675412612847141},
+            {269, 252.88993351301181, 251.58682971396803, 1.4417439169039425},
+            {299, 251.05464766940511, 253.28075249633147, 3.8165774481037809}};
+        const Golden kFast[] = {
+            {29, 234.62679920536283, 173.78968016012362, 66.506755518266431},
+            {59, 266.6096339276487, 232.19116222923483, 39.36876343700969},
+            {89, 256.300699123301, 246.78329788270034, 9.4718053912657343},
+            {119, 249.12842782899244, 248.68411542717419, 0.4443124018182425},
+            {149, 246.34617187435975, 248.51653813316912, -4.3684456548313753},
+            {179, 255.52880319414351, 252.51578546708524, -2.3785399085309473},
+            {209, 254.12361490989025, 251.43523620920007, -1.8057957192757021},
+            {239, 238.948357614239, 248.06462302562679, -9.1162654113877934},
+            {269, 254.59575439840492, 251.59589354298436, 2.9998608554205566},
+            {299, 259.92717330374143, 253.47573661877223, 11.607739918779115}};
+        // mode 0/1 golden; mode 0 with shadow fed (fitted slack
+        // + pairs every second) must reproduce kStd exactly.
+        for (int variant = 0; variant < 3; ++variant) {
+            const Golden* g = variant == 1 ? kFast : kStd;
+            const double P = 16667;
+            std::mt19937 rng(1);
+            std::normal_distribution<double> noise(0, 500);
+            display::ClockLock lock(0);
+            if (variant == 1) lock.set_settle_mode(1);
+            double slack = 12000, trim = 0;
+            int gi = 0, k = 0;
+            for (int sec = 0; sec < 300; ++sec) {
+                std::vector<double> xs;
+                for (int i = 0; i < 60; ++i) {
+                    slack += (trim - 250) / 60.0;
+                    slack = std::fmod(slack + P, P);
+                    xs.push_back(std::fmod(slack + noise(rng) + P, P));
+                }
+                std::nth_element(xs.begin(), xs.begin() + 30, xs.end());
+                if (variant == 2) {
+                    std::vector<std::pair<uint64_t, uint64_t>> pairs;
+                    for (int i = 0; i < 60; ++i, ++k)
+                        pairs.push_back({uint64_t(1000000000.0 + k * 16667.0),
+                                         uint64_t(10030000.0 + k * 16667.0 * (1 - 160e-6))});
+                    lock.feed_pictures(pairs, true, 0);
+                    trim = lock.update(sec, xs[30], P, true, 0, xs[30] + 300);
+                } else {
+                    trim = lock.update(sec, xs[30], P);
+                }
+                if (gi < 10 && sec == g[gi].s) {
+                    CHECK(trim == g[gi].trim && lock.base_ppm() == g[gi].base &&
+                          lock.drift_ppm() == g[gi].drift,
+                          "golden variant %d s %d bit-identical (trim %.17g base %.17g drift %.17g)",
+                          variant, sec, trim, lock.base_ppm(), lock.drift_ppm());
+                    ++gi;
+                }
+            }
+            CHECK(gi == 10, "golden variant %d all checkpoints", variant);
+            if (variant == 2)
+                CHECK(lock.fitmed_ema_us() > 250 && lock.fitmed_ema_us() < 350,
+                      "shadow fitmed EMA tracks fitted-median (%.0f)", lock.fitmed_ema_us());
+        }
+    }
+    {
+        using display::ClockLock;
+        // Stored-value clamp: 3+ and negatives are Standard,
+        // never Fast-by-!=0; 2 is SCHED.
+        ClockLock kc(0);
+        kc.set_settle_mode(3);
+        CHECK(kc.settle_mode() == ClockLock::SettleMode::Standard, "stored 3 clamps to STANDARD");
+        kc.set_settle_mode(-1);
+        CHECK(kc.settle_mode() == ClockLock::SettleMode::Standard, "stored -1 clamps to STANDARD");
+        kc.set_settle_mode(2);
+        CHECK(kc.settle_mode() == ClockLock::SettleMode::Sched, "stored 2 is SCHED");
+        kc.set_settle_mode(1);
+        CHECK(kc.settle_mode() == ClockLock::SettleMode::Fast, "stored 1 is FAST");
+
+        // Gain schedule + braking: fresh SCHED locks, beam
+        // target 4000, drift at first second (drift_prev 0).
+        auto first_drift = [](double slack) {
+            ClockLock l(-160);
+            l.set_beam_race(true);
+            l.set_settle_mode(2);
+            l.seed_saved_rate(-160);
+            l.update(0, slack, 16667, true, 2);
+            return l.drift_ppm();
+        };
+        CHECK(std::fabs(first_drift(3250) - 60) < 1,
+              "gain floor 0.08 at err 750 (drift %.1f)", first_drift(3250));
+        CHECK(std::fabs(first_drift(2500) - 203) < 3,
+              "gain scheduled mid (drift %.1f)", first_drift(2500));
+        CHECK(first_drift(1500) > 300 && first_drift(1500) <= 400,
+              "room cap binds far, drift <= 400 (%.1f)", first_drift(1500));
+        CHECK(first_drift(8000) < -300,
+              "negative err, negative drift (%.1f)", first_drift(8000));
+        // Braking: large positive drift, then err nearly gone -
+        // predicted err flips sign and drift reverses before
+        // the crossing.
+        ClockLock lb(-160);
+        lb.set_beam_race(true);
+        lb.set_settle_mode(2);
+        lb.seed_saved_rate(-160);
+        lb.update(0, 0, 16667, true, 2);       // escape side, drift +313ish
+        const double d1 = lb.drift_ppm();
+        lb.update(1, 3900, 16667, true, 2);    // err +100, velocity high
+        CHECK(d1 > 250 && lb.drift_ppm() < 0,
+              "braking reverses drift before crossing (%.1f -> %.1f)", d1, lb.drift_ppm());
+    }
+    {
+        using display::ClockLock;
+        // Acquisition sim: beam target, saved prior, median
+        // plant. SCHED settles to TRACK faster than Standard
+        // reaches the band, overshoot bounded off the escape
+        // side, step never past 40 ppm/s.
+        auto sim = [](int mode, double err0, double jitter, unsigned seed,
+                      int& settle, double& over, double& max_step,
+                      ClockLock* out) {
+            const double P = 16667, T = 4000, base = -160;
+            std::mt19937 rng(seed);
+            std::normal_distribution<double> noise(0, jitter);
+            ClockLock lock(base);
+            lock.set_beam_race(true);
+            lock.set_settle_mode(mode);
+            if (mode == 2) lock.seed_saved_rate(base);
+            else lock.expect_rate(base);
+            double slack = T - err0, trim = base, prev = trim;
+            settle = -1; over = 0; max_step = 0;
+            const int sign = err0 > 0 ? 1 : -1;
+            int streak = 0;
+            for (int sec = 0; sec < 400; ++sec) {
+                std::vector<double> xs;
+                for (int i = 0; i < 60; ++i) {
+                    slack += (trim - base) / 60.0;
+                    slack = std::fmod(slack + P, P);
+                    xs.push_back(std::fmod(slack + noise(rng) + P, P));
+                }
+                std::nth_element(xs.begin(), xs.begin() + 30, xs.end());
+                trim = lock.update(sec, xs[30], P, true, 2);
+                max_step = std::max(max_step, std::fabs(trim - prev));
+                prev = trim;
+                const double err = T - slack;
+                over = std::max(over, -sign * err);
+                if (settle < 0) {
+                    if (std::fabs(err) < 500 && std::fabs(trim - base) < 25) {
+                        if (++streak >= 5) settle = sec - 4;
+                    } else streak = 0;
+                }
+            }
+            if (out) *out = lock;
+            return lock;
+        };
+        for (double err0 : {-8000.0, -4000.0, -2000.0, 2000.0}) {
+            int ss, sf, sc; double os, of, oc, ms, mf, mc;
+            ClockLock done(0);
+            sim(0, err0, 500, 7, ss, os, ms, nullptr);
+            sim(1, err0, 500, 7, sf, of, mf, nullptr);
+            sim(2, err0, 500, 7, sc, oc, mc, &done);
+            std::printf("sched sim err0 %+.0f settle std %d fast %d sched %d (TRACK %d) over %.0f step %.1f\n",
+                        err0, ss, sf, sc, done.last_acq_s(), oc, mc);
+            CHECK(sc >= 0 && sc < ss, "sched settles faster than standard err0 %.0f (%d vs %d)", err0, sc, ss);
+            CHECK(done.settle_track() && done.last_acq_s() > 0,
+                  "sched reaches TRACK err0 %.0f (last-acq %d)", err0, done.last_acq_s());
+            CHECK(oc < 750, "sched overshoot < 750 us err0 %.0f (%.0f)", err0, oc);
+            CHECK(mc <= 40.0001, "sched step <= 40 ppm/s (%.2f)", mc);
+        }
+        // Escape side, no jitter: magnitude-from-raw-err
+        // braking keeps overshoot near zero where the flat
+        // +-refresh/2 command overshot ~1.2 ms.
+        int sc; double oc, mc;
+        ClockLock done(0);
+        sim(2, 4000, 0, 3, sc, oc, mc, &done);
+        std::printf("sched sim escape err0 +4000 settle %d over %.0f TRACK %d\n",
+                    sc, oc, done.last_acq_s());
+        CHECK(sc >= 0 && oc < 750, "escape-side overshoot bounded (settle %d over %.0f)", sc, oc);
+
+        // TRACK bit-identical: copy a settled SCHED lock, flip
+        // the copy to Standard, feed both the same plant -
+        // traces must match exactly, second for second.
+        ClockLock sched_lock(0);
+        int s0; double o0, m0;
+        sim(2, -4000, 500, 7, s0, o0, m0, &sched_lock);
+        CHECK(sched_lock.settle_track(), "settled before TRACK identity check");
+        ClockLock std_lock = sched_lock;
+        std_lock.set_settle_mode(0);
+        double slack_a = 4000, slack_b = 4000;
+        double trim_a = sched_lock.trim_ppm(), trim_b = std_lock.trim_ppm();
+        std::mt19937 rng_a(99), rng_b(99);
+        std::normal_distribution<double> noise(0, 500);
+        bool identical = true;
+        for (int sec = 400; sec < 520; ++sec) {
+            auto median = [&](double& slack, double trim, std::mt19937& rng) {
+                std::vector<double> xs;
+                for (int i = 0; i < 60; ++i) {
+                    slack += (trim + 160) / 60.0;
+                    slack = std::fmod(slack + 16667, 16667.0);
+                    xs.push_back(std::fmod(slack + noise(rng) + 16667, 16667.0));
+                }
+                std::nth_element(xs.begin(), xs.begin() + 30, xs.end());
+                return xs[30];
+            };
+            trim_a = sched_lock.update(sec, median(slack_a, trim_a, rng_a), 16667, true, 2);
+            trim_b = std_lock.update(sec, median(slack_b, trim_b, rng_b), 16667, true, 2);
+            if (trim_a != trim_b || sched_lock.base_ppm() != std_lock.base_ppm() ||
+                sched_lock.drift_ppm() != std_lock.drift_ppm())
+                identical = false;
+        }
+        CHECK(identical, "SCHED TRACK bit-identical to Standard from same state");
+        CHECK(sched_lock.settle_track(), "still TRACK after identity run");
+    }
+    {
+        using display::ClockLock;
+        auto settled_sched = []() {
+            ClockLock l(-160);
+            l.set_beam_race(true);
+            l.set_settle_mode(2);
+            l.seed_saved_rate(-160);
+            for (int sec = 0; sec < 30; ++sec) l.update(sec, 4000, 16667, true, 2);
+            return l;
+        };
+        // Handoff guard: err in band but drift > 25 ppm stays
+        // ACQUIRE (slack pinned 400 us off target).
+        ClockLock lh(-160);
+        lh.set_beam_race(true);
+        lh.set_settle_mode(2);
+        lh.seed_saved_rate(-160);
+        for (int sec = 0; sec < 30; ++sec) lh.update(sec, 3600, 16667, true, 2);
+        CHECK(!lh.settle_track() && std::fabs(lh.drift_ppm()) > 25,
+              "in-band err with drift >25 stays ACQUIRE (drift %.1f)", lh.drift_ppm());
+        for (int sec = 30; sec < 60; ++sec) lh.update(sec, 4000, 16667, true, 2);
+        CHECK(lh.settle_track(), "settles once drift decays");
+
+        // Re-entry hysteresis: one 3 ms jitter second no,
+        // three sustained yes; event-tag flip alone no;
+        // target step >1 ms yes, <=1 ms no.
+        ClockLock l1 = settled_sched();
+        CHECK(l1.settle_track(), "settled for hysteresis");
+        l1.update(30, 7000, 16667, true, 2);
+        l1.update(31, 4000, 16667, true, 2);
+        CHECK(l1.settle_track() && l1.reacquire_count() == 0,
+              "single jitter second does not re-enter");
+        for (int sec = 32; sec < 35; ++sec) l1.update(sec, 7000, 16667, true, 2);
+        CHECK(!l1.settle_track() && l1.reacquire_count() == 1,
+              "3 sustained far seconds re-enter");
+        ClockLock l2 = settled_sched();
+        for (int sec = 30; sec < 40; ++sec) l2.update(sec, 4000, 16667, true, 0);
+        CHECK(l2.settle_track() && l2.reacquire_count() == 0,
+              "event-tag flip alone does not re-enter");
+        ClockLock l3 = settled_sched();
+        l3.note_target_step(1000);
+        l3.update(30, 4000, 16667, true, 2);
+        CHECK(l3.settle_track(), "1 ms target step does not re-enter");
+        l3.note_target_step(2000);
+        l3.update(31, 4000, 16667, true, 2);
+        CHECK(!l3.settle_track() && l3.reacquire_count() == 1,
+              "2 ms target step re-enters at once");
+        // Flipping to SCHED mid-lock: in-band stays TRACK,
+        // far enters ACQUIRE.
+        ClockLock l4(-160);
+        l4.set_beam_race(true);
+        l4.expect_rate(-160);
+        for (int sec = 0; sec < 10; ++sec) l4.update(sec, 4000, 16667, true, 2);
+        l4.set_settle_mode(2);
+        l4.update(10, 4000, 16667, true, 2);
+        CHECK(l4.settle_track(), "flip to SCHED in-band is already tracking");
+        ClockLock l5(-160);
+        l5.set_beam_race(true);
+        l5.expect_rate(-160);
+        for (int sec = 0; sec < 10; ++sec) l5.update(sec, 8000, 16667, true, 2);
+        l5.set_settle_mode(2);
+        l5.update(10, 8000, 16667, true, 2);
+        CHECK(!l5.settle_track(), "flip to SCHED far enters ACQUIRE");
+
+        // Unqualified seconds hold timers and trim; escape
+        // seconds never settle.
+        ClockLock l6(-160);
+        l6.set_beam_race(true);
+        l6.set_settle_mode(2);
+        l6.seed_saved_rate(-160);
+        for (int sec = 0; sec < 5; ++sec) l6.update(sec, 8000, 16667, true, 2);
+        const unsigned age = l6.acq_qualified_s();
+        const double trim_before = l6.trim_ppm();
+        for (int sec = 5; sec < 10; ++sec) l6.update(sec, 4000, 16667, false, 2);
+        CHECK(l6.acq_qualified_s() == age && l6.trim_ppm() == trim_before,
+              "unqualified seconds hold acq timer and trim");
+        ClockLock l7(-160);
+        l7.set_beam_race(true);
+        l7.set_settle_mode(2);
+        l7.seed_saved_rate(-160);
+        for (int sec = 0; sec < 30; ++sec) l7.update(sec, 100, 16667, true, 2);
+        CHECK(!l7.settle_track(), "escape seconds never settle");
+
+        // Watchdog reset enters ACQUIRE with prior = trim.
+        // (The clamp watchdog cannot fire here: SCHED's
+        // precision base walks off the clamp instead of
+        // pinning - the off-target watchdog is the one that
+        // still guards a diverged SCHED lock.)
+        ClockLock l8(0);
+        l8.set_settle_mode(2);
+        l8.expect_rate(0);
+        for (int sec = 0; sec < 60 && !l8.diverged(); ++sec)
+            l8.update(sec, 12748, 16667, true, 0);
+        CHECK(l8.diverged() >= 1 && !l8.settle_track() &&
+              l8.prior_ppm() == -300 && l8.prior_sigma_ppm() == 150,
+              "watchdog enters ACQUIRE, prior seeded at clamped trim (prior %.1f)",
+              l8.prior_ppm());
+
+        // Copy/assign carry settle state, prior, metrics, shadow.
+        ClockLock l9 = settled_sched();
+        l9.note_target_step(3000);
+        l9.update(30, 4000, 16667, true, 2);
+        ClockLock copy = l9;
+        ClockLock assigned(0);
+        assigned = l9;
+        CHECK(copy.settle_state() == l9.settle_state() &&
+              copy.prior_ppm() == l9.prior_ppm() &&
+              copy.reacquire_count() == l9.reacquire_count() &&
+              copy.lsq_shadow_base_ppm() == l9.lsq_shadow_base_ppm() &&
+              assigned.settle_state() == l9.settle_state() &&
+              assigned.last_acq_s() == l9.last_acq_s(),
+              "copy/assign carry SCHED state");
+    }
+    {
+        using display::ClockLock;
+        // Prior holds base against noisy early fits: per-second
+        // median noise 600 us, slack at target, saved prior
+        // -160 - base within 15 ppm of prior at 10 s.
+        ClockLock lp(-160);
+        lp.set_beam_race(true);
+        lp.set_settle_mode(2);
+        lp.seed_saved_rate(-160);
+        std::mt19937 rng(5);
+        std::normal_distribution<double> med_noise(0, 600);
+        for (int sec = 0; sec < 10; ++sec)
+            lp.update(sec, 4000 + med_noise(rng), 16667, true, 2);
+        CHECK(std::fabs(lp.base_ppm() + 160) < 15,
+              "prior holds base at 10 s under median noise (base %.1f)", lp.base_ppm());
+        // Stale prior releases: saved 0, camera -160, tight
+        // fit - release counted, base converges.
+        ClockLock ls(0);
+        ls.set_beam_race(true);
+        ls.set_settle_mode(2);
+        ls.seed_saved_rate(0);
+        double slack = 8000, trim = 0;
+        for (int sec = 0; sec < 90; ++sec) {
+            slack = std::fmod(slack + (trim + 160) + 16667, 16667.0);
+            trim = ls.update(sec, slack, 16667, true, 2);
+        }
+        CHECK(ls.prior_released() && ls.prior_released_count() >= 1,
+              "stale prior released");
+        CHECK(std::fabs(ls.base_ppm() + 160) < 20,
+              "base converges after release (%.1f)", ls.base_ppm());
+        // Cold prior converges faster than today's blend.
+        auto cold_time = [](int mode) {
+            ClockLock l(0);
+            l.set_beam_race(true);
+            l.set_settle_mode(mode);
+            double sl = 8000, tr = 0;
+            for (int sec = 0; sec < 300; ++sec) {
+                sl = std::fmod(sl + (tr + 160) + 16667, 16667.0);
+                tr = l.update(sec, sl, 16667, true, 2);
+                if (l.estimated() && std::fabs(l.base_ppm() + 160) < 20)
+                    return sec;
+            }
+            return 300;
+        };
+        const int cold_sched = cold_time(2), cold_std = cold_time(0);
+        std::printf("cold base within 20 ppm: sched %d s standard %d s\n",
+                    cold_sched, cold_std);
+        CHECK(cold_sched * 2 < cold_std,
+              "cold SCHED base >=2x faster (%d vs %d)", cold_sched, cold_std);
+        // Rearm preserves base: gap >3 s under SCHED keeps
+        // estimated base as prior; Standard disowns as today.
+        ClockLock lg(-160);
+        lg.set_beam_race(true);
+        lg.set_settle_mode(2);
+        lg.seed_saved_rate(-160);
+        for (int sec = 0; sec < 30; ++sec) lg.update(sec, 4000, 16667, true, 2);
+        lg.update(40, 8000, 16667, true, 2);  // 11 s gap
+        CHECK(lg.estimated() && std::fabs(lg.base_ppm() + 160) < 5 &&
+              std::fabs(lg.prior_ppm() + 160) < 5 && !lg.settle_track(),
+              "gap rearm preserves base as prior, re-acquires (base %.1f)", lg.base_ppm());
     }
 
     if (failures) std::printf("%d failure(s)\n", failures);

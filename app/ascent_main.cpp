@@ -315,7 +315,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Applies live - the running lock picks it up at its next
         // one-second update - and a fresh lock keeps it (the screen
         // re-applies it in clock_lock_start).
-        receiver.screen->set_fast_settle(settings.get(display::setting::clock_lock_fast_settle) != 0);
+        { const int v=settings.get(display::setting::clock_lock_fast_settle);
+          receiver.screen->set_settle_mode(v==1||v==2 ? v : 0); }
         // Commit Lead (saved setting): how long before the vblank the
         // screen commits. Applies live - the next commit deadline and
         // the lock's slack samples use it, and the lock re-centres the
@@ -613,12 +614,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                       : "Camera Lock off - the panel lock resumes");
             }
             if(id=="fast_settle") {
-                const bool on = value != 0;
-                settings.set(display::setting::clock_lock_fast_settle, on ? 1 : 0);
+                if(value != 0 && value != 1 && value != 2)
+                    throw std::runtime_error("Fast Settle is STANDARD, FAST or SCHED");
+                settings.set(display::setting::clock_lock_fast_settle, value);
                 settings.flush();
-                receiver.screen->set_fast_settle(on);
-                return std::string(on ? "Fast settle on - live: the lock retunes at its next 1 s update, settling in ~35-47 s; watch the first minute for black flashes"
-                                      : "Fast settle off - live: the lock is back to today's gain and slew at its next 1 s update");
+                receiver.screen->set_settle_mode(value);
+                return std::string(value == 2 ? "Fast settle SCHED - live within 1 s: scheduled acquisition, Standard tracking once settled; watch settle/acq/overshoot on the screen lock log and the first minute for black flashes"
+                                   : value == 1 ? "Fast settle FAST - live: the lock retunes at its next 1 s update, settling in ~35-47 s; watch the first minute for black flashes"
+                                      : "Fast settle STANDARD - live: the lock is back to today's gain and slew at its next 1 s update");
             }
             if(id=="commit_lead") {
                 const int us = value;
@@ -667,12 +670,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                          "; watch pic margin p50/min, severe, degraded duty - aim margin p50 +3..+5 ms");
             }
             if(id=="estimator") {
-                if(value != 0 && value != 1) throw std::runtime_error("Estimator is CURRENT or LSQ-4S");
+                if(value != 0 && value != 1) throw std::runtime_error("Estimator is CURRENT or LSQ-4S (BENCH)");
                 settings.set(display::setting::estimator_mode, value);
                 settings.flush();
                 receiver.screen->set_estimator_mode(value);
                 return std::string(value == 1
-                    ? "Estimator LSQ-4S - live within 1 s: rate from 4 s least squares over camera timestamps, phase from fitted line; watch estimator/lsq settle fields on the screen lock log"
+                    ? "Estimator LSQ-4S (BENCH) - live within 1 s: bench A/B only, flown worse than CURRENT; rate from 4 s least squares, phase from fitted line; watch estimator/lsq settle fields on the screen lock log"
                     : "Estimator CURRENT - live within 1 s: today's estimator stack");
             }
             if(id=="tear_fallback") {
@@ -1046,9 +1049,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     : "Connect an air unit that takes camera lock.";
             auto& fast_settle_control=model.backend.controls["fast_settle"];
             fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
-            fast_settle_control.value=settings.get(display::setting::clock_lock_fast_settle);
-            fast_settle_control.text=fast_settle_control.value ? "FAST" : "STANDARD";
-            fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"}};
+            { const int v=settings.get(display::setting::clock_lock_fast_settle);
+              fast_settle_control.value=(v==1||v==2) ? v : 0; }
+            fast_settle_control.text=fast_settle_control.value==2 ? "SCHED"
+                : fast_settle_control.value==1 ? "FAST" : "STANDARD";
+            fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"},{2,"SCHED"}};
             auto& commit_lead_control=model.backend.controls["commit_lead"];
             commit_lead_control={}; commit_lead_control.known=true; commit_lead_control.enabled=true;
             commit_lead_control.value=settings.get(display::setting::commit_lead_us);
@@ -1117,8 +1122,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             auto& estimator_control=model.backend.controls["estimator"];
             estimator_control={}; estimator_control.known=true; estimator_control.enabled=true;
             estimator_control.value=settings.get(display::setting::estimator_mode) == 1 ? 1 : 0;
-            estimator_control.text=estimator_control.value ? "LSQ-4S" : "CURRENT";
-            estimator_control.choices={{0,"CURRENT"},{1,"LSQ-4S"}};
+            estimator_control.text=estimator_control.value ? "LSQ-4S (BENCH)" : "CURRENT";
+            estimator_control.choices={{0,"CURRENT"},{1,"LSQ-4S (BENCH)"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;
             tear_fallback_control.enabled=settings.get(display::setting::beam_race)!=0;

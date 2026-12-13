@@ -73,14 +73,15 @@ inline constexpr Setting<int> genlock{"genlock", 0};
 // handler removed, startup forces it off and ignores any stored
 // value. The key stays defined so old settings files load unchanged.
 inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
-// Fast Settle (DISPLAY > ADVANCED): the clock lock's trim-step retune
-// (display/clock_lock.hpp) - gain 0.02 -> 0.06/s, slew 4/1 -> 40/2 ppm/s,
-// drift cap 200 -> 500 ppm - so the panel lock settles in ~35-47 s instead
-// of ~90-150 s. 0 Standard (today's values), 1 Fast. Applies live: the
-// running lock picks the new gain and slew up at its next one-second
-// update, no link-up needed. The settled trim swings more at Fast
-// (~30-49 ppm instead of ~9 ppm); the panel may blink if it dislikes the
-// faster steps, so Fast is off by default.
+// Fast Settle (DISPLAY > ADVANCED): the clock lock's settle cell
+// (display/clock_lock.hpp). 0 Standard (today's values, the default),
+// 1 Fast (gain 0.02 -> 0.06/s, slew 4/1 -> 40/2 ppm/s, drift cap
+// 200 -> 500 ppm; settles ~35-47 s instead of ~90-150 s, settled trim
+// swings more, panel may blink), 2 SCHED (run 74, gated): gain-scheduled
+// acquisition only - scheduled gain, braking drift, precision-weighted
+// base prior - over Standard tracking bit-for-bit once settled. Values
+// outside 0..2 clamp to Standard. Applies live at the next one-second
+// update, no link-up needed.
 inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 0};
 // Commit Lead (DISPLAY > ADVANCED): how long before the vblank the
 // AR9311 screen commits the newest picture, us (display/commit_lead.hpp).
