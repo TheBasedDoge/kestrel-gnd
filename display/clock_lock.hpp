@@ -415,7 +415,7 @@ class ClockLock {
         history_.push_back({t, phase_ - integral_});
         // SCHED keeps 30 s of medians for the acquisition fit;
         // every other cell pops at today's 5 s exactly.
-        const double keep_s = sched() ? 30.0 : c_.window_s;
+        const double keep_s = sched() ? 60.0 : c_.window_s;  // TRACK long fit
         while (!history_.empty() && t - history_.front().t > keep_s) history_.pop_front();
         base_move_ppm_ = 0;
         if (slope_freeze_s_ > 0) --slope_freeze_s_;  // jump: slope frozen, offset only
@@ -512,17 +512,31 @@ class ClockLock {
             // SCHED TRACK lands here too, fitting the same last
             // 5 s subset Standard would hold: locked tracking is
             // Standard bit-for-bit (golden-trace test).
+            // Run92 SCHED TRACK long fit: 45 s jump-segmented
+            // window (history cleared on jump), dispersion
+            // gate, base cap 2 ppm/s. Was 5 s Standard
+            // bit-for-bit - phase drifted through good zone.
+            double track_rms = 0, track_sxx = 0; unsigned track_n = 0;
             const double raw_fit = sched()
-                ? -fit_slope_window(t, c_.window_s, nullptr, nullptr, nullptr)
+                ? -fit_slope_window(t, 45.0, &track_rms, &track_sxx, &track_n)
                 : -fit_slope();
+            const double track_sigma = (sched() && track_sxx > 0)
+                ? track_rms / std::sqrt(track_sxx) : 0;
+            const double before = base_;
+            if (sched() && estimated_ &&
+                (track_n < 20 || track_sigma > 40.0 || track_rms > 2000.0)) {
+                base_move_ppm_ = 0;  // dispersion gate: hold base
+            } else {
             if (raw_fit > 300.0 || raw_fit < -300.0) ++fit_clamp_hits_;
             const double fit = std::clamp(raw_fit, -300.0, 300.0);
-            const double before = base_;
             if (!estimated_) {
                 base_ = trim_ + std::clamp(0.25 * (fit - trim_), -100.0, 100.0);
+            } else if (sched()) {
+                base_ += std::clamp(0.02 * (fit - base_), -2.0, 2.0);
             } else {
                 base_ += std::clamp(0.05 * (fit - base_), -10.0, 10.0);
             }
+            }  // dispersion gate else
             if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
             base_ = std::clamp(base_, -300.0, 300.0);
             base_move_ppm_ = std::fabs(base_ - before);
