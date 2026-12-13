@@ -151,6 +151,7 @@ class ClockLock {
         estimator_.store(o.estimator_.load());
         settle_mode_.store(o.settle_mode_.load());
         pending_target_step_us_.store(o.pending_target_step_us_.load());
+        reacquire_requested_.store(o.reacquire_requested_.load());
     }
     ClockLock& operator=(const ClockLock& o) {
         if (this == &o) return *this;
@@ -193,6 +194,7 @@ class ClockLock {
         estimator_.store(o.estimator_.load());
         settle_mode_.store(o.settle_mode_.load());
         pending_target_step_us_.store(o.pending_target_step_us_.load());
+        reacquire_requested_.store(o.reacquire_requested_.load());
         settle_state_ = o.settle_state_; last_mode_seen_ = o.last_mode_seen_;
         last_err_us_ = o.last_err_us_; have_err_ = o.have_err_;
         err_ema_us_ = o.err_ema_us_; err_ema_valid_ = o.err_ema_valid_;
@@ -371,7 +373,8 @@ class ClockLock {
                 }
             }
             const double step = pending_target_step_us_.exchange(0);
-            if (sched() && std::fabs(step) > 1000 &&
+            const bool reacquire = reacquire_requested_.exchange(false);
+            if (sched() && (std::fabs(step) > 1000 || reacquire) &&
                 settle_state_ == AcqState::Track) {
                 ++reacquire_count_;
                 enter_acquire();
@@ -767,6 +770,13 @@ class ClockLock {
                !pending_target_step_us_.compare_exchange_weak(cur, step_us)) {
         }
     }
+    // Phase AUTO steps are 0.5 ms, under the >1 ms target-step
+    // re-acquire bar above, but they are known deliberate steps:
+    // without ACQUIRE, Standard tracking gain would take ~50 s to
+    // slew 0.5 ms and AUTO would judge the slew, not the target.
+    // Screen thread (the AUTO tick) or menu thread; consumed at
+    // the next qualified second. No-op outside SCHED TRACK.
+    void request_reacquire() { reacquire_requested_.store(true); }
     // Saved default rate at screen start (SCHED): base and
     // trim seed from it estimated, prior sigma 30 - the
     // first noisy fit no longer blends a good prior away.
@@ -1169,6 +1179,7 @@ class ClockLock {
     // thread; everything else is screen-thread only.
     std::atomic<SettleMode> settle_mode_{SettleMode::Standard};
     std::atomic<double> pending_target_step_us_{0};
+    std::atomic<bool> reacquire_requested_{false};
     AcqState settle_state_ = AcqState::Track;
     SettleMode last_mode_seen_ = SettleMode::Standard;
     double last_err_us_ = 0; bool have_err_ = false;

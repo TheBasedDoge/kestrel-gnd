@@ -350,6 +350,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             receiver.screen->set_phase_target_ms(phase_ms);
         }
+        // Phase AUTO (saved setting, default MANUAL = today):
+        // adaptive absolute TEAR target under a severe/banding
+        // budget (display/phase_auto.hpp). The manual dial above
+        // stays stored and resumes when AUTO is switched off.
+        receiver.screen->set_phase_auto(
+            settings.get(display::setting::phase_auto) != 0);
         // Estimator (saved setting, default CURRENT = today):
         // LSQ-4S actuates on the shadow fit that runs either way.
         receiver.screen->set_estimator_mode(settings.get(display::setting::estimator_mode));
@@ -668,6 +674,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                                          " ms - live within 1 s: TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 " +
                                          (value > 0 ? "earlier, margin up, latency up" : "later, margin down, latency down") +
                                          "; watch pic margin p50/min, severe, degraded duty - aim margin p50 +3..+5 ms");
+            }
+            if(id=="phase_auto") {
+                if(value != 0 && value != 1) throw std::runtime_error("Phase AUTO is MANUAL or AUTO");
+                settings.set(display::setting::phase_auto, value);
+                settings.flush();
+                receiver.screen->set_phase_auto(value != 0);
+                return std::string(value
+                    ? "Phase AUTO on - live within 1 s: seeks the closest TEAR phase under a severe/banding budget, backing off with hysteresis; use Fast Settle SCHED + CURRENT, Camera Lock off; watch phase-auto on the screen lock log"
+                    : "Phase AUTO off - manual Phase Target dial resumes within 1 s");
             }
             if(id=="estimator") {
                 if(value != 0 && value != 1) throw std::runtime_error("Estimator is CURRENT or LSQ-4S (BENCH)");
@@ -1119,6 +1134,20 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             for(int ms=display::kPhaseTargetMinMs; ms<=display::kPhaseTargetMaxMs; ++ms)
                 phase_target_control.choices.push_back(
                     {ms, (ms > 0 ? "+" : "") + std::to_string(ms) + " ms"});
+            auto& phase_auto_control=model.backend.controls["phase_auto"];
+            phase_auto_control={}; phase_auto_control.known=true;
+            phase_auto_control.enabled=settings.get(display::setting::beam_race)==2;
+            if(!phase_auto_control.enabled)
+                phase_auto_control.reason="Phase AUTO applies in TEAR front-buffer mode only.";
+            phase_auto_control.value=settings.get(display::setting::phase_auto) != 0 ? 1 : 0;
+            phase_auto_control.text=phase_auto_control.value ? "AUTO" : "MANUAL";
+            phase_auto_control.choices={{0,"MANUAL"},{1,"AUTO"}};
+            // While AUTO owns the target the dial row must not look
+            // live: it is stored, ignored, and resumes on MANUAL.
+            if(phase_auto_control.value && phase_target_control.enabled) {
+                phase_target_control.enabled=false;
+                phase_target_control.reason="Phase AUTO owns the TEAR target; switch Phase AUTO to MANUAL to use the dial.";
+            }
             auto& estimator_control=model.backend.controls["estimator"];
             estimator_control={}; estimator_control.known=true; estimator_control.enabled=true;
             estimator_control.value=settings.get(display::setting::estimator_mode) == 1 ? 1 : 0;

@@ -62,6 +62,11 @@ class PlaneScreen : public hal::FrameSink {
     // old Front Phase toggle ON. Applies live; other screens
     // ignore it.
     virtual void set_phase_target_ms(int) {}
+    // Phase AUTO (Ar9311Screen only, run 76): 0 MANUAL (default,
+    // the dial above), 1 AUTO adaptive phase seeking under a
+    // severe/banding budget (display/phase_auto.hpp). TEAR front
+    // only; applies live; other screens ignore it.
+    virtual void set_phase_auto(bool) {}
     // Estimator (Ar9311Screen only): 0 CURRENT (today's stack),
     // 1 LSQ-4S (4 s least squares over camera timestamps).
     // Applies live; other screens ignore it.

@@ -7,6 +7,7 @@
 #include "display/clock_lock.hpp"
 #include "display/commit_lead.hpp"
 #include "display/pacing_stats.hpp"
+#include "display/phase_auto.hpp"
 #include "display/slack_floor.hpp"
 #include "display/span_target.hpp"
 #include "base/ltrace.hpp"
@@ -401,6 +402,15 @@ class Ar9311Screen final : public PlaneScreen {
     // Span Target is ignored in TEAR front mode; gated keeps it
     // and ignores this.
     std::atomic<int> phase_target_ms_{0};
+    // Phase AUTO (DISPLAY > ADVANCED, run 76, default MANUAL):
+    // adaptive absolute beam target under a severe/banding budget
+    // (display/phase_auto.hpp). Menu thread writes the atomic; the
+    // controller itself is run-thread only. While AUTO runs in TEAR
+    // front mode it replaces the manual dial (stored untouched);
+    // gated/OFF/degraded/camlock hold it ineligible, never probing.
+    std::atomic<bool> phase_auto_{false};
+    display::PhaseAuto phase_auto_ctl_;
+    double phase_auto_applied_us_ = -1;  // run thread: last AUTO target applied
     // Estimator (DISPLAY > ADVANCED, run 30): 0 CURRENT (today's
     // stack, default), 1 LSQ-4S (display/lsq_estimator.hpp).
     // Menu thread writes, run thread reads in the tick.
@@ -836,6 +846,8 @@ class Ar9311Screen final : public PlaneScreen {
         // estimator's residual step detector's job.
         if (const int cfg = lsq_config_pending_.exchange(0)) {
             clock_lock_.lsq_config_reset();
+            if (phase_auto_ctl_.enabled())
+                phase_auto_ctl_.note_disturbance(double(now) / 1e6);
             static const char* const kCfgNames[] = {
                 "?", "video mode", "codec clock", "strips", "early strip",
                 "bitrate share", "rdo skip", "strip shape", "loop filter"};
@@ -1084,18 +1096,59 @@ class Ar9311Screen final : public PlaneScreen {
             { std::lock_guard<std::mutex> lock(span_dist_mu_); p95 = span_dist_.p95_us(); }
             const bool front = beam_tear_.load();
             const int phase_ms = phase_target_ms_.load();
-            const double eff = display::effective_beam_target_us(
-                slack_floor_.level_us(), span_target_.load(), p95,
-                front, phase_ms);
+            const bool auto_on = phase_auto_.load() && front;
+            // Phase AUTO enable/disable lands here, on the run
+            // thread, with the current span geometry. Enabling
+            // starts from the span-derived Phase-0-equivalent
+            // target, not wherever the manual dial was parked.
+            if (auto_on && !phase_auto_ctl_.enabled()) {
+                phase_auto_ctl_.enable(double(now) / 1e6, p95);
+                phase_auto_applied_us_ = -1;
+                printf("display: phase auto on - target %.1f ms from span p95 %.1f ms, probing closer under severe/banding budget (manual dial %+d ms stored, ignored)\n",
+                       phase_auto_ctl_.target_us() / 1000.0,
+                       p95 >= 0 ? p95 / 1000.0 : -1.0, phase_ms);
+            } else if (!auto_on && phase_auto_ctl_.enabled()) {
+                phase_auto_ctl_.disable();
+                phase_auto_applied_us_ = -1;
+                printf("display: phase auto off - manual phase target %+d ms resumes\n",
+                       phase_ms);
+            }
+            // 1 s emergency path: this second's severe count alone
+            // can back AUTO off before the 5 s aggregate judges.
+            if (auto_on && phase_auto_ctl_.enabled()) {
+                const bool eligible = racing_live() &&
+                                      !cam_sender_.engaged() &&
+                                      estimator_mode_.load() == 0;
+                const auto ev = phase_auto_ctl_.tick_second(
+                    double(now) / 1e6, eligible, degrade_torn_);
+                if (ev.action == display::PhaseAuto::Action::Backoff)
+                    printf("screen lock: phase auto backoff %.1f -> %.1f ms (%s, severe %u in 1 s, floor %.1f ms)\n",
+                           ev.from_us / 1000.0, ev.to_us / 1000.0,
+                           display::phase_auto_reason_name(ev.reason),
+                           degrade_torn_, ev.floor_us / 1000.0);
+            }
+            const double eff = auto_on && phase_auto_ctl_.enabled()
+                ? phase_auto_ctl_.target_us()
+                : display::effective_beam_target_us(
+                      slack_floor_.level_us(), span_target_.load(), p95,
+                      front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
+            // AUTO steps are deliberate 0.5 ms target steps: ask
+            // SCHED to re-acquire rather than slew at tracking gain.
+            if (auto_on && eff != phase_auto_applied_us_) {
+                if (phase_auto_applied_us_ >= 0)
+                    clock_lock_.request_reacquire();
+                phase_auto_applied_us_ = eff;
+            }
             if (eff != span_target_applied_) {
-                if (span_target_.load() || phase_ms != 0)
-                    printf("display: beam target %.1f ms (span target %s, phase target %+d ms%s, span p95 %.1f ms, walk level %.1f ms)\n",
+                if (span_target_.load() || phase_ms != 0 || auto_on)
+                    printf("display: beam target %.1f ms (span target %s, phase target %+d ms%s, phase auto %s, span p95 %.1f ms, walk level %.1f ms)\n",
                            eff / 1000.0,
                            span_target_.load() ? (front ? "ignored-front" : "on") : "off",
                            phase_ms,
-                           phase_ms == 0 ? " (today)" : front ? "" : " ignored-gated",
+                           auto_on ? " ignored-auto" : phase_ms == 0 ? " (today)" : front ? "" : " ignored-gated",
+                           auto_on ? "on" : "off",
                            p95 >= 0 ? p95 / 1000.0 : -1.0,
                            slack_floor_.level_us() / 1000.0);
                 span_target_applied_ = eff;
@@ -1269,7 +1322,7 @@ class Ar9311Screen final : public PlaneScreen {
             // is not the one moving phase - neither is estimator
             // divergence. Clamp watchdog stays armed either way.
             const bool suppress_off_target =
-                phase_target_ms_.load() != 0 ||
+                phase_target_ms_.load() != 0 || phase_auto_.load() ||
                 (cam_want && !cam_sender_.settled());
             ppm = clock_lock_.update(double(now) / 1e6, median, P,
                                      qualified_q, event_tag_q, fitted_slack,
@@ -1387,7 +1440,61 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s lsq-shadow base %+.0f drift %+.0f dbase %+.0f ddrift %+.0f fitmed-ema %.0f\n",
+            // Phase AUTO 5 s budget judgement (run 76): severe,
+            // presented repeat/burst (banding proxy), margin p50
+            // and span p95 from this window. Steps apply at the
+            // next tick's beam-target block; the event line here
+            // is the audit trail. Settled means SCHED TRACK on
+            // CURRENT - AUTO never probes on an unheld phase.
+            char phase_auto_state[96];
+            if (!phase_auto_.load()) {
+                std::snprintf(phase_auto_state, sizeof(phase_auto_state),
+                              "manual");
+            } else if (!phase_auto_ctl_.enabled()) {
+                std::snprintf(phase_auto_state, sizeof(phase_auto_state),
+                              "on-ineligible");
+            } else {
+                double span_p95;
+                { std::lock_guard<std::mutex> lock(span_dist_mu_);
+                  span_p95 = span_dist_.p95_us(); }
+                display::PhaseAuto::Observation o;
+                o.eligible = beam_tear_.load() && racing_live() &&
+                             !cam_sender_.engaged() &&
+                             estimator_mode_.load() == 0;
+                o.settled = settle_mode_.load() == 2 &&
+                            clock_lock_.settle_track();
+                o.span_p95_us = span_p95;
+                o.margin_p50_us = margin_p50;
+                o.slack_error_us = at(0.5) - shown_target_us;
+                o.refresh_us = P;
+                o.severe = severe_win_;
+                o.pictures = unsigned(pic_margin_us_.size());
+                o.presented_total = presented_win.one + presented_win.two +
+                                    presented_win.many + presented_win.burst;
+                o.presented_repeat = presented_win.two + presented_win.many;
+                o.presented_burst = presented_win.burst;
+                const auto ev = phase_auto_ctl_.tick(double(now) / 1e6, o);
+                if (ev.action == display::PhaseAuto::Action::Probe ||
+                    ev.action == display::PhaseAuto::Action::Backoff)
+                    printf("screen lock: phase auto %s %.1f -> %.1f ms (%s, severe %u, repeat %u/%u, margin p50 %.0f us, span p95 %.1f ms, floor %.1f ms)\n",
+                           ev.action == display::PhaseAuto::Action::Probe
+                               ? "probe" : "backoff",
+                           ev.from_us / 1000.0, ev.to_us / 1000.0,
+                           display::phase_auto_reason_name(ev.reason),
+                           severe_win_, o.presented_repeat,
+                           o.presented_total, margin_p50,
+                           span_p95 >= 0 ? span_p95 / 1000.0 : -1.0,
+                           ev.floor_us / 1000.0);
+                std::snprintf(phase_auto_state, sizeof(phase_auto_state),
+                              "on target %.1f floor %.1f clean %u bad %u %s",
+                              phase_auto_ctl_.target_us() / 1000.0,
+                              phase_auto_ctl_.floor_us(span_p95) / 1000.0,
+                              phase_auto_ctl_.clean_windows(),
+                              phase_auto_ctl_.bad_windows(),
+                              display::phase_auto_reason_name(
+                                  phase_auto_ctl_.last_reason()));
+            }
+            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (excl scanout), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95 %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator %s lsq n %u span %.1f s rms %.0f us rate %+.1f ppm sigma %.0f ppm %s settle %.1f s rejected %u rej zero/dcap/dready/resid %u/%u/%u/%u feed zero-cap %u unqual %u evreset %u epoch %u mismatch %u fitmed %+.0f us stepstat %+.0f us mad %.0f gate %.0f us cfgreset %u stepreset %u wdreset %u rategated %u evcarry %u prior %+.0f priors %u settle-duty %.0f%% (%u/%u) evvalid %d evsettle %d, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s lsq-shadow base %+.0f drift %+.0f dbase %+.0f ddrift %+.0f fitmed-ema %.0f, phase-auto %s\n",
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1487,7 +1594,7 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.lsq_shadow_drift_ppm(),
                    clock_lock_.lsq_shadow_base_ppm() - clock_lock_.base_ppm(),
                    clock_lock_.lsq_shadow_drift_ppm() - clock_lock_.drift_ppm(),
-                   clock_lock_.fitmed_ema_us());
+                   clock_lock_.fitmed_ema_us(), phase_auto_state);
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -2168,6 +2275,15 @@ class Ar9311Screen final : public PlaneScreen {
                : ms == display::kPhaseTargetLegacyOnMs
                    ? "TEAR front beam target +3 ms, strip 0 earlier - the old Front Phase ON, live within 1 s"
                    : "TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 earlier if positive, later if negative, live within 1 s");
+    }
+    // Phase AUTO: the tick enables/disables the controller with
+    // current span geometry and applies its absolute target in
+    // TEAR front mode; MANUAL returns the dial at the next tick.
+    void set_phase_auto(bool on) override {
+        if (on == phase_auto_.exchange(on)) return;
+        printf("display: phase auto %s (%s)\n", on ? "on" : "off",
+               on ? "adaptive TEAR phase under severe/banding budget, live within 1 s; use Fast Settle SCHED + CURRENT"
+                  : "manual Phase Target dial resumes, live within 1 s");
     }
     // Estimator: live within a second (the tick reads the mode;
     // the LSQ shadow fit has been running either way, so

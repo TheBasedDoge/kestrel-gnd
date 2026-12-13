@@ -493,21 +493,24 @@ int main(int argc, char** argv) {
             check(m.focus_row("screen_mode",now) && m.side==0 && m.rows(now)[m.selected].id=="screen_mode",
                   "Focus finds the Screen Mode row wherever it is");
             check(!m.focus_row("no such row",now),"Focus on a missing row fails");
-            // DISPLAY order: Phase Target directly under Beam Racing, Estimator
-            // under it, Tear Fallback under that - at the end of the list
-            // they fell below the fold.
+            // DISPLAY order: Phase Target directly under Beam Racing, Phase
+            // AUTO under it, Estimator under that, Tear Fallback under that -
+            // at the end of the list they fell below the fold.
             check(m.focus_row("beam_race",now),"Beam Racing row present");
             {
                 const auto display=m.rows(now);
                 const int at=m.selected;
-                check(at+3<(int)display.size() && display[at].id=="beam_race" &&
-                      display[at+1].id=="phase_target" && display[at+2].id=="estimator" &&
-                      display[at+3].id=="tear_fallback" &&
-                      at+4<(int)display.size() && display[at+4].id=="osd_overlay",
-                      "Phase Target, Estimator, Tear Fallback, OSD Overlay follow Beam Racing");
+                check(at+4<(int)display.size() && display[at].id=="beam_race" &&
+                      display[at+1].id=="phase_target" && display[at+2].id=="phase_auto" &&
+                      display[at+3].id=="estimator" &&
+                      display[at+4].id=="tear_fallback" &&
+                      at+5<(int)display.size() && display[at+5].id=="osd_overlay",
+                      "Phase Target, Phase AUTO, Estimator, Tear Fallback, OSD Overlay follow Beam Racing");
             }
             check(m.focus_row("phase_target",now) && m.rows(now)[m.selected].id=="phase_target",
                   "Focus finds the Phase Target row");
+            check(m.focus_row("phase_auto",now) && m.rows(now)[m.selected].id=="phase_auto",
+                  "Focus finds the Phase AUTO row");
             check(m.focus_row("estimator",now) && m.rows(now)[m.selected].id=="estimator",
                   "Focus finds the Estimator row");
             check(m.focus_row("tear_fallback",now) && m.rows(now)[m.selected].id=="tear_fallback",
