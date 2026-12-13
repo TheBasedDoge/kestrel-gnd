@@ -1264,7 +1264,7 @@ class Ar9311Screen final : public PlaneScreen {
                            P, refresh_.ema_us, refresh_.flip_age_s(now));
                 if (pts_median > 0 && !period_bad) {
                     const bool reanchor = cam_sender_.engaged();
-                    cam_sender_.engage(now, pts_median, anchor_slack, cam_target, P,
+                    cam_sender_.engage(now, pts_median, median, cam_target, P,
                                        !reanchor);
                     cam_target_us_ = cam_target;
                     cam_lead_us_ = lead_us;
