@@ -609,7 +609,7 @@ class Ar9311Screen final : public PlaneScreen {
     uint64_t safety_loosen_until_us_ = 0;  // run92 safety latch
     unsigned safety_loosen_logged_ = 0;
     int late_prev_state_ = -1;
-             prior_released_logged_ = 0, acq_trap_logged_ = 0;
+    unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0;
     // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
     // before the vblank the commit goes, us (display/commit_lead.hpp) -
     // 2000 (today's lead, the default) or 1200. Atomic: set_commit_lead_us

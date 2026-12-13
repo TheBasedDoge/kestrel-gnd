@@ -452,9 +452,15 @@ class ClockLock {
                     std::max(std::fabs(raw_fit) - 300.0, 0.0);
                 const double sigma =
                     std::max(rms / std::sqrt(sxx), 2.0) + excess;
+                // Run92 Late1% log: prior -184/40 released to
+                // base -37 during ACQUIRE phase slew (slack
+                // 3->13ms, ready distribution shifting) - fit
+                // contaminated, not stale crystal. Release
+                // only settled-ish err, 15 s streak.
                 if (prior_valid_ && !prior_released_ && sigma < 25 &&
-                    std::fabs(fit - prior_ppm_) > 80) {
-                    if (++stale_prior_streak_ >= 5) {
+                    std::fabs(fit - prior_ppm_) > 80 &&
+                    std::fabs(err_ema_us_) < 1500) {
+                    if (++stale_prior_streak_ >= 15) {
                         prior_sigma_ppm_ = 150;
                         prior_released_ = true;
                         ++prior_released_count_;
@@ -468,7 +474,9 @@ class ClockLock {
                     combined = (prior_ppm_ * wp + fit * wf) / (wp + wf);
                 }
                 const double before = base_;
-                base_ += std::clamp(combined - base_, -25.0, 25.0);
+                const double base_cap =
+                    (prior_valid_ && !prior_released_) ? 5.0 : 25.0;
+                base_ += std::clamp(combined - base_, -base_cap, base_cap);
                 if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
                 base_ = std::clamp(base_, -300.0, 300.0);
                 base_move_ppm_ = std::fabs(base_ - before);
