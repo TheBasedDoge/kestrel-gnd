@@ -170,64 +170,15 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "Each picture sent as strips of rows, the top one out of the air unit's encoder sooner: "
                 "lower latency. More strips: lower still, but less detail in each and more joins where "
                 "they meet. OFF: whole pictures."));
-        if (backend.controls.count("Early Strip"))
-            result.insert(result.begin() + at++, unavailable("Early Strip", "Early Strip",
-                "How far into each strip the air unit's encoder starts on it, as a share of the strip's "
-                "rows: sooner is less latency, too soon and the encoder reads rows the camera has not "
-                "written yet (a torn picture). 65% is today's behaviour; 55-60% is bench only. Takes "
-                "effect at the next picture. Needs VIDEO > Strips at 2 or more."));
-        if (backend.controls.count("Binning Filter"))
-            result.insert(result.begin() + at++, unavailable("Binning Filter", "Binning Filter",
-                "The air ISP's binning_filter gate, one bit with no register image behind it: "
-                "what it does to the picture is unmeasured. OFF is today's behaviour (the "
-                "960x540 scaler output alone) and the safe default. A/B it at 540p: edges and "
-                "field of view, sharpness, the air log's extent check and binning_filter "
-                "readback. Applies LIVE; if the picture breaks, flip it back OFF."));
         if (backend.controls.count("Codec Clock"))
             result.insert(result.begin() + at++, unavailable("Codec Clock", "Codec Clock",
-                "Wave521C codec clock on both ends, air encoder and this unit's decoder. "
-                "DEFAULT is the bootloader rate, today's behaviour. Vendor software caps "
-                "at 300 MHz; 400/500 are direct clock-source writes and 500 is the "
-                "ceiling - 600 blacked the picture on device (noise, then black "
-                "until changed back and restarted) and is gated out; a saved 600 "
-                "clamps to 500. Step up one at a time and watch temperature and "
-                "picture stability. Applies LIVE; temperature is logged while raised "
-                "and 100 C reverts that end to 300 MHz. DEFAULT restores the "
-                "bootloader rate only at next boot, so note the dmesg clock register "
-                "before raising it."));
+                "One setting, BOTH ends: goggle decoder (wave5 parameter) and air encoder. DEFAULT is the bootloader rate, today. 500 MHz is the bench ceiling: thermal ok, span win unmeasured, and raising it raises the Early Strip stale-row floor (fixed 65% margin assumed - judge forced submits and seam stills, not span alone). 600 gated out (noise/black on device); saved 600/300/400 rewrite to DEFAULT loud. Persisted 500 is loud in startup/link-up/record. 100 C reverts that end to 300. No separate decoder-only setting."));
         // Grouped experiment profiles (run 71) head the experiment
         // block, above the individual rows they set: one flip for
         // the grouped bench cell, the rows below for the fallback
         // cells. CUSTOM means the underlying rows were set
         // individually and match no profile; selecting CUSTOM
         // changes nothing.
-        if (backend.controls.count("Fast Encode"))
-            result.insert(result.begin() + at++, unavailable("Fast Encode", "Fast Encode",
-                "Grouped profile over the four encode rows below. OFF is today's behaviour "
-                "exactly (RDO Skip OFF, Search Prune CURRENT, Loop Filter ON, Chroma QP "
-                "CURRENT) and the safe default. ON sets all four to their bound-first "
-                "experiment cells at once (RDO Skip ON, Search Prune BOTH, Loop Filter OFF, "
-                "Chroma QP +12) for one grouped bench cell; only rows that change are sent, "
-                "and each changed row recreates the encoder channel as its own flip would "
-                "(brief picture break - bench/pre-flight). The individual rows stay "
-                "editable: flip one after ON and this row reads CUSTOM, which is individual "
-                "control and changes nothing when selected. Judge ON against OFF in one "
-                "session (air log strip encode line, span/glass, PPS proofs for Loop Filter "
-                "and Chroma QP first, quality on a complex scene); if the group gains or "
-                "loses, the individual rows below isolate which lever. OFF is the rollback."));
-        if (backend.controls.count("Strip Profile"))
-            result.insert(result.begin() + at++, unavailable("Strip Profile", "Strip Profile",
-                "Grouped profile over Strip Geom, Strip Shape and Strip Overlap below. "
-                "CURRENT is today's behaviour exactly (Geom CURRENT, Shape CURRENT, Overlap "
-                "16) and the safe default. MILD sets Geom FRONT1, Shape MILD, Overlap 8; "
-                "STRONG sets Geom FRONT2, Shape STRONG, Overlap 8. Only rows that change "
-                "are sent; Geom and Overlap recreate the encoder channel as their own flips "
-                "would (brief picture break - bench/pre-flight, not mid-recording), Shape "
-                "is live. The individual rows stay editable: flip one and this row reads "
-                "CUSTOM (individual control, selecting it changes nothing). Judge margin "
-                "and severe tears at fixed phase, not span (Geom grows span by design), "
-                "plus seam stills at the joins and top-band quality; CURRENT is the "
-                "rollback."));
         if (backend.controls.count("Diagnostics"))
             result.insert(result.begin() + at++, unavailable("Diagnostics", "Diagnostics",
                 "Grouped profile over the shadow rows: Queue Reorder, Predictive MCS, Byte "
@@ -240,93 +191,6 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "for range flights. The individual rows stay editable: flip one and this "
                 "row reads CUSTOM (individual control, selecting it changes nothing). OFF "
                 "is the rollback."));
-        if (backend.controls.count("RDO Skip"))
-            result.insert(result.begin() + at++, unavailable("RDO Skip", "RDO Skip",
-                "Skip rate-distortion optimisation in the air encoder (the Wave5 rdo_skip "
-                "bit upstream defaults on; the vendor runs it off). OFF is today's behaviour "
-                "exactly and the safe default. ON should encode faster; at the same bitrate "
-                "the rate control pays in QP, so judge picture quality on a complex scene "
-                "(foliage, fast pan), not a static room. A change recreates the encoder "
-                "channel (a brief picture break) - bench/pre-flight, not in-flight flipping. "
-                "Judge it on the air log's strip encode line (mean/min, coded KB) plus glass, "
-                "OFF-ON-OFF in one session. OFF is the rollback."));
-        if (backend.controls.count("Strip Shape"))
-            result.insert(result.begin() + at++, unavailable("Strip Shape", "Strip Shape",
-                "Per-strip bitrate shares at 4 strips. CURRENT is today's row-proportional "
-                "split exactly. MILD/STRONG move bits from the top strips to the bottom at "
-                "the same total (strip 0: 28.6% to 21.8%/17.6%): strip 0 gates the beam "
-                "race, the bottom strips have most of a frame more slack and usually the "
-                "detail. Top-band quality is what pays; looking down or indoors the detail "
-                "is at the top and shaping starves it. Live, no picture break. Judge it on "
-                "the air log's coded KB/strip (did the shares move?) plus span/margin and "
-                "glass; CURRENT is the rollback."));
-        if (backend.controls.count("Loop Filter"))
-            result.insert(result.begin() + at++, unavailable("Loop Filter", "Loop Filter",
-                "HEVC deblocking loop filter in the air encoder. ON is today's behaviour "
-                "exactly and the safe default (SAO is already off in the shipped stream "
-                "either way - this is deblock only). OFF should encode and decode faster; "
-                "at the same bitrate the rate control pays in QP, so judge blocking on a "
-                "complex scene (foliage, fast pan, gradients) and check the strip joins "
-                "on a horizon, not a static room. A change recreates the encoder channel "
-                "(a brief picture break) - bench/pre-flight, not in-flight flipping. "
-                "Judge it on the air log's strip encode line (lf 1/0, mean/min, coded "
-                "KB) plus span/glass, ON-OFF-ON in one session. ON is the rollback."));
-        if (backend.controls.count("Strip Geom"))
-            result.insert(result.begin() + at++, unavailable("Strip Geom", "Strip Geom",
-                "Strip heights at 1080p 4 strips. CURRENT is today's 5/4/4/4 CTU-row "
-                "split exactly (coded 336/288/288/264). FRONT1 4/4/4/5 and FRONT2 "
-                "3/4/5/5 front-load the strips the beam reaches first - centre "
-                "encode-out about 1/2 ms earlier in the model - but the last strip "
-                "grows to 328 coded rows, so judge margin and severe tears at fixed "
-                "phase, not span (span grows by design). FRONT1 joins at row 512, "
-                "just above centre: check the seam on a horizon; FRONT2 joins keep "
-                "off centre. Other modes stay CURRENT. A change recreates the "
-                "encoder channel (a brief picture break) - bench/pre-flight, and "
-                "not mid-recording (strip tracks size from the SPS). Judge on the "
-                "air log's strip encode line (geom, per-strip mean/min, coded KB) "
-                "plus margin/severe/glass, CURRENT-FRONT-CURRENT. CURRENT is the "
-                "rollback."));
-        if (backend.controls.count("Search Prune"))
-            result.insert(result.begin() + at++, unavailable("Search Prune", "Search Prune",
-                "Air encoder search pruning. CURRENT is vendor search exactly (both "
-                "controls untouched) and the safe default. MERGE1 caps merge "
-                "candidates 2 to 1, TMVP0 turns temporal MV prediction off, BOTH "
-                "is both - each trims mode-decision work on inter blocks. Judge "
-                "quality on a complex high-motion scene (foliage, fast pan), not "
-                "a static room; the rate control pays in QP at the same bitrate. "
-                "A change recreates the encoder channel (a brief picture break) - "
-                "bench/pre-flight, not in-flight flipping. Judge it on the air "
-                "log's strip encode line (prune, mean/min, coded KB) plus glass, "
-                "CURRENT-cell-CURRENT in one session, Shape/Geom/RDO pinned. "
-                "CURRENT is the rollback."));
-        if (backend.controls.count("Strip Overlap"))
-            result.insert(result.begin() + at++, unavailable("Strip Overlap", "Strip Overlap",
-                "Rows each strip codes past its joins, cut off again on the ground. "
-                "16 is today's behaviour exactly and the safe default. 8 codes 48 fewer "
-                "rows a picture at 1080p 4 strips (about 0.3 ms serial encode in the "
-                "model, the last strip moves too, so margin can improve at fixed phase) "
-                "but the shown join rows sit 8 rows from the coded edge instead of 16: "
-                "check the seam on a horizon and a sky gradient at joins 320/576/832, "
-                "not a static room. A change recreates the encoder channel (a brief "
-                "picture break) - bench/pre-flight, not in-flight flipping, and not "
-                "mid-recording. Judge it on the air log's strip encode line (ov, "
-                "per-strip mean/min, coded KB) plus margin/severe/glass, 16-8-16 in "
-                "one session, Geom pinned CURRENT first. 16 is the rollback."));
-        if (backend.controls.count("Chroma QP"))
-            result.insert(result.begin() + at++, unavailable("Chroma QP", "Chroma QP",
-                "PPS chroma QP offset in the air encoder (Cb and Cr alike). CURRENT is "
-                "untouched, byte-for-byte, and the safe default. +6/+12 code chroma "
-                "coarser; at fixed bitrate the rate control re-spends the saved bits on "
-                "finer luma, so airtime does not fall - only entropy/transform work and "
-                "the largest-picture tail can win, and converting bits to latency needs "
-                "a paired Max Bitrate cut. FIRST bench gate: parse the PPS from a DVR "
-                "capture and confirm pps_cb/cr_qp_offset is +6/+12 - if the firmware "
-                "ignores it on the HEVC path the item is dead whatever the timings say. "
-                "Judge colour bleeding on saturated edges (gates, flags, foliage), "
-                "Focus Mode in its flown state. A change recreates the encoder channel "
-                "(a brief picture break) - bench/pre-flight. Judge it on the air log's "
-                "strip encode line (chroma, mean/min, coded KB mean/max) plus glass, "
-                "CURRENT-+6-+12-CURRENT. CURRENT is the rollback."));
         if (backend.controls.count("Queue Reorder"))
             result.insert(result.begin() + at++, unavailable("Queue Reorder", "Queue Reorder",
                 "SHADOW measurement only - nothing is reordered. OFF is today's "
@@ -382,27 +246,6 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "Exposure readings read high by the trim ratio while poked. 2240 "
                 "restores normal exactly; a mode round-trip or air restart also does. "
                 "Not saved: every start is 2240. Bench only, do not fly it."));
-        if (backend.controls.count("Binned 544"))
-            result.insert(result.begin() + at++, unavailable("Binned 544", "Binned 544",
-                "Bench variant of 540p: OFF is the CVISP scaler 960x540 from the full "
-                "1920x1080 readout. ON loads the sensor 2x2-binned at 960x544 (a "
-                "multiple-of-8 height; 540 is not) at the NEXT 540p selection - select "
-                "1080p, then 540p again - and the encoder crops 544 to 540. Tests "
-                "whether the ISP refused binned 960x540 over height alignment. "
-                "Fail-fast to 1080p if it does not start."));
-        if (backend.controls.count("540 Debug"))
-            result.insert(result.begin() + at++, unavailable("540 Debug", "540 Debug",
-                "TEMPORARY bench menu (kept until the 540 variant is settled - "
-                "the discriminator is not benched yet): variant for the next "
-                "540p selection - select 1080p, then 540p again. OFF is normal "
-                "(scaler, or Binned 544 if that is ON). SCALER forces the 2:1 "
-                "scaler, BIN GATE adds the binning_filter bit, BINNED 544 forces "
-                "the binned sensor, WIDTH-LIE declares the binned frame 1920x544, "
-                "ROW-BIN bins sensor rows only (1920x540, full FOV) and the scaler "
-                "halves width to 960x540. "
-                "Applied registers and scaler readbacks are in the air log "
-                "(debug540/scaler540). "
-                "A stall falls back to 1080p; OFF + round-trip restores normal."));
         if (backend.controls.count("Ring Cap"))
             result.insert(result.begin() + at++, unavailable("Ring Cap", "Ring Cap",
                 "Bound how long encoded video may queue on the air unit before it is sent. "
@@ -511,8 +354,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             unavailable("beam_race", "Beam Racing", "Show a picture from its first strip, the rest decoded into the buffer being scanned: ~10 ms less latency, a visible tear where the beam passes the decoder. ON gates each picture on the last strip arriving in time; TEAR flips strip 0 unconditionally and is the smoother of the two on a noisy link. Off is the safe default; only helps at 4 strips. A whole-picture DVR recording turns the strips (and this) off while it runs; a strip-tracks recording does not."),
             // Phase Target and Estimator sit right under Beam Racing: at the
             // end of this long list they fell below the fold and read as missing.
-            unavailable("phase_target", "Phase Target", "TEAR front-buffer mode only: a dial on the beam target, -6 to +8 ms in 1 ms steps. 0 ms is today's phase and the safe default; +3 ms is the old Front Phase ON exactly (a stored Front Phase ON migrates to +3). Positive phases strip 0 earlier against the beam: pic margin rises about 1 ms per step and latency rises with it. Negative phases strip 0 later: latency falls, margin falls, tearing deepens. Measured margin p50 is -1.9 to -4.4 ms today; the aim is +3 to +5 ms, so +5 to +8 is the region under test and -3 is the latency-side control. The effective target clamps to 0.5..14 ms, so the dial saturates at the extremes on some walk levels. Gated and OFF ignore it. Applies LIVE within a second. A/B it in TEAR, one step per pack (-3, 0, +3, +5, +8 suggested), and compare the screen lock log: phase-target, pic margin p50/min, severe, degraded duty, pacing sd and latency."),
-            unavailable("phase_auto", "Phase AUTO", "MANUAL is today and the safe default: the Phase Target dial above runs exactly. AUTO (gated, TEAR front only) replaces the dial with an absolute beam target computed from measured headroom, not by probing into tearing: span p95 prices the target (span 11.7 ms = 6.0 ms, Phase 0 geometry; compressed span earns a later phase, fat span prices earlier) and the pic-margin p10 tail prices it again against a -5.2 ms setpoint, and the desired target is whichever demands more headroom. The setpoint slews at most 0.25 ms per step (0.5 ms safety raise) with a 15 s dwell and 0.2 ms deadband, measurements EMA-smoothed, and the outer loop freezes while SCHED is in ACQUIRE or slack is off target, so it cannot fight the estimator or wobble the phase. Lowering additionally refuses a window already tearing/banding badly; raising is never refused. Bounds 3.5..9.0 ms. Needs Fast Settle SCHED + CURRENT (one phase owner; LSQ shadow, Camera Lock pruned); blocked reason shows in menu/log/OSD debug; without SCHED TRACK it holds its starting target. Applies LIVE within a second; MANUAL restores the stored dial. Watch phase-auto target/desired/span-ema/tail-ema and adjust lines on the screen lock log, plus bands by eye."),
+            unavailable("phase_target", "Phase Target (bench)", "BENCH/A-B OVERRIDE ONLY, session-only: resets to 0 every power cycle, never persisted (stored dial rewritten 0 loud, run 88). TEAR front only, -6 to +8 ms; 0 is today. Extremes are escape-zone: effective target clamps 0.5..14 ms and -6/+8 can never settle - labelled bench positions, not flight settings. Positive = strip 0 earlier, margin/latency up; negative = later, margin down, tearing up. One step per pack, compare screen lock log."),
             unavailable("estimator", "Estimator", "CURRENT actuates; LSQ-4S is shadow-only (run 83). Shadow would-be actuation rides screen lock log for comparison. One phase owner: CURRENT+SCHED."),
             unavailable("tear_fallback", "Tear Fallback", "The degraded fallback: 2 consecutive bad seconds (severe tears, margin -8 ms or deeper, over budget) suspend beam racing into whole-picture timing for 5 s, then racing resumes. ON is today's behaviour and the safe default. OFF never suspends - TEAR stays front-buffer however deep the severe tears run, and flipping OFF mid-hold restores racing within a second; severe/torn counting and the screen lock log (tear-fallback, inhibit, severe, degraded duty) keep running, so an OFF pack still shows the seconds that would have tripped. Either way there is no trip in the first 10 s after link-up while the phase settles (the inhibit field counts it down). Applies LIVE within a second. A/B it cold: one pack ON, one OFF, compare tearing, latency jumps and degraded duty on the screen lock log."),
             unavailable("osd_overlay", "OSD Overlay", "Price cell for the full-screen HUD overlay plane the display blends over the video every refresh (about 498 MB/s of scanout read at 1080p60, mostly transparent). ON is today's behaviour and the default. OFF disables the plane itself while flying - no HUD at all - so a pack OFF against a pack ON prices the plane in glass, beam margin and severe tears (screen lock log: osd-overlay). The menu and gallery always bring the plane back while they are open, so OFF is recoverable and a stored OFF cannot hide the menu; closing the menu returns to the cell. Not a flight mode: if OFF prices under 0.1 ms the plane is free and this row goes; if it prices 0.2 ms or more the fix is a smaller plane, not flying without a HUD. Applies LIVE. Bench it alternating in one session, everything else pinned, DVR off."),
@@ -520,8 +362,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             unavailable("slack_target", "Slack Target", "How long before the commit deadline a picture waits. 7 ms is the safe default (~0.05 repeats a second). 4 ms is ~3 ms less latency and ~0.3 repeats a second on a typical link, one hitch every few seconds. Only takes effect with Beam Racing off."),
             unavailable("fast_settle", "Fast Settle", "How the panel clock lock acquires phase after link-up or a disturbance. STANDARD is today and the safe default (gain 0.02/s, slew 4/1 ppm/s, drift cap 200 ppm; settle ~90-150 s, quiet once locked). FAST retunes the whole loop (gain 0.06, slew 40/2, cap 500; settle ~35-47 s but the settled trim swings ~30-49 ppm). SCHED is gated acquisition only: gain scheduled 0.08-0.22/s by error, braking drift, exponential slew up to 40 ppm/s, and a precision-weighted base prior, then STANDARD tracking bit-for-bit once settled - the settle/acq/overshoot fields on the screen lock log time it. Applies LIVE within a second; flipping to SCHED mid-lock only re-acquires if phase is over 2.5 ms out. Watch the first minute at FAST or SCHED for black flashes (panel re-lock); flip back to STANDARD if the picture flashes."),
             unavailable("commit_lead", "Commit Lead", "How long before the vblank the screen commits the newest picture. 2.0 ms is today's lead and the safe default. 1.2 ms commits 0.8 ms later; the gain comes as the clock lock re-centres the phase on the later deadline over the following seconds - about 0.8 ms less display wait once it has, nothing at the instant you flip it. The margin above the ~0.8 ms cliff (a commit inside it lands on the next vblank) drops from 1.2 ms to 0.4 ms, so a late wake can miss the vblank and repeat a refresh: if repeats or late flips rise, flip it back to 2.0 ms. Applies LIVE - the next commit deadline uses the new lead, no restart or link-up needed."),
-            unavailable("slack_floor", "Slack Floor", "The lowest beam-racing slack target the adaptive walk may step down to. 4.0 ms is today's behaviour and the safe default: the target holds 4 ms, loosens to 6 ms on a late flip, and tightens back after 60 net clean seconds. A lower floor permits earned steps below 4 ms (4.0 to 3.0 to 2.5 to 2.0) only on a clean, tight link - net clean seconds with no torn or refused pictures, and the recent p01 slack still clearing the deadline by 1 ms after the step - so on a typical link it may never step down at all, which is itself the measurement that the arrival spread has not shrunk. Any late flip still loosens straight to 6 ms, and re-tightening walks back down. Beam Racing only: Slack Target (whole picture) is unchanged. Sub-4 ms floors are 540p-only - at 1080 the 10-12 ms span makes them infeasible, so the row is disabled (4.0 ms held) until a 540 picture is running, and disabled with Beam Racing off. Applies LIVE: raising the floor above the current target raises the target at once; lowering it only permits future step-downs. Watch the screen lock log for the step-down and blocked-by-gate lines."),
-            unavailable("span_target", "Span Target", "Derive the gated beam-racing slack target from the measured strip span: clamp(span p95 - 4 ms, 4, 8) ms, raising the adaptive target when the span demands it. OFF is today's behaviour and the safe default (4 ms, loosening to 6 ms). At 1080p the span measures 10-12.2 ms, so ON holds about 7.5-8 ms in gated mode. Ignored in TEAR front-buffer mode (flown worse there - the log reads span-target ignored-front); Phase Target is the TEAR knob. Applies LIVE within a second.")};
+            unavailable("slack_floor", "Slack Floor", "Fixed 4.0 ms (run 88): the adaptive walk holds 4 ms and loosens to 6 ms on a late flip. Sub-4 floors were 540p-only and are deleted with 540p.")};
     }
     if (tab == 4) return {
         reading("dvr_source", "Source", "FPV STREAM", "Records the received video. Screen capture requires a hardware compositor-to-encoder path."),

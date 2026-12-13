@@ -112,10 +112,10 @@ int main() {
                   "Video Mode offers a P1 Air its two modes");
             check(refused(0) && refused(1) && refused(3) && refused(7),
                   "A P1 Air is not asked for 540p60 it does not list, 720p60, 720p100 or 1080p100");
-            // A capable P1 Air lists 540p60 too: offered first, askable.
+            // 540p dropped run 88: listed by air, never offered.
             unit.value.video_modes=1u<<0|1u<<2|1u<<6; changed();
-            check(offered()=="540p60 720p90 1080p60 " && state.controls.at("Video Mode").enabled,
-                  "Video Mode offers 540p60 where the air unit lists it");
+            check(offered()=="720p90 1080p60 " && refused(0),
+                  "Video Mode never offers 540p60 (dropped run 88)");
             // A P1 Air whose sensor driver has no 720p modes: 1080p60 alone,
             // named, with nothing to pick.
             unit.value.video_modes=1u<<6; unit.value.features=0; changed();
@@ -163,19 +163,11 @@ int main() {
             check(model.rows(now)[2].id=="Race Mode" && model.rows(now)[3].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
-            // Early Strip: listed only where the air unit takes it live
-            // (its info's earlyfrac=1), after Strips, the fraction by value.
-            check(!state.controls.count("Early Strip"),"Early Strip not listed without earlyfrac=1");
+            // Early Strip deleted run 88 (fixed 650): absent even
+            // where the air unit advertises earlyfrac=1.
             unit.value.features=air::kFeatStrips|air::kFeatMaxExp; unit.value.early_frac=true;
             encoder.value.early_strip_frac=650; ++unit.revision; ++encoder.revision; controls.update(state,now);
-            const auto& frac=state.controls.at("Early Strip");
-            check(frac.enabled && frac.choices.size()==13 && frac.choices[0].label=="OFF" && frac.choices[6].value==650 && frac.choices[12].label=="95%",
-                  "Early Strip offers OFF/40-95% where the air unit takes it");
-            const auto rows3=model.rows(now);
-            check(rows3[2].id=="Strips" && rows3[3].id=="Early Strip" && rows3[3].value=="65%" && rows3[4].id=="Race Mode" && rows3[5].id=="Max Exposure" && rows3[3].editable,
-                  "Early Strip follows Strips and shows the fraction");
-            controls.apply("Early Strip",750,now);
-            check(encoder.calls==1 && encoder.last==750,"Early Strip asks the encoder for the fraction in per mille");
+            check(!state.controls.count("Early Strip"),"Early Strip absent (deleted run 88)");
             // Ring Cap: listed only where the air unit takes it live (its
             // info's ringcap=1), after Early Strip, the cap by value.
             check(!state.controls.count("Ring Cap"),"Ring Cap not listed without ringcap=1");
@@ -185,7 +177,7 @@ int main() {
             check(cap.enabled && cap.choices.size()==3 && cap.choices[0].label=="OFF" && cap.choices[1].value==8 && cap.choices[2].value==4,
                   "Ring Cap offers OFF/8 ms/4 ms where the air unit takes it");
             const auto rows_cap=model.rows(now);
-            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Ring Cap" && rows_cap[4].value=="8 ms" && rows_cap[5].id=="Race Mode" && rows_cap[6].id=="Max Exposure" && rows_cap[4].editable,
+            check(rows_cap[3].id=="Ring Cap" && rows_cap[3].value=="8 ms" && rows_cap[4].id=="Race Mode" && rows_cap[5].id=="Max Exposure" && rows_cap[3].editable,
                   "Ring Cap follows Early Strip and shows the cap");
             encoder.calls=0;
             controls.apply("Ring Cap",4,now);
@@ -202,8 +194,8 @@ int main() {
                   share.choices[2].value==420 && share.choices[3].value==360,
                   "Bitrate Share offers CURRENT/50/42/36% where the air unit takes it");
             const auto rows_share=model.rows(now);
-            check(rows_share[4].id=="Ring Cap" && rows_share[5].id=="Bitrate Share" &&
-                  rows_share[5].value=="42%" && rows_share[6].id=="Race Mode" && rows_share[5].editable,
+            check(rows_share[3].id=="Ring Cap" && rows_share[4].id=="Bitrate Share" &&
+                  rows_share[4].value=="42%" && rows_share[5].id=="Race Mode" && rows_share[4].editable,
                   "Bitrate Share follows Ring Cap and shows the share");
             encoder.calls=0;
             controls.apply("Bitrate Share",500,now);
@@ -223,28 +215,9 @@ int main() {
             unit.value.rdo_skip=true; unit.value.strip_shape=true;
             encoder.value.rdo_skip=1; encoder.value.strip_shape=1;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
-            const auto& rdo=state.controls.at("RDO Skip");
-            check(rdo.enabled && rdo.choices.size()==2 && rdo.choices[0].value==0 &&
-                  rdo.choices[0].label=="OFF" && rdo.choices[1].value==1 &&
-                  rdo.choices[1].label=="ON",
-                  "RDO Skip offers OFF/ON where the air unit takes it");
-            const auto& shape=state.controls.at("Strip Shape");
-            check(shape.enabled && shape.choices.size()==3 && shape.choices[0].value==0 &&
-                  shape.choices[0].label=="CURRENT" && shape.choices[1].label=="MILD" &&
-                  shape.choices[2].label=="STRONG",
-                  "Strip Shape offers CURRENT/MILD/STRONG where the air unit takes it");
-            const auto rows_rdo=model.rows(now);
-            check(rows_rdo[3].id=="Early Strip" && rows_rdo[4].id=="RDO Skip" &&
-                  rows_rdo[4].value=="ON" && rows_rdo[5].id=="Strip Shape" &&
-                  rows_rdo[5].value=="MILD" && rows_rdo[6].id=="Ring Cap" &&
-                  rows_rdo[4].editable && rows_rdo[5].editable,
-                  "RDO Skip and Strip Shape follow Early Strip and show their values");
-            encoder.calls=0;
-            controls.apply("RDO Skip",0,now);
-            check(encoder.calls==1 && encoder.last==0,"RDO Skip asks the encoder for on/off");
-            encoder.calls=0;
-            controls.apply("Strip Shape",2,now);
-            check(encoder.calls==1 && encoder.last==2,"Strip Shape asks the encoder for the profile");
+            check(!state.controls.count("RDO Skip") && !state.controls.count("Strip Shape") &&
+                  !state.controls.count("Fast Encode") && !state.controls.count("Strip Profile"),
+                  "RDO/Shape/bundles absent even where advertised (deleted run 88)");
             // Loop Filter / HTS Poke (run 62): listed only where
             // the air unit takes them (loopfilter=1 / htspoke=1),
             // after Strip Shape, ON/2240 first (today exactly).
@@ -281,37 +254,17 @@ int main() {
             encoder.value.queue_reorder=1; encoder.value.predict_mcs=1;
             encoder.value.byte_cap=1; encoder.value.decode_defer=1;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
-            const auto& lf=state.controls.at("Loop Filter");
-            check(lf.enabled && lf.choices.size()==2 && lf.choices[0].value==1 &&
-                  lf.choices[0].label=="ON" && lf.choices[1].value==0 &&
-                  lf.choices[1].label=="OFF",
-                  "Loop Filter offers ON/OFF where the air unit takes it");
+            check(!state.controls.count("Loop Filter"),"Loop Filter absent (deleted run 88)");
             const auto& hp=state.controls.at("HTS Poke");
             check(hp.enabled && hp.choices.size()==8 && hp.choices[0].value==2240 &&
                   hp.choices[0].label=="2240" && hp.choices[7].value==1960 &&
                   hp.choices[7].label=="1960" &&
                   hp.reason.find("Camera Lock must be OFF")!=std::string::npos,
                   "HTS Poke offers 2240..1960 with the Camera Lock warning");
-            const auto& geom=state.controls.at("Strip Geom");
-            check(geom.enabled && geom.choices.size()==3 && geom.choices[0].value==0 &&
-                  geom.choices[0].label=="CURRENT" && geom.choices[1].label=="FRONT1" &&
-                  geom.choices[2].label=="FRONT2",
-                  "Strip Geom offers CURRENT/FRONT1/FRONT2 where the air unit takes it");
-            const auto& prune=state.controls.at("Search Prune");
-            check(prune.enabled && prune.choices.size()==4 && prune.choices[0].value==0 &&
-                  prune.choices[0].label=="CURRENT" && prune.choices[1].label=="MERGE1" &&
-                  prune.choices[2].label=="TMVP0" && prune.choices[3].label=="BOTH",
-                  "Search Prune offers CURRENT/MERGE1/TMVP0/BOTH where the air unit takes it");
-            const auto& ov=state.controls.at("Strip Overlap");
-            check(ov.enabled && ov.choices.size()==2 && ov.choices[0].value==0 &&
-                  ov.choices[0].label=="16" && ov.choices[1].value==1 &&
-                  ov.choices[1].label=="8",
-                  "Strip Overlap offers 16/8 where the air unit takes it");
-            const auto& cq=state.controls.at("Chroma QP");
-            check(cq.enabled && cq.choices.size()==3 && cq.choices[0].value==0 &&
-                  cq.choices[0].label=="CURRENT" && cq.choices[1].label=="+6" &&
-                  cq.choices[2].label=="+12",
-                  "Chroma QP offers CURRENT/+6/+12 where the air unit takes it");
+            check(!state.controls.count("Strip Geom"),"Strip Geom absent (deleted run 88)");
+            check(!state.controls.count("Search Prune"),"Search Prune absent (deleted run 88)");
+            check(!state.controls.count("Strip Overlap"),"Strip Overlap absent (deleted run 88)");
+            check(!state.controls.count("Chroma QP"),"Chroma QP absent (deleted run 88)");
             const auto& qr=state.controls.at("Queue Reorder");
             check(qr.enabled && qr.choices.size()==2 && qr.choices[0].value==0 &&
                   qr.choices[0].label=="OFF" && qr.choices[1].value==1 &&
@@ -333,31 +286,14 @@ int main() {
                   dd.choices[1].label=="SHADOW",
                   "Decode Defer offers OFF/SHADOW without air caps");
             const auto rows_lf=model.rows(now);
-            // Grouped profiles (run 71) head the experiment block:
-            // Fast Encode derives ON from (1,BOTH,OFF,+12), Strip
-            // Profile CUSTOM from (FRONT2,MILD,8), Diagnostics
-            // CUSTOM from four SHADOWs with E2E still OFF.
-            check(rows_lf[4].id=="Fast Encode" && rows_lf[4].value=="ON" &&
-                  rows_lf[5].id=="Strip Profile" && rows_lf[5].value=="CUSTOM" &&
-                  rows_lf[6].id=="Diagnostics" && rows_lf[6].value=="CUSTOM" &&
-                  rows_lf[7].id=="RDO Skip" && rows_lf[8].id=="Strip Shape" &&
-                  rows_lf[4].editable && rows_lf[5].editable && rows_lf[6].editable,
-                  "Fast Encode/Strip Profile/Diagnostics head the experiment rows and derive from the underlying values");
-            check(rows_lf[9].id=="Loop Filter" && rows_lf[9].value=="OFF" &&
-                  rows_lf[10].id=="Strip Geom" && rows_lf[10].value=="FRONT2" &&
-                  rows_lf[11].id=="Search Prune" && rows_lf[11].value=="BOTH" &&
-                  rows_lf[12].id=="Strip Overlap" && rows_lf[12].value=="8" &&
-                  rows_lf[13].id=="Chroma QP" && rows_lf[13].value=="+12" &&
-                  rows_lf[14].id=="Queue Reorder" && rows_lf[14].value=="SHADOW" &&
-                  rows_lf[15].id=="Predictive MCS" && rows_lf[15].value=="SHADOW" &&
-                  rows_lf[16].id=="Byte Cap" && rows_lf[16].value=="SHADOW" &&
-                  rows_lf[17].id=="HTS Poke" && rows_lf[17].value=="2080" &&
-                  rows_lf[18].id=="Ring Cap" &&
-                  rows_lf[9].editable && rows_lf[10].editable &&
-                  rows_lf[11].editable && rows_lf[12].editable &&
-                  rows_lf[13].editable && rows_lf[14].editable &&
-                  rows_lf[15].editable && rows_lf[16].editable && rows_lf[17].editable,
-                  "Loop Filter, Strip Geom, Search Prune, Strip Overlap, Chroma QP, Queue Reorder, Predictive MCS, Byte Cap and HTS Poke follow Strip Shape and show their values");
+            check(std::none_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){
+                      return r.id=="Fast Encode"||r.id=="Strip Profile"||r.id=="RDO Skip"||
+                             r.id=="Strip Shape"||r.id=="Loop Filter"||r.id=="Strip Geom"||
+                             r.id=="Search Prune"||r.id=="Strip Overlap"||r.id=="Chroma QP"||
+                             r.id=="Early Strip";}),
+                  "deleted geometry rows absent from menu (run 88)");
+            check(std::any_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){return r.id=="Diagnostics";}),
+                  "Diagnostics profile remains");
             // Profile apply expands to the underlying setters, only
             // where a value changes; CUSTOM is a no-op. The fake
             // encoder's state does not move, so counts are against
@@ -366,36 +302,13 @@ int main() {
             // MILD and Overlap 8 already hold), Diagnostics SHADOW
             // adds E2E LOG only, Diagnostics OFF flips the four
             // shadows (E2E already OFF).
-            encoder.calls=0; controls.apply("Fast Encode",1,now);
-            check(encoder.calls==0,"Fast Encode ON already holding asks for nothing");
-            encoder.calls=0; controls.apply("Fast Encode",0,now);
-            check(encoder.calls==4,"Fast Encode OFF asks all four underlying rows");
-            encoder.calls=0; controls.apply("Strip Profile",3,now);
-            check(encoder.calls==0,"Strip Profile CUSTOM asks for nothing");
-            encoder.calls=0; controls.apply("Strip Profile",1,now);
-            check(encoder.calls==1 && encoder.last==1,"Strip Profile MILD asks only the rows that change");
             encoder.calls=0; controls.apply("Diagnostics",1,now);
             check(encoder.calls==1 && encoder.last==1,"Diagnostics SHADOW adds E2E LOG to four holding shadows");
             encoder.calls=0; controls.apply("Diagnostics",0,now);
             check(encoder.calls==4,"Diagnostics OFF asks the four shadows off");
             encoder.calls=0;
-            controls.apply("Loop Filter",1,now);
-            check(encoder.calls==1 && encoder.last==1,"Loop Filter asks the encoder for on/off");
-            encoder.calls=0;
             controls.apply("HTS Poke",2240,now);
             check(encoder.calls==1 && encoder.last==2240,"HTS Poke asks the encoder for the HTS");
-            encoder.calls=0;
-            controls.apply("Strip Geom",1,now);
-            check(encoder.calls==1 && encoder.last==1,"Strip Geom asks the encoder for the profile");
-            encoder.calls=0;
-            controls.apply("Search Prune",2,now);
-            check(encoder.calls==1 && encoder.last==2,"Search Prune asks the encoder for the profile");
-            encoder.calls=0;
-            controls.apply("Strip Overlap",0,now);
-            check(encoder.calls==1 && encoder.last==0,"Strip Overlap asks the encoder for the profile");
-            encoder.calls=0;
-            controls.apply("Chroma QP",1,now);
-            check(encoder.calls==1 && encoder.last==1,"Chroma QP asks the encoder for the profile");
             encoder.calls=0;
             controls.apply("Queue Reorder",1,now);
             check(encoder.calls==1 && encoder.last==1,"Queue Reorder asks the encoder for SHADOW");

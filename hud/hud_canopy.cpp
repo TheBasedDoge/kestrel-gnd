@@ -968,7 +968,7 @@ void OSD::draw_canopy_hud(const CanopyIn& in) {
         if (in.mbps > 0.05f && in.link_mbps > 0.05f)
             snprintf(rate, sizeof(rate), "%.1f/%.1fMbps", in.mbps, in.link_mbps);
         else if (in.mbps > 0.05f)     snprintf(rate, sizeof(rate), "%.1fMbps", in.mbps);
-        if (in.have_lat)              snprintf(lat, sizeof(lat), "%.0fms", in.lat_med_ms);
+        if (in.have_lat)              snprintf(lat, sizeof(lat), "%.0fms s0", in.lat_med_ms);  // strip-0 gauge, excl scanout
         // Each slice's own latency, top first, in every frame mode.
         if (in.lat_nslices >= 2) {
             // Each slice, top to bottom: 23|27ms, 22|24|26ms.

@@ -108,10 +108,9 @@ namespace display {
 inline constexpr double kSevereTearMarginUs = -8000;
 
 // Span-derived target: clamp(span_p95 - allowance, base, cap).
-inline constexpr double kSpanTargetAllowanceUs = 4000;
-inline constexpr double kSpanTargetMinUs = 4000;
-inline constexpr double kSpanTargetMaxUs = 8000;
-inline constexpr double kSpanTargetStepUs = 500;
+// Span Target pricing deleted run 88 (inferred setpoint on EWMA
+// span, same family as deleted Phase AUTO); trip criterion and
+// span distribution (measurement) remain.
 // Samples before the p95 means anything (~2 s at 60 fps).
 inline constexpr size_t kSpanTargetMinSamples = 120;
 
@@ -277,15 +276,6 @@ class SpanDistribution {
     std::deque<double> samples_;
 };
 
-// The derived target for a span p95, quantised to 0.5 ms.
-// -1 with no usable p95 (the walk's level stands).
-inline double span_derived_target_us(double span_p95_us) {
-    if (span_p95_us < 0) return -1;
-    const double raw = std::clamp(span_p95_us - kSpanTargetAllowanceUs,
-                                  kSpanTargetMinUs, kSpanTargetMaxUs);
-    return std::round(raw / kSpanTargetStepUs) * kSpanTargetStepUs;
-}
-
 // Phase Target dial (header point 3): -6..+8 ms, 1 ms steps.
 // 0 is today (Front Phase OFF), +3 is Front Phase ON.
 inline constexpr int kPhaseTargetMinMs = -6;
@@ -300,30 +290,17 @@ inline int clamp_phase_target_ms(int ms) {
     return std::clamp(ms, kPhaseTargetMinMs, kPhaseTargetMaxMs);
 }
 
-// Stored-setting migration: an explicit phase_target_ms always
-// wins (0 included - the user turned the dial back to today);
-// with none stored, a legacy front_phase=1 becomes +3 and
-// anything else 0, so an upgraded unit flies the phase it had.
-inline int resolve_phase_target_ms(bool stored_present, int stored_ms,
-                                   bool legacy_front_phase_on) {
-    if (stored_present) return clamp_phase_target_ms(stored_ms);
-    return legacy_front_phase_on ? kPhaseTargetLegacyOnMs : 0;
-}
+// Phase dial is session-only bench override run 88: persisted
+// phase_target_ms/front_phase tombstone-rewritten to 0 at startup
+// (base/prune88.hpp); no stored migration honoured.
 
-// The live beam target: the walk's level, raised to the span-
-// derived value only while Span Target is on and the mode is not
-// TEAR front-buffer; plus the Phase Target dial only in TEAR front
-// mode, clamped to 0.5..14 ms. Dial 0 with Span Target off (the
-// defaults) is the level exactly - today's behaviour, in every mode.
-inline double effective_beam_target_us(double level_us, bool span_target_on,
-                                       double span_p95_us,
+// The live beam target: the slack-floor walk's level, plus the
+// session bench Phase dial only in TEAR front mode, clamped to
+// 0.5..14 ms. Dial 0 is the level exactly - today's behaviour.
+inline double effective_beam_target_us(double level_us,
                                        bool front_tear = false,
                                        int phase_target_ms = 0) {
     double target = level_us;
-    if (span_target_on && !front_tear) {
-        const double derived = span_derived_target_us(span_p95_us);
-        if (derived >= 0) target = std::max(target, derived);
-    }
     if (front_tear && phase_target_ms != 0)
         target = std::clamp(target + clamp_phase_target_ms(phase_target_ms) * 1000.0,
                             kPhaseTargetEffMinUs, kPhaseTargetEffMaxUs);

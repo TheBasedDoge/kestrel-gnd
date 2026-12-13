@@ -62,7 +62,7 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock %d MHz "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d fast-encode %s strip-profile %s diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d fast-encode %s strip-profile %s geometry %s codec-scope both-ends(gnd-decoder+air-encoder) diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(),
@@ -77,6 +77,14 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            // alone; custom = set individually.
            air::fast_encode_name(air::fast_encode_profile(rdo_skip.load(), search_prune.load(), loop_filter.load(), chroma_qp.load())),
            air::strip_profile_name(air::strip_profile(strip_geom.load(), strip_shape.load(), strip_overlap.load())),
+           // Run 88 transition evidence: commanded standard tuple;
+           // air record is running truth (coded heights there).
+           (strips.load()==4 && strip_geom.load()==0 && strip_shape.load()==0 &&
+            strip_overlap.load()==0 && loop_filter.load()==1 && rdo_skip.load()==0 &&
+            search_prune.load()==0 && chroma_qp.load()==0 &&
+            early_strip_frac.load()==650 && debug540.load()==0)
+               ? "standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16)"
+               : "NONSTANDARD-or-strips!=4",
            air::diagnostics_name(air::diagnostics_profile(queue_reorder.load(), predict_mcs.load(), byte_cap.load(), decode_defer.load(), e2e_ts.load())),
            // Run 45: a whole-picture DVR window runs without strips
            // or beam racing - the latency lines above it must not

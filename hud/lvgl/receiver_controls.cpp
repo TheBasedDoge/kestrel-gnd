@@ -107,7 +107,11 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         const auto& v = video_modes_[i];
         const bool runs = air::video_mode_offered(u.modes_said, u.video_modes, u.features, i, v.need, v.listed_only);
         offered += runs;
-        if (runs || i == c.video_mode) modes.push_back({i, v.name});
+        // 540p dropped (run 88): never offered; listed only if it is
+        // somehow the running mode, so the row can name it and the
+        // pilot can pick away from it.
+        const bool is540 = v.name.rfind("540p", 0) == 0;
+        if ((runs && !is540) || i == c.video_mode) modes.push_back({i, v.name});
     }
     // A list of one (a P1 Air whose sensor driver has no 720p modes) is a
     // reading: nothing else to pick.
@@ -122,42 +126,22 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Strips: only where both ends can (the feature bit), not listed otherwise.
     if(linked && (u.features & air::kFeatStrips))
         choice("Strips",e.strips,true,true,table(air::kArStripsVals,air::kArStripsLabels,air::kArStripsCount));
-    // Early Strip: only where the air unit takes it live (its info's earlyfrac=1).
-    if(linked && u.early_frac)
-        choice("Early Strip",e.early_strip_frac,true,true,table(air::kArEarlyFracVals,air::kArEarlyFracLabels,air::kArEarlyFracCount));
     // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
     if(linked && u.ring_cap)
         choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
     // Bitrate Share: only where the air unit takes it live (bitrateshare=1).
     if(linked && u.bitrate_share)
         choice("Bitrate Share",e.bitrate_share,true,true,table(air::kArShareVals,air::kArShareLabels,air::kArShareCount));
-    // Binning Filter: only where the air unit takes it live (binningfilter=1).
-    if(linked && u.binning_filter)
-        choice("Binning Filter",e.binning_filter,true,true,table(air::kArBinningVals,air::kArBinningLabels,air::kArBinningCount));
-    // Codec Clock: only where the air unit takes it live (codecclock=1).
-    if(linked && u.codec_clock)
+    // Codec Clock KEPT (run 88): one setting, both ends - ground
+    // decoder (wave5 parameter) + air encoder (codecclock=1).
+    // No separate decoder-only actuation. DEFAULT/500 only.
+    if(linked && u.codec_clock) {
         choice("Codec Clock",e.codec_clock,true,true,table(air::kArCodecClockVals,air::kArCodecClockLabels,air::kArCodecClockCount));
-    // RDO Skip: only where the air unit takes it (rdoskip=1).
-    if(linked && u.rdo_skip)
-        choice("RDO Skip",e.rdo_skip,true,true,table(air::kArRdoSkipVals,air::kArRdoSkipLabels,air::kArRdoSkipCount));
-    // Strip Shape: only where the air unit takes it live (stripshape=1).
-    if(linked && u.strip_shape)
-        choice("Strip Shape",e.strip_shape,true,true,table(air::kArStripShapeVals,air::kArStripShapeLabels,air::kArStripShapeCount));
-    // Loop Filter: only where the air unit takes it (loopfilter=1).
-    if(linked && u.loop_filter)
-        choice("Loop Filter",e.loop_filter,true,true,table(air::kArLoopFilterVals,air::kArLoopFilterLabels,air::kArLoopFilterCount));
-    // Strip Geom: only where the air unit takes it (stripgeom=1).
-    if(linked && u.strip_geom)
-        choice("Strip Geom",e.strip_geom,true,true,table(air::kArStripGeomVals,air::kArStripGeomLabels,air::kArStripGeomCount));
-    // Search Prune: only where the air unit takes it (searchprune=1).
-    if(linked && u.search_prune)
-        choice("Search Prune",e.search_prune,true,true,table(air::kArSearchPruneVals,air::kArSearchPruneLabels,air::kArSearchPruneCount));
-    // Strip Overlap: only where the air unit takes it (stripoverlap=1).
-    if(linked && u.strip_overlap)
-        choice("Strip Overlap",e.strip_overlap,true,true,table(air::kArStripOverlapVals,air::kArStripOverlapLabels,air::kArStripOverlapCount));
-    // Chroma QP: only where the air unit takes it (chromaqp=1).
-    if(linked && u.chroma_qp)
-        choice("Chroma QP",e.chroma_qp,true,true,table(air::kArChromaQpVals,air::kArChromaQpLabels,air::kArChromaQpCount));
+        if(controls_["Codec Clock"].enabled)
+            controls_["Codec Clock"].reason = e.codec_clock == 500 ?
+                "500 MHz BOTH ends (goggle decoder + air encoder), persisted loud: bench ceiling, thermal ok, span win unmeasured, Early Strip floor rises (fixed 65% margin assumed - judge forced submits/seam, not span). 600 gated out; 100 C reverts that end to 300." :
+                "DEFAULT bootloader rate both ends (goggle decoder + air encoder). 500 is the bench ceiling (thermal ok, span win unmeasured, raises Early Strip stale-row floor); 600 gated out (noise/black on device).";
+    }
     // Queue Reorder: only where the air unit takes it (qreorder=1).
     if(linked && u.queue_reorder)
         choice("Queue Reorder",e.queue_reorder,true,true,table(air::kArQueueReorderVals,air::kArQueueReorderLabels,air::kArQueueReorderCount));
@@ -189,24 +173,6 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // they match no profile). Each listed only where the air unit
     // takes every underlying row it would set; Decode Defer and
     // E2E Timestamps are ground-only and always available.
-    if(linked && u.rdo_skip && u.search_prune && u.loop_filter && u.chroma_qp) {
-        choice("Fast Encode",
-               air::fast_encode_profile(e.rdo_skip,e.search_prune,e.loop_filter,e.chroma_qp),
-               true,true,table(air::kArFastEncodeVals,air::kArFastEncodeLabels,air::kArFastEncodeCount));
-        if(controls_["Fast Encode"].enabled)
-            controls_["Fast Encode"].reason=
-                "ON sets RDO Skip ON, Search Prune BOTH, Loop Filter OFF, Chroma QP +12; "
-                "OFF restores today's values. CUSTOM: the rows below were set individually.";
-    }
-    if(linked && u.strip_geom && u.strip_shape && u.strip_overlap) {
-        choice("Strip Profile",
-               air::strip_profile(e.strip_geom,e.strip_shape,e.strip_overlap),
-               true,true,table(air::kArStripProfileVals,air::kArStripProfileLabels,air::kArStripProfileCount));
-        if(controls_["Strip Profile"].enabled)
-            controls_["Strip Profile"].reason=
-                "MILD sets Strip Geom FRONT1, Strip Shape MILD, Strip Overlap 8; STRONG sets "
-                "FRONT2, STRONG, 8; CURRENT restores today's values. CUSTOM: set individually.";
-    }
     if(linked && u.queue_reorder && u.predict_mcs && u.byte_cap) {
         choice("Diagnostics",
                air::diagnostics_profile(e.queue_reorder,e.predict_mcs,e.byte_cap,e.decode_defer,e.e2e_ts),
@@ -224,17 +190,6 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         choice("HTS Poke",e.hts_poke,true,true,table(air::kArHtsPokeVals,air::kArHtsPokeLabels,air::kArHtsPokeCount));
         if(controls_["HTS Poke"].enabled)
             controls_["HTS Poke"].reason="Bench poke: Camera Lock must be OFF. 2240 is normal.";
-    }
-    // Binned 544: only where the air unit takes it (binned544=1).
-    if(linked && u.binned544)
-        choice("Binned 544",e.binned544,true,true,table(air::kArBinned544Vals,air::kArBinned544Labels,air::kArBinned544Count));
-    // TEMPORARY debug540 rows: only where the air unit takes them
-    // (debug540=1). Each row edits its field of the packed value.
-    if(linked && u.debug540) {
-        choice("540 Debug",e.debug540&7,true,true,table(air::kArDebug540Vals,air::kArDebug540Labels,air::kArDebug540Count));
-        choice("Scaler Ratio",(e.debug540>>3)&3,true,true,table(air::kArScalerRatioVals,air::kArScalerRatioLabels,air::kArScalerRatioCount));
-        choice("Scaler Enable",(e.debug540>>5)&3,true,true,table(air::kArScalerEnableVals,air::kArScalerEnableLabels,air::kArScalerEnableCount));
-        choice("Scaler Out",(e.debug540>>7)&3,true,true,table(air::kArScalerOutVals,air::kArScalerOutLabels,air::kArScalerOutCount));
     }
     // Race Mode: always listed and editable (OFF must be reachable
     // before/without a link); actuation needs race=1, and the reason
@@ -311,45 +266,14 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     if(id=="bind") {ground_.bind();return "Binding requested";}
     if(id=="Max Bitrate") encoder_.set_max_bitrate(value);
     else if(id=="Strips") encoder_.set_strips(value);
-    else if(id=="Early Strip") encoder_.set_early_strip_frac(value);
     else if(id=="Ring Cap") encoder_.set_ring_cap(value);
     else if(id=="Bitrate Share") encoder_.set_bitrate_share(value);
-    else if(id=="Binning Filter") encoder_.set_binning_filter(value);
     else if(id=="Codec Clock") encoder_.set_codec_clock(value);
-    else if(id=="RDO Skip") encoder_.set_rdo_skip(value);
-    else if(id=="Strip Shape") encoder_.set_strip_shape(value);
-    else if(id=="Loop Filter") encoder_.set_loop_filter(value);
-    else if(id=="Strip Geom") encoder_.set_strip_geom(value);
-    else if(id=="Search Prune") encoder_.set_search_prune(value);
-    else if(id=="Strip Overlap") encoder_.set_strip_overlap(value);
-    else if(id=="Chroma QP") encoder_.set_chroma_qp(value);
     else if(id=="Queue Reorder") encoder_.set_queue_reorder(value);
     else if(id=="Predictive MCS") encoder_.set_predict_mcs(value);
     else if(id=="Byte Cap") encoder_.set_byte_cap(value);
     else if(id=="Decode Defer") encoder_.set_decode_defer(value);
     else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
-    // Grouped profiles (run 71): expand to the underlying rows'
-    // existing setters, only where the value actually changes (a
-    // recreate row already at its tuple value must not recreate
-    // again). CUSTOM is individual control: applying it is a
-    // no-op, the rows below keep whatever they hold.
-    else if(id=="Fast Encode") {
-        if(value==0 || value==1) {
-            const auto e=encoder_.state(); const auto& t=air::kFastEncodeTuples[value];
-            if(e.rdo_skip!=t.rdo_skip) encoder_.set_rdo_skip(t.rdo_skip);
-            if(e.search_prune!=t.search_prune) encoder_.set_search_prune(t.search_prune);
-            if(e.loop_filter!=t.loop_filter) encoder_.set_loop_filter(t.loop_filter);
-            if(e.chroma_qp!=t.chroma_qp) encoder_.set_chroma_qp(t.chroma_qp);
-        }
-    }
-    else if(id=="Strip Profile") {
-        if(value>=0 && value<=2) {
-            const auto e=encoder_.state(); const auto& t=air::kStripTuples[value];
-            if(e.strip_geom!=t.strip_geom) encoder_.set_strip_geom(t.strip_geom);
-            if(e.strip_shape!=t.strip_shape) encoder_.set_strip_shape(t.strip_shape);
-            if(e.strip_overlap!=t.strip_overlap) encoder_.set_strip_overlap(t.strip_overlap);
-        }
-    }
     else if(id=="Diagnostics") {
         if(value==0 || value==1) {
             const auto e=encoder_.state();
@@ -364,12 +288,6 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
         }
     }
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
-    else if(id=="Binned 544") encoder_.set_binned544(value);
-    // TEMPORARY debug540: merge the row's field into the packed value.
-    else if(id=="540 Debug") encoder_.set_debug540((encoder_.state().debug540&~7)|(value&7));
-    else if(id=="Scaler Ratio") encoder_.set_debug540((encoder_.state().debug540&~(3<<3))|((value&3)<<3));
-    else if(id=="Scaler Enable") encoder_.set_debug540((encoder_.state().debug540&~(3<<5))|((value&3)<<5));
-    else if(id=="Scaler Out") encoder_.set_debug540((encoder_.state().debug540&~(3<<7))|((value&3)<<7));
     else if(id=="Race Mode") encoder_.set_race_mode(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);

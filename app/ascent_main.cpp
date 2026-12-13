@@ -10,6 +10,7 @@
 #include "dvr/format_card.hpp"
 #include "display/settings.hpp"
 #include "display/span_target.hpp"
+#include "base/prune88.hpp"
 #include "platform/software.hpp"
 #include "platform/native_panel.hpp"
 #include "bsp/bsp.hpp"
@@ -234,6 +235,60 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.platform.display_hz = mode.current.hz;
         o.platform.display_width = mode.current.width();
         zones::load(settings);
+        // Run 88 tombstone migration (base/prune88.hpp): deleted
+        // geometry/encoder/540/AUTO/Span-Target persisted values
+        // loudly rewritten to standard BEFORE link config is read
+        // or anything sent; standard tuple then sent explicitly at
+        // link-up (88a) so an air unit holding MILD/STRONG/Fast is
+        // driven standard. Codec Clock kept: 500 honoured loud,
+        // 600/300/400 -> DEFAULT loud. Phase dial session-only.
+        int session_phase_ms = 0;
+        {
+            prune88::Stored s;
+            s.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
+            s.binning_filter=settings.get(radio::setting::ar8030_binning_filter);
+            s.codec_clock=settings.get(radio::setting::ar8030_codec_clock);
+            s.rdo_skip=settings.get(radio::setting::ar8030_rdo_skip);
+            s.strip_shape=settings.get(radio::setting::ar8030_strip_shape);
+            s.loop_filter=settings.get(radio::setting::ar8030_loop_filter);
+            s.strip_geom=settings.get(radio::setting::ar8030_strip_geom);
+            s.search_prune=settings.get(radio::setting::ar8030_search_prune);
+            s.strip_overlap=settings.get(radio::setting::ar8030_strip_overlap);
+            s.chroma_qp=settings.get(radio::setting::ar8030_chroma_qp);
+            s.binned544=settings.get(radio::setting::ar8030_binned544);
+            s.debug540=settings.get(radio::setting::ar8030_debug540);
+            s.phase_auto=settings.get(display::setting::phase_auto);
+            s.span_target=settings.get(display::setting::span_target);
+            s.slack_floor_us=settings.get(display::setting::slack_floor_us);
+            s.phase_target_ms=settings.get(display::setting::phase_target_ms);
+            s.front_phase=settings.get(display::setting::front_phase);
+            const auto r = prune88::resolve(s);
+            auto rw=[&](const char* key,int old,int now,auto setting){
+                if(old!=now){settings.set(setting,now);
+                    printf("run88 prune: %s stored %d -> %d (deleted/fixed, tombstone)\n",key,old,now);}};
+            rw("ar8030_early_strip_frac",s.early_strip_frac,r.value.early_strip_frac,radio::setting::ar8030_early_strip_frac);
+            rw("ar8030_binning_filter",s.binning_filter,r.value.binning_filter,radio::setting::ar8030_binning_filter);
+            rw("ar8030_codec_clock",s.codec_clock,r.value.codec_clock,radio::setting::ar8030_codec_clock);
+            rw("ar8030_rdo_skip",s.rdo_skip,r.value.rdo_skip,radio::setting::ar8030_rdo_skip);
+            rw("ar8030_strip_shape",s.strip_shape,r.value.strip_shape,radio::setting::ar8030_strip_shape);
+            rw("ar8030_loop_filter",s.loop_filter,r.value.loop_filter,radio::setting::ar8030_loop_filter);
+            rw("ar8030_strip_geom",s.strip_geom,r.value.strip_geom,radio::setting::ar8030_strip_geom);
+            rw("ar8030_search_prune",s.search_prune,r.value.search_prune,radio::setting::ar8030_search_prune);
+            rw("ar8030_strip_overlap",s.strip_overlap,r.value.strip_overlap,radio::setting::ar8030_strip_overlap);
+            rw("ar8030_chroma_qp",s.chroma_qp,r.value.chroma_qp,radio::setting::ar8030_chroma_qp);
+            rw("ar8030_binned544",s.binned544,r.value.binned544,radio::setting::ar8030_binned544);
+            rw("ar8030_debug540",s.debug540,r.value.debug540,radio::setting::ar8030_debug540);
+            rw("phase_auto",s.phase_auto,r.value.phase_auto,display::setting::phase_auto);
+            rw("span_target",s.span_target,r.value.span_target,display::setting::span_target);
+            rw("slack_floor_us",s.slack_floor_us,r.value.slack_floor_us,display::setting::slack_floor_us);
+            rw("phase_target_ms",s.phase_target_ms,r.value.phase_target_ms,display::setting::phase_target_ms);
+            rw("front_phase",s.front_phase,r.value.front_phase,display::setting::front_phase);
+            if(r.rewrites) settings.flush();
+            if(r.codec_loud)
+                printf("run88 codec clock: persisted 500 MHz honoured LOUD both ends (goggle decoder + air encoder); bench ceiling, thermal ok, span win unmeasured, Early floor rises vs fixed 65%%\n");
+            printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap16 loop-on row-bits early650fixed; strips=%d (geometry claim needs 4)\n",
+                   r.rewrites, settings.get(radio::setting::ar8030_strips));
+        }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
@@ -343,36 +398,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // target. Applies live - raising it above the current target
         // raises the target at once; lowering it only permits future
         // earned step-downs.
-        receiver.screen->set_slack_floor_us(settings.get(display::setting::slack_floor_us));
-        // Span Target (saved setting, default off): beam target from
-        // the measured span p95. Applies live within a second.
-        receiver.screen->set_span_target(settings.get(display::setting::span_target) != 0);
-        // Phase Target (saved setting, default 0 = today): TEAR
-        // front beam target dial -6..+8 ms, replacing Front
-        // Phase. Migration: no phase_target_ms stored yet, a
-        // legacy front_phase=1 becomes +3 (its exact behaviour)
-        // and the resolved value is written back, so the dial
-        // the menu shows is the phase that runs; an explicit
-        // stored dial always wins. Applies live within a second.
-        {
-            const bool stored = !settings.text(display::setting::phase_target_ms).empty();
-            const int phase_ms = display::resolve_phase_target_ms(
-                stored, settings.get(display::setting::phase_target_ms),
-                settings.get(display::setting::front_phase) != 0);
-            if (!stored) {
-                settings.set(display::setting::phase_target_ms, phase_ms);
-                settings.flush();
-                if (phase_ms != 0)
-                    printf("display: phase target %+d ms (migrated from stored Front Phase ON)\n", phase_ms);
-            }
-            receiver.screen->set_phase_target_ms(phase_ms);
-        }
-        // Phase AUTO (saved setting, default MANUAL = today):
-        // margin-regulator absolute TEAR target from span p95 +
-        // margin tail (display/phase_auto.hpp). The manual dial above
-        // stays stored and resumes when AUTO is switched off.
-        receiver.screen->set_phase_auto(
-            settings.get(display::setting::phase_auto) != 0);
+        receiver.screen->set_slack_floor_us(4000);  // sub-4 floors deleted run 88 (540 dropped)
+        // Phase Target: session-only bench override (run 88),
+        // default 0 every power cycle; persisted dial tombstone-
+        // rewritten above. Escape-zone extremes labelled in menu.
+        receiver.screen->set_phase_target_ms(session_phase_ms);
         // Estimator: CURRENT only (LSQ deleted run 87).
         if(settings.get(display::setting::estimator_mode)!=0){settings.set(display::setting::estimator_mode,0);settings.flush();printf("display: estimator LSQ stored - deleted, rewritten CURRENT (run 87)\n");}
         receiver.screen->set_estimator_mode(0);
@@ -667,51 +697,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_commit_lead_us(2000);
                 return std::string("Commit lead fixed 2.0 ms internal (run 87 prune; TEAR phase geometry, gated/UI deadline)");
             }
-            if(id=="slack_floor") {
-                const int us = value;
-                if(us != 4000 && us != 3000 && us != 2500 && us != 2000) throw std::runtime_error("Slack floor is 4000, 3000, 2500 or 2000 us");
-                settings.set(display::setting::slack_floor_us, us);
-                settings.flush();
-                receiver.screen->set_slack_floor_us(us);
-                return std::string(us == 4000 ? "Slack floor 4.0 ms - live: today's behaviour, the beam target never steps below 4 ms"
-                                   : us == 3000 ? "Slack floor 3.0 ms - live: the beam target may earn a step to 3.0 ms on a clean, tight link; a late flip still loosens to 6 ms"
-                                   : us == 2500 ? "Slack floor 2.5 ms - live: the beam target may earn steps to 2.5 ms on a clean, tight link; a late flip still loosens to 6 ms"
-                                                : "Slack floor 2.0 ms - live: the beam target may earn steps to 2.0 ms on a clean, tight link; a late flip still loosens to 6 ms");
-            }
-            if(id=="span_target") {
-                const bool on = value != 0;
-                settings.set(display::setting::span_target, on ? 1 : 0);
-                settings.flush();
-                receiver.screen->set_span_target(on);
-                return std::string(on ? "Span target on - live within 1 s: gated beam target from span p95 (clamp 4-8 ms), ignored in TEAR front mode"
-                                      : "Span target off - live within 1 s: today's beam target");
+            if(id=="slack_floor" || id=="span_target" || id=="phase_auto") {
+                return std::string("Deleted run 88: slack floor fixed 4.0 ms, Span Target and Phase AUTO pricing gone");
             }
             if(id=="phase_target") {
                 if(value < display::kPhaseTargetMinMs || value > display::kPhaseTargetMaxMs)
                     throw std::runtime_error("Phase target is -6 to +8 ms in 1 ms steps");
-                settings.set(display::setting::phase_target_ms, value);
-                // Mirror the legacy key for rollback builds: 1
-                // only at +3, the old Front Phase ON exactly.
-                settings.set(display::setting::front_phase,
-                             value == display::kPhaseTargetLegacyOnMs ? 1 : 0);
-                settings.flush();
+                session_phase_ms = value;  // session-only, never persisted (run 88)
                 receiver.screen->set_phase_target_ms(value);
-                return std::string(value == 0 ? "Phase target 0 ms - live within 1 s: today's TEAR front phase"
-                                   : value == display::kPhaseTargetLegacyOnMs
-                                       ? "Phase target +3 ms - live within 1 s: TEAR front beam target +3 ms, strip 0 earlier (the old Front Phase ON), watch pic margin p50/min, severe, degraded duty"
-                                       : "Phase target " + std::string(value > 0 ? "+" : "") + std::to_string(value) +
-                                         " ms - live within 1 s: TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 " +
-                                         (value > 0 ? "earlier, margin up, latency up" : "later, margin down, latency down") +
-                                         "; watch pic margin p50/min, severe, degraded duty - aim margin p50 +3..+5 ms");
-            }
-            if(id=="phase_auto") {
-                if(value != 0 && value != 1) throw std::runtime_error("Phase AUTO is MANUAL or AUTO");
-                settings.set(display::setting::phase_auto, value);
-                settings.flush();
-                receiver.screen->set_phase_auto(value != 0);
-                return std::string(value
-                    ? "Phase AUTO on - live within 1 s: margin regulator computes the TEAR setpoint from span p95 + margin tail, slew-limited, frozen in ACQUIRE; use Fast Settle SCHED + CURRENT, Camera Lock off; watch phase-auto on the screen lock log"
-                    : "Phase AUTO off - manual Phase Target dial resumes within 1 s");
+                return std::string("Phase target (bench, session-only) ") +
+                    (value > 0 ? "+" : "") + std::to_string(value) +
+                    " ms - resets to 0 at power cycle; extremes are escape-zone/non-settling";
             }
             if(id=="estimator") {
                 settings.set(display::setting::estimator_mode,0); settings.flush();
@@ -851,34 +847,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             if (id=="Video Mode") receiver.screen->note_pipeline_config_change(1);
             else if (id=="Codec Clock") receiver.screen->note_pipeline_config_change(2);
             else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
-            else if (id=="Early Strip") receiver.screen->note_pipeline_config_change(4);
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
-            else if (id=="RDO Skip") receiver.screen->note_pipeline_config_change(6);
-            else if (id=="Strip Shape") receiver.screen->note_pipeline_config_change(7);
-            else if (id=="Loop Filter") receiver.screen->note_pipeline_config_change(8);
-            else if (id=="Strip Geom") receiver.screen->note_pipeline_config_change(9);
-            else if (id=="Search Prune") receiver.screen->note_pipeline_config_change(10);
-            else if (id=="Strip Overlap") receiver.screen->note_pipeline_config_change(11);
-            else if (id=="Chroma QP") receiver.screen->note_pipeline_config_change(12);
-            // Grouped profiles expand to underlying rows inside
-            // ReceiverControls::apply, bypassing the per-row ids
-            // above (run 82: Strip Profile MILD mid-flight got NO
-            // config reset - cfgreset stayed 3 while span p95 went
-            // 12.1->15.5 ms, r0->commit 0.4->4.4 ms, presented 2x
-            // 8->73, and switching back never recovered because
-            // every estimator population still straddled the
-            // toggle). Note every underlying code the profile can
-            // move; the bitmask coalesces them into one reset.
-            else if (id=="Strip Profile") {
-                receiver.screen->note_pipeline_config_change(7);
-                receiver.screen->note_pipeline_config_change(9);
-                receiver.screen->note_pipeline_config_change(11);
-            } else if (id=="Fast Encode") {
-                receiver.screen->note_pipeline_config_change(6);
-                receiver.screen->note_pipeline_config_change(8);
-                receiver.screen->note_pipeline_config_change(10);
-                receiver.screen->note_pipeline_config_change(12);
-            }
             return applied;
         };
         if (!o.preferences.empty())
@@ -1066,18 +1035,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             telemetry.connected = state.link.active && state.link.state == gnd::kLinkUp;
             { static bool was_connected=false;
               if(telemetry.connected && !was_connected)
-                { const int auto_on=settings.get(display::setting::phase_auto);
-                  const int settle=settings.get(display::setting::clock_lock_fast_settle);
+                { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
-                  const char* auto_state=!auto_on?"manual":beam!=2?"AUTO-BLOCKED-not-tear":settle!=2?"AUTO-BLOCKED-needs-SCHED":"auto-sched";
-                  printf("link-up settings: beam=%d phase=%+d auto=%d auto-state=%s estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=%d osd=%d commit-lead=%d slack-floor=%d slack-target=%d (commanded/saved; air record follows)\n",
-                  beam, settings.get(display::setting::phase_target_ms),
-                  auto_on, auto_state, settle,
-                  settings.get(display::setting::tear_fallback), settings.get(display::setting::span_target),
+                  const int codec=settings.get(radio::setting::ar8030_codec_clock);
+                  printf("link-up settings: beam=%d phase=%+d(bench-session) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=%d slack-floor=4000fixed slack-target=%d strips=%d early=650fixed codec-clock=%s geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  beam, session_phase_ms, settle,
+                  settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
                   settings.get(display::setting::commit_lead_us),
-                  settings.get(display::setting::slack_floor_us),
-                  settings.get(display::setting::slack_target_us)); }
+                  settings.get(display::setting::slack_target_us),
+                  settings.get(radio::setting::ar8030_strips),
+                  codec==500?"500MHz-LOUD-both-ends(gnd-decoder+air-encoder)":"DEFAULT-both-ends");
+                  printf("phase ownership: CURRENT/SCHED trim owns phase; slack-floor walk + tear-fallback + whole-picture slack-target still move/suspend target; late-fraction shadow owns nothing; AUTO/Span pricing deleted; manual phase session bench only; Camera Lock pruned; air-LSQ constancy only\n"); }
               was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.
             telemetry.mcs = telemetry.connected ? state.link.rx_mcs_val : -1;
@@ -1152,47 +1121,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             commit_lead_control.choices={{2000,"2.0 ms fixed"}};
             auto& slack_floor_control=model.backend.controls["slack_floor"];
             slack_floor_control={}; slack_floor_control.known=true;
-            // Racing at 540p only (run 36): at 1080 the row was a
-            // one-choice 4.0 ms, and with Beam Racing off it does
-            // nothing - disable with the reason in both cases.
-            slack_floor_control.enabled=
-                settings.get(display::setting::beam_race)!=0 && video.height==540;
-            // Sub-4 floors are 540p-only (run 25): at 1080 the span
-            // is 10-12 ms, so a sub-4 beam target is infeasible
-            // geometry. Stored sub-4 values are held at 4.0 until a
-            // 540 picture is running, then applied as stored.
-            {
-                const int stored=settings.get(display::setting::slack_floor_us);
-                const int effective=(video.height==540 || stored>=4000) ? stored : 4000;
-                static int applied_slack_floor=-1;
-                if(effective!=applied_slack_floor) {
-                    applied_slack_floor=effective;
-                    receiver.screen->set_slack_floor_us(effective);
-                }
-                slack_floor_control.value=effective;
-                slack_floor_control.text=effective == 3000 ? "3.0 ms" : effective == 2500 ? "2.5 ms" : effective == 2000 ? "2.0 ms" : "4.0 ms";
-                if(video.height==540)
-                    slack_floor_control.choices={{4000,"4.0 ms"},{3000,"3.0 ms"},{2500,"2.5 ms"},{2000,"2.0 ms"}};
-                else
-                    slack_floor_control.choices={{4000,"4.0 ms"}};
-                if(settings.get(display::setting::beam_race)==0)
-                    slack_floor_control.reason="Slack Floor applies to beam racing only.";
-                else if(video.height!=540)
-                    slack_floor_control.reason="Sub-4 ms floors need a 540p picture running (1080 span is 10-12 ms); 4.0 ms held.";
-            }
-            auto& span_target_control=model.backend.controls["span_target"];
-            span_target_control={}; span_target_control.known=true;
-            // Span Target is gated-mode only (run 25): disabled in
-            // the menu while TEAR is selected, and ignored by the
-            // beam target there regardless (log: ignored-front).
-            span_target_control.enabled=settings.get(display::setting::beam_race)==1;
-            if(!span_target_control.enabled)
-                span_target_control.reason=settings.get(display::setting::beam_race)==2
-                    ? "Span Target applies to gated beam racing only; TEAR ignores it."
-                    : "Span Target applies to gated beam racing only; Beam Racing is off.";
-            span_target_control.value=settings.get(display::setting::span_target);
-            span_target_control.text=span_target_control.value ? "ON" : "OFF";
-            span_target_control.choices={{0,"OFF"},{1,"ON"}};
+            slack_floor_control.enabled=false;
+            slack_floor_control.reason="Fixed 4.0 ms (run 88): sub-4 floors were 540p-only, 540 dropped.";
+            slack_floor_control.value=4000;
+            slack_floor_control.text="4.0 ms fixed";
+            slack_floor_control.choices={{4000,"4.0 ms fixed"}};
             auto& phase_target_control=model.backend.controls["phase_target"];
             phase_target_control={}; phase_target_control.known=true;
             // TEAR front-buffer only (run 36): gated/OFF ignore
@@ -1200,31 +1133,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // instead of looking live (the log already read
             // ignored-gated).
             phase_target_control.enabled=settings.get(display::setting::beam_race)==2;
-            if(!phase_target_control.enabled)
-                phase_target_control.reason="Phase Target applies in TEAR front-buffer mode only.";
-            phase_target_control.value=display::clamp_phase_target_ms(
-                settings.get(display::setting::phase_target_ms));
+            phase_target_control.reason=phase_target_control.enabled ?
+                "BENCH session-only, resets 0 at power cycle; extremes escape-zone/non-settling." :
+                "Phase Target (bench) applies in TEAR front-buffer mode only.";
+            phase_target_control.value=session_phase_ms;
             phase_target_control.text=(phase_target_control.value > 0 ? "+" : "") +
                 std::to_string(phase_target_control.value) + " ms";
             phase_target_control.choices.clear();
             for(int ms=display::kPhaseTargetMinMs; ms<=display::kPhaseTargetMaxMs; ++ms)
                 phase_target_control.choices.push_back(
                     {ms, (ms > 0 ? "+" : "") + std::to_string(ms) + " ms"});
-            auto& phase_auto_control=model.backend.controls["phase_auto"];
-            phase_auto_control={}; phase_auto_control.known=true;
-            phase_auto_control.enabled=true; // run83 MANUAL always reachable
-            phase_auto_control.value=settings.get(display::setting::phase_auto) != 0 ? 1 : 0;
-            { std::string ps=receiver.screen->phase_status();
-              if(!phase_auto_control.value && settings.get(display::setting::beam_race)!=2) phase_auto_control.reason="Phase AUTO applies in TEAR front-buffer mode only.";
-              else if(!ps.empty()) phase_auto_control.reason=ps;
-              phase_auto_control.text=!phase_auto_control.value ? "MANUAL" : (ps.rfind("AUTO BLOCKED",0)==0 ? "AUTO BLOCKED" : "AUTO"); }
-            phase_auto_control.choices={{0,"MANUAL"},{1,"AUTO"}};
-            // While AUTO owns the target the dial row must not look
-            // live: it is stored, ignored, and resumes on MANUAL.
-            if(phase_auto_control.value && phase_target_control.enabled) {
-                phase_target_control.enabled=false;
-                phase_target_control.reason="Phase AUTO owns the TEAR target; switch Phase AUTO to MANUAL to use the dial.";
-            }
             auto& estimator_control=model.backend.controls["estimator"];
             estimator_control={}; estimator_control.known=true; estimator_control.enabled=false; estimator_control.reason="LSQ deleted run 87; CURRENT is the one phase owner.";
             estimator_control.value=0;

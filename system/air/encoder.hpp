@@ -90,9 +90,6 @@ static const int kArStripsCount = 4;
 // whose coded rows land slower (run 38: the air unit also guards the
 // effective value - SCALER/BIN GATE >= 90%, binned/ROW-BIN >= 80% - and
 // logs requested vs effective). A change takes effect at the next picture.
-static const int kArEarlyFracVals[]     = { 0, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950 };
-static const char* kArEarlyFracLabels[] = { "OFF", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%" };
-static const int kArEarlyFracCount = 13;
 // Ring Cap: the age bound on the air unit's packet ring (ar8030_ring_cap_ms;
 // OFF: today's depth-only bound, some four pictures). 8 ms first: 4 ms can
 // pause on normal TDD jitter and cost frame rate. A kestrel-air that says
@@ -112,9 +109,6 @@ static const int kArShareCount = 4;
 // Binning Filter: the air ISP's binning_filter gate (ar8030_binning_filter;
 // OFF: the scaler 540p output alone, today's behaviour). A kestrel-air that
 // says binningfilter=1 in its info takes it live.
-static const int kArBinningVals[]     = { 0, 1 };
-static const char* kArBinningLabels[] = { "OFF", "ON" };
-static const int kArBinningCount = 2;
 
 // Codec Clock: Wave521C clock both ends (ar8030_codec_clock; DEFAULT:
 // bootloader rate, today's behaviour). 600 MHz GATED OUT run 33:
@@ -122,35 +116,26 @@ static const int kArBinningCount = 2;
 // and restarted; 500 MHz works (goggle SoC ~63 C). Menu offers up
 // to 500; saved/requested 600 clamps to 500 in link/air paths and
 // the kernel parameter refuses >500.
-static const int kArCodecClockVals[]     = { 0, 300, 400, 500 };
-static const char* kArCodecClockLabels[] = { "DEFAULT", "300 MHz", "400 MHz", "500 MHz" };
-static const int kArCodecClockCount = 4;
+static const int kArCodecClockVals[]     = { 0, 500 };
+static const char* kArCodecClockLabels[] = { "DEFAULT", "500 MHz" };
+static const int kArCodecClockCount = 2;
 
 // RDO Skip (run 61): the Wave5 sequence-init rdo_skip bit
 // (ar8030_rdo_skip; OFF: the vendor value, today's behaviour).
 // ON is upstream's default: encode cheaper, more bits at the same
 // QP, RC pays in QP. A change recreates the air encoder channel.
 // Only an air unit that says rdoskip=1 takes it.
-static const int kArRdoSkipVals[]     = { 0, 1 };
-static const char* kArRdoSkipLabels[] = { "OFF", "ON" };
-static const int kArRdoSkipCount = 2;
 // Strip Shape (run 61): per-strip bitrate profile at 4 strips
 // (ar8030_strip_shape; CURRENT: row-proportional exactly, today's
 // behaviour). MILD/STRONG move bits top to bottom at constant
 // total: strip 0 (the beam-race gate) 28.6% -> 21.8%/17.6%.
 // Live. Only an air unit that says stripshape=1 takes it.
-static const int kArStripShapeVals[]     = { 0, 1, 2 };
-static const char* kArStripShapeLabels[] = { "CURRENT", "MILD", "STRONG" };
-static const int kArStripShapeCount = 3;
 // Loop Filter (run 62): the Wave5 HEVC deblocking loop filter
 // (ar8030_loop_filter; ON: today's behaviour exactly, the control
 // untouched air-side; OFF: sequence-init DISABLED, the PPS tells
 // this unit's decoder to skip deblocking too). SAO is already off
 // in the shipped stream either way. A change recreates the air
 // encoder channel. Only an air unit that says loopfilter=1.
-static const int kArLoopFilterVals[]     = { 1, 0 };
-static const char* kArLoopFilterLabels[] = { "ON", "OFF" };
-static const int kArLoopFilterCount = 2;
 // TEMPORARY HTS Poke (run 62): the SC231AI's line length, 2240
 // (normal) down to 1960 in 40 steps, VTS raised air-side to hold
 // 60 fps. Session-only: no setting, 2240 at every start, reset
@@ -166,35 +151,23 @@ static const int kArHtsPokeCount = 8;
 // first; the last strip's coded height grows 264 -> 328 rows. A
 // change recreates the air encoder channel. Only an air unit that
 // says stripgeom=1.
-static const int kArStripGeomVals[]     = { 0, 1, 2 };
-static const char* kArStripGeomLabels[] = { "CURRENT", "FRONT1", "FRONT2" };
-static const int kArStripGeomCount = 3;
 // Search Prune (run 63, stage 1): air encoder search pruning
 // (ar8030_search_prune; CURRENT: vendor search, both controls
 // untouched). MERGE1 caps merge candidates 2->1, TMVP0 turns
 // temporal MV prediction off, BOTH is both. A change recreates
 // the air encoder channel. Only an air unit that says
 // searchprune=1.
-static const int kArSearchPruneVals[]     = { 0, 1, 2, 3 };
-static const char* kArSearchPruneLabels[] = { "CURRENT", "MERGE1", "TMVP0", "BOTH" };
-static const int kArSearchPruneCount = 4;
 // Strip Overlap (run 65): rows coded past each strip join
 // (ar8030_strip_overlap; 16: today exactly, 8: 48 fewer coded rows
 // a picture at 1080p 4 strips, last strip moves too - the seam
 // check is the verdict). A change recreates the air encoder
 // channel. Only an air unit that says stripoverlap=1.
-static const int kArStripOverlapVals[]     = { 0, 1 };
-static const char* kArStripOverlapLabels[] = { "16", "8" };
-static const int kArStripOverlapCount = 2;
 // Chroma QP (run 65): PPS chroma QP offsets (ar8030_chroma_qp;
 // CURRENT: untouched, byte-for-byte). +6/+12 starve chroma; RC
 // re-spends the bits on luma at fixed kbps, so the bench gates on
 // the PPS offset parsed from a DVR capture first. A change
 // recreates the air encoder channel. Only an air unit that says
 // chromaqp=1.
-static const int kArChromaQpVals[]     = { 0, 1, 2 };
-static const char* kArChromaQpLabels[] = { "CURRENT", "+6", "+12" };
-static const int kArChromaQpCount = 3;
 // Queue Reorder (run 66, shadow Q0): OFF is today exactly, SHADOW
 // logs ring-composition snapshots air-side, FIFO untouched. No
 // actuation cell exists in this build. Only qreorder=1.
@@ -251,9 +224,6 @@ static const int kArE2eTsCount = 3;
 // the individual rows could not.
 struct FastEncodeTuple { int rdo_skip, search_prune, loop_filter, chroma_qp; };
 static const FastEncodeTuple kFastEncodeTuples[] = {{0, 0, 1, 0}, {1, 3, 0, 2}};
-static const int kArFastEncodeVals[] = { 0, 1, 2 };
-static const char* kArFastEncodeLabels[] = { "OFF", "ON", "CUSTOM" };
-static const int kArFastEncodeCount = 3;
 static inline int fast_encode_profile(int rdo_skip, int search_prune, int loop_filter, int chroma_qp) {
     for (int i = 0; i < 2; ++i) {
         const FastEncodeTuple& t = kFastEncodeTuples[i];
@@ -264,9 +234,6 @@ static inline int fast_encode_profile(int rdo_skip, int search_prune, int loop_f
 }
 struct StripTuple { int strip_geom, strip_shape, strip_overlap; };
 static const StripTuple kStripTuples[] = {{0, 0, 0}, {1, 1, 1}, {2, 2, 1}};
-static const int kArStripProfileVals[] = { 0, 1, 2, 3 };
-static const char* kArStripProfileLabels[] = { "CURRENT", "MILD", "STRONG", "CUSTOM" };
-static const int kArStripProfileCount = 4;
 static inline int strip_profile(int strip_geom, int strip_shape, int strip_overlap) {
     for (int i = 0; i < 3; ++i) {
         const StripTuple& t = kStripTuples[i];
@@ -302,25 +269,10 @@ static inline const char* diagnostics_name(int profile) {
 // (ar8030_binned544; 0: OFF, the default, the CVISP scaler 960x540;
 // 1: ON, sensor binned at the next 540p selection). Only an air unit
 // that says binned544=1 in its info takes it.
-static const int kArBinned544Vals[]     = { 0, 1 };
-static const char* kArBinned544Labels[] = { "OFF", "ON" };
-static const int kArBinned544Count = 2;
 
 // TEMPORARY debug540 rows (REMOVE with the debug menu): variant and
 // the raw scaler register poke presets. Packed in ar8030_debug540:
 // variant bits 0-2, ratio 3-4, enable 5-6, out-geom 7-8.
-static const int kArDebug540Vals[]        = { 0, 1, 2, 3, 4, 5 };
-static const char* kArDebug540Labels[]    = { "OFF", "SCALER", "BIN GATE", "BINNED 544", "WIDTH-LIE", "ROW-BIN" };
-static const int kArDebug540Count = 6;
-static const int kArScalerRatioVals[]     = { 0, 1, 2, 3 };
-static const char* kArScalerRatioLabels[] = { "TEMPLATE", "1:1", "2:1", "4:1" };
-static const int kArScalerRatioCount = 4;
-static const int kArScalerEnableVals[]     = { 0, 1, 2, 3 };
-static const char* kArScalerEnableLabels[] = { "VENDOR", "PORT0", "NONE", "ALL" };
-static const int kArScalerEnableCount = 4;
-static const int kArScalerOutVals[]     = { 0, 1, 2 };
-static const char* kArScalerOutLabels[] = { "960x540", "1920x1080", "960x544" };
-static const int kArScalerOutCount = 3;
 // The air unit's feature bit (air::UnitState::features) saying both ends can:
 // its kestrel-air sends strips and this goggle joins them (= the radio's
 // Ar8030Link::kAirFeatStrips).

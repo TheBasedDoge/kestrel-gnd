@@ -52,21 +52,12 @@ class PlaneScreen : public hal::FrameSink {
     // or 2000 (display/slack_floor.hpp). Applies live; other screens
     // ignore it.
     virtual void set_slack_floor_us(int) {}
-    // Span Target (Ar9311Screen only): beam target derived from the
-    // measured span p95 (display/span_target.hpp). Off is today's
-    // target. Applies live; other screens ignore it.
-    virtual void set_span_target(bool) {}
     // Phase Target (Ar9311Screen only): TEAR front-buffer mode
     // only, beam target dial -6..+8 ms in 1 ms steps
     // (display/span_target.hpp). 0 is today's target, +3 the
     // old Front Phase toggle ON. Applies live; other screens
     // ignore it.
     virtual void set_phase_target_ms(int) {}
-    // Phase AUTO (Ar9311Screen only, run 77): 0 MANUAL (default,
-    // the dial above), 1 AUTO margin-regulator phase from span
-    // p95 + margin tail (display/phase_auto.hpp). TEAR front
-    // only; applies live; other screens ignore it.
-    virtual void set_phase_auto(bool) {}
     // Estimator (Ar9311Screen only): 0 CURRENT (today's stack),
     // 1 LSQ-4S (4 s least squares over camera timestamps).
     // Applies live; other screens ignore it.

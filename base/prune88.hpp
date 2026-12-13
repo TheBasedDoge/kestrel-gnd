@@ -1,0 +1,89 @@
+#pragma once
+// Run 88 simplification: tombstone migration for deleted controls.
+//
+// Deleted geometry/encoder/540/AUTO/Span-Target surface must not
+// survive as invisible persisted state (the Early 50->65 trap):
+// every deleted key keeps its Setting<> definition (tombstone, so
+// a rollback build reads the rewritten standard value, never the
+// old non-default), and startup resolves stored -> standard here,
+// loudly, before link config is read or anything is sent. The
+// standard values are then sent explicitly at link-up through the
+// retained send paths (88a), driving an air unit still holding a
+// MILD/STRONG/Fast tuple back to standard; send-code/record-field
+// deletion is 88b, after a flown standard air record.
+//
+// Standard geometry (at 4 strips): CURRENT 5/4/4/4, joins
+// 320/576/832, coded 336/288/288/264, overlap 16, row-proportional
+// bits, vendor encoder defaults, Early Strip fixed 650 per mille.
+// Codec Clock is KEPT (Alex): DEFAULT (0) or 500 only; persisted
+// 500 is honoured but loud; 600 (crashes/noise on device) and the
+// unpriced 300/400 cells are loudly rewritten to DEFAULT, never
+// silently clamped to 500. Manual Phase is a session-only bench
+// override: persisted phase_target_ms/front_phase rewrite to 0.
+// Strips count is NOT forced (default 2 vs frozen 4-strip geometry
+// is stated policy: honoured, loud in link-up/record, geometry
+// claims void unless strips=4).
+
+namespace prune88 {
+
+struct Stored {
+    int early_strip_frac = 650;
+    int binning_filter = 0;
+    int codec_clock = 0;
+    int rdo_skip = 0;
+    int strip_shape = 0;
+    int loop_filter = 1;  // polarity: 1 = vendor ON = standard
+    int strip_geom = 0;
+    int search_prune = 0;
+    int strip_overlap = 0;
+    int chroma_qp = 0;
+    int binned544 = 0;
+    int debug540 = 0;
+    int phase_auto = 0;
+    int span_target = 0;
+    int slack_floor_us = 4000;
+    int phase_target_ms = 0;
+    int front_phase = 0;
+};
+
+struct Resolved {
+    Stored value;       // what runs / is sent
+    int rewrites = 0;   // keys whose stored value was non-standard
+    bool codec_loud = false;  // persisted 500 honoured, must be loud
+};
+
+inline Resolved resolve(const Stored& s) {
+    Resolved r;
+    r.value = Stored{};  // standard tuple
+    auto count = [&](int stored, int standard) {
+        if (stored != standard) ++r.rewrites;
+    };
+    count(s.early_strip_frac, 650);
+    count(s.binning_filter, 0);
+    count(s.rdo_skip, 0);
+    count(s.strip_shape, 0);
+    count(s.loop_filter, 1);
+    count(s.strip_geom, 0);
+    count(s.search_prune, 0);
+    count(s.strip_overlap, 0);
+    count(s.chroma_qp, 0);
+    count(s.binned544, 0);
+    count(s.debug540, 0);
+    count(s.phase_auto, 0);
+    count(s.span_target, 0);
+    count(s.slack_floor_us, 4000);
+    count(s.phase_target_ms, 0);
+    count(s.front_phase, 0);
+    // Codec Clock kept: 0 DEFAULT and 500 honoured (500 loud);
+    // anything else (300/400 unpriced, 600 gated, garbage) rewrites
+    // to DEFAULT.
+    if (s.codec_clock == 500) {
+        r.value.codec_clock = 500;
+        r.codec_loud = true;
+    } else if (s.codec_clock != 0) {
+        ++r.rewrites;
+    }
+    return r;
+}
+
+}  // namespace prune88

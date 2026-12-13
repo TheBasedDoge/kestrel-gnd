@@ -297,7 +297,7 @@ if(KESTREL_TESTS)
     kestrel_test(link_view_test hud)
     kestrel_test(power_test)   # system/air/power.hpp: header only
     kestrel_test(span_target_test)   # display/span_target.hpp: header only
-    kestrel_test(phase_auto_test)    # display/phase_auto.hpp: header only
+    kestrel_test(prune88_test)       # base/prune88.hpp: header only
     kestrel_test(panel_period_test)  # display/panel_period.hpp: header only
     kestrel_test(late_fraction_test) # display/late_fraction.hpp: header only
     kestrel_test(strip_phase_test)     # display/strip_phase.hpp: header only

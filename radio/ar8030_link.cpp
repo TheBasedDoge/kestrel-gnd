@@ -66,9 +66,11 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
     }
     // A saved Codec Clock applies to this unit's decoder at start too
     // (the air half goes when its info says codecclock=1).
-    if (codec_clock.load() > 500) {  // run 33 gate: raised rates crash
-        printf("ar8030: codec clock %d MHz saved, 600 MHz gated out - clamped to 500 MHz\n", codec_clock.load());
-        codec_clock = 500;
+    if (codec_clock.load() != 0 && codec_clock.load() != 500) {
+        // Run 88: 600 gated (crash/noise), 300/400 unpriced cells
+        // deleted; never silently clamp 600->500.
+        printf("ar8030: codec clock %d MHz saved - gated/deleted, rewritten DEFAULT (run 88)\n", codec_clock.load());
+        codec_clock = 0;
     }
     decode_defer::codec_clock_mhz().store(codec_clock.load(), std::memory_order_relaxed);
     if (codec_clock.load() > 0) {
@@ -153,10 +155,10 @@ void Ar8030Link::apply(const radio::Command& c) {
         // absent on a unit without the patch, logged, not fatal), the
         // air encoder when its info says codecclock=1, and again when
         // its kestrel-air starts again.
-        codec_clock = a->mhz > 500 ? 500 : a->mhz;  // run 33: 600 gated out
+        codec_clock = (a->mhz == 500) ? 500 : 0;  // run 88: DEFAULT/500 only
         decode_defer::codec_clock_mhz().store(codec_clock.load(), std::memory_order_relaxed);
-        if (a->mhz > 500)
-            printf("ar8030: codec clock %d MHz requested, 600 MHz gated out - clamped to 500 MHz\n", a->mhz);
+        if (a->mhz != 0 && a->mhz != 500)
+            printf("ar8030: codec clock %d MHz requested - gated/deleted, DEFAULT applied (run 88)\n", a->mhz);
         if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
             fprintf(f, "%d\n", codec_clock.load());
             if (fclose(f) != 0)
