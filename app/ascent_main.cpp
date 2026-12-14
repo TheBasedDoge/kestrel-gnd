@@ -337,6 +337,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
+        o.link.air_logs=settings.get(hud::setting::hud_debug);
+        sd_log::init(settings.get(dvr::setting::dvr_dir));
+        sd_log::set_enabled(o.link.air_logs);
+        printf("debug info startup %s: SD log init+enabled, air logs commanded at link-up\n",o.link.air_logs?"ON":"OFF");
         o.link.tdd_phase=0;  // TDD Phase retired (run 25): stored value ignored
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
@@ -1062,12 +1066,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     const int cc_retained=decode_defer::codec_clock_retained().load();
                     const int cc=std::max({cc_cmd,cc_actual>300?cc_actual:0,cc_retained});  // DEFAULT retained raised still thermal-watched
                     const bool temp_ok=telemetry.cpu_temperature_x100>0;
+                    if(soak.reverted() && cc_actual>300) soak.reset_latch();  // re-pick generation: hot re-raise re-reverts
                     switch(soak.tick(cc,temp_ok,temp_ok?telemetry.cpu_temperature_x100:0)) {
                     case ThermalSoak::Action::Revert:
                         { bool ok=false; int rb=-1;
                           if(FILE *f=fopen("/sys/module/wave5/parameters/codec_clock_mhz","w")) { fprintf(f,"300\n"); ok=fclose(f)==0; }
                           if(ok) if(FILE *rf=fopen("/sys/module/wave5/parameters/codec_clock_mhz","r")) { if(fscanf(rf,"%d",&rb)!=1) rb=-1; fclose(rf); }
                           decode_defer::codec_clock_actual_mhz().store(ok?rb:-1,std::memory_order_relaxed);
+                          if(!ok||rb!=300) soak.retry_revert();  // refused: retry next tick, never latch silent
                           printf("codec clock goggle %d MHz at %d.%02d C: thermal revert write %s readback %d MHz (re-pick setting to re-apply, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,ok?"ok":"REFUSED actual-unknown",rb,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s()); }
                         break;
                     case ThermalSoak::Action::Log:
@@ -1304,15 +1310,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // The recordings' folder is listed when someone looks at it (the
             // menu or the gallery opens) or a recording starts or is saved,
             // not twice a second from boot.
-            { static uint64_t rec_empty_since=0; static bool rec_empty_warned=false;
+            { static uint64_t rec_empty_since=0; static bool rec_empty_warned=false; static std::string rec_empty_error;
               if(any_recording() && recording.frames==0) {
                   if(!rec_empty_since) rec_empty_since=now;
                   if(!rec_empty_warned && now-rec_empty_since>10000000) {
                       rec_empty_warned=true;
                       printf("dvr: EMPTY RECORDING watchdog - recording 10s frames=0 file=%s mode=%d STOP-only error\n",recording.file.c_str(),int(stream_mode()));
-                      recording.error="Recording empty 10s - no frames written, stop and check storage/link";
+                      rec_empty_error="Recording empty 10s - no frames written, stop and check storage/link";
                   }
-              } else { rec_empty_since=0; if(!any_recording()) rec_empty_warned=false; } }
+              } else { rec_empty_since=0; if(!any_recording()){rec_empty_warned=false;rec_empty_error.clear();} }
+              if(!rec_empty_error.empty() && recording.error.empty()) recording.error=rec_empty_error; }
             const bool browsing=model.menu_open || model.scene==kestrel_ui::SceneMode::GalleryBrowse;
             // OSD Overlay effective state (run 69): the setting,
             // forced on in any UI scene so the menu/gallery are

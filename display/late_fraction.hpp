@@ -141,7 +141,7 @@ struct LateFraction {
         w.fill = window_s > 0 ? double(w.total) / (60.0 * window_s) : 0;
         // Invalid when the window is mostly degraded/link-down
         // time: a diluted fraction prices nothing.
-        w.valid = w.total >= unsigned(30 * window_s) && w.adopted > 0;
+        w.valid = w.total >= unsigned(30 * window_s) && w.adopted > 0 && double(w.missing) <= 0.10 * double(w.total);  // missing-heavy window holds, never drives clamp
         if (!w.total) return w;
         w.late_frac = double(w.late) / double(w.total);
         if (late_adopted) {

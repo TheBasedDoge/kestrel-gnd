@@ -203,6 +203,7 @@ void Ar8030Link::apply(const radio::Command& c) {
                         fclose(rf);
                     }
                     decode_defer::codec_clock_actual_mhz().store(rb, std::memory_order_relaxed);
+                    if (rb == 0 || rb == 300) decode_defer::codec_clock_retained().store(0, std::memory_order_relaxed);
                     printf("ar8030: codec clock goggle %d MHz applied readback %d MHz%s\n",
                            codec_clock_goggle.load(), rb,
                            rb == codec_clock_goggle.load() ? "" : " MISMATCH actual-unknown");

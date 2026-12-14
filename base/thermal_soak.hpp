@@ -57,6 +57,8 @@ struct ThermalSoak {
     // thermal revert has latched.
     int actual_mhz() const { return reverted_ ? 300 : setting_; }
     bool reverted() const { return reverted_; }
+    void retry_revert() { reverted_ = false; }
+    void reset_latch() { reverted_ = false; setting_ = -1; }  // re-pick generation
     int peak_x100() const { return peak_x100_; }
     int raised_s() const { return raised_s_; }
 

@@ -306,8 +306,7 @@ class ClockLock {
             const bool event_switch = event_racing >= 0 && event_ >= 0 &&
                                       event_racing != event_;
             if ((event_switch || !qualified) && std::fabs(innov) > kJumpInnovUs) {
-                history_.clear();
-                jump_correction_us_ = 0;
+                history_.clear();  // preserve in-flight jump pulse
                 if (sched() && estimated_) seed_prior(base_, 40);
                 err_ema_valid_ = false;
             } else if (estimated_ && (!sched() || settle_state_ == AcqState::Track) && !near_edge &&

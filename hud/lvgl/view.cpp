@@ -613,7 +613,7 @@ void View::draw_gallery(lv_layer_t* layer) {
         rect(layer,0,0,width_,height_,theme.ground,.65f);
         rect(layer,int(390*u),int(325*u),int(1140*u),int(430*u),theme.ground,1);
         rect(layer,int(390*u),int(325*u),int(1140*u),int(430*u),theme.accent,1,2);
-        label("EXPORT WITH HUD",440,390,32,theme.text);
+        label(model_.backend.export_message.find("ombin")!=std::string::npos?"COMBINE STRIPS":"EXPORT WITH HUD",440,390,32,theme.text);
         auto name=model_.backend.export_file;
         if(name.size()>64)name=name.substr(0,61)+"...";
         label(name,440,450,24,theme.text);
@@ -622,7 +622,7 @@ void View::draw_gallery(lv_layer_t* layer) {
         rect(layer,int(440*u),int(565*u),int(940*u),int(10*u),theme.quiet,.5f);
         if(progress)rect(layer,int(440*u),int(565*u),int(940*u*progress/100),int(10*u),theme.accent,1);
         label(std::to_string(progress)+"%",1400,580,24,theme.text);
-        label("BACK  Cancel export",440,710,24,theme.text);
+        label(model_.backend.export_message.find("ombin")!=std::string::npos?"BACK  Cancel combine":"BACK  Cancel export",440,710,24,theme.text);
         return;
     }
     if(!model_.gallery_action_name.empty() && model_.gallery_delete_name.empty()) {

@@ -1597,6 +1597,9 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_binned544_) request_setting(CAM_BINNED544, binned544.load());
                 if (air_takes_debug540_) request_setting(CAM_DEBUG540, debug540.load());  // TEMPORARY
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
+                if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
+                request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 ? 40 : race_eff_max_bw());
+                request_setting(CAM_AIR_LOGS, air_logs ? 1 : 0);
                 if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
                     race_send_ = race_rung_.load();
             }
