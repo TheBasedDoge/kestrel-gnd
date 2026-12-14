@@ -294,27 +294,27 @@ int main() {
     {
         struct Golden { int s; double trim, base, drift; };
         const Golden kStd[] = {
-            {29, 84.951423752226006, 198.84381432056003, 32.076915755365334},
-            {59, 204.95142375222599, 237.99125420855535, 97.47120347387667},
-            {89, 324.95142375222599, 272.62871942481161, 90.735992817364746},
-            {119, 320.8088465565753, 277.38800483986608, 36.301001646127411},
-            {149, 269.8088465565753, 254.08977019137581, 9.2369516489240784},
-            {179, 258.79163537581167, 253.47870939699965, 3.6481377727599464},
-            {209, 253.42786032604954, 251.54125450617508, 1.5312627244192119},
-            {239, 251.252315917039, 248.1059630639725, -1.7675412612847141},
-            {269, 252.88993351301181, 251.58682971396803, 1.4417439169039425},
-            {299, 251.05464766940511, 253.28075249633147, 3.8165774481037809}};
+            {29, 84.783818196649491, 198.81934520228853, 32.943542631785967},
+            {59, 204.78381819664949, 237.99383515652212, 99.629235624386936},
+            {89, 324.78381819664946, 262.29837870126653, 94.201590178996341},
+            {119, 326.40097751623506, 277.7129443955215, 40.545736306879554},
+            {149, 272.40097751623506, 254.13687262613593, 11.243774547330831},
+            {179, 259.73892451732075, 253.45452846557433, 4.5953582844800263},
+            {209, 254.03502419609501, 251.52863007833713, 1.9913319092255553},
+            {239, 251.50684007676588, 248.10641349507054, -1.5333912774282363},
+            {269, 252.98566422592955, 251.57245542017333, 1.5598806196654915},
+            {299, 251.10348546619934, 253.2763870607883, 3.8821051164281379}};
         const Golden kFast[] = {
-            {29, 234.62679920536283, 173.78968016012362, 66.506755518266431},
-            {59, 266.6096339276487, 232.19116222923483, 39.36876343700969},
-            {89, 256.300699123301, 246.78329788270034, 9.4718053912657343},
-            {119, 249.12842782899244, 248.68411542717419, 0.4443124018182425},
-            {149, 246.34617187435975, 248.51653813316912, -4.3684456548313753},
-            {179, 255.52880319414351, 252.51578546708524, -2.3785399085309473},
-            {209, 254.12361490989025, 251.43523620920007, -1.8057957192757021},
-            {239, 238.948357614239, 248.06462302562679, -9.1162654113877934},
-            {269, 254.59575439840492, 251.59589354298436, 2.9998608554205566},
-            {299, 259.92717330374143, 253.47573661877223, 11.607739918779115}};
+            {29, 239.55727017329787, 173.96641682803769, 71.055513343871425},
+            {59, 267.57488380072272, 232.22160708116826, 39.82156528019339},
+            {89, 256.17304406084025, 246.7752761028147, 9.3703478153161264},
+            {119, 248.91424325159247, 248.68616219757538, 0.22808105401709325},
+            {149, 246.25874476082629, 248.50031026493619, -4.4467552659077043},
+            {179, 255.48800911853323, 252.50469181636623, -2.2617209380517305},
+            {209, 254.26742476933578, 251.45218097492031, -1.6286402866824936},
+            {239, 238.97799632531056, 248.07380530878518, -9.095808983474635},
+            {269, 254.56174695188443, 251.570408634556, 2.9926438807899829},
+            {299, 259.96727415828536, 253.43388799957373, 11.916763599519763}};
         for (int variant = 0; variant < 2; ++variant) {
             const Golden* g = variant == 1 ? kFast : kStd;
             const double P = 16667;
@@ -322,16 +322,19 @@ int main() {
             std::normal_distribution<double> noise(0, 500);
             display::ClockLock lock(0);
             if (variant == 1) lock.set_settle_mode(1);
-            double slack = 12000, trim = 0;
+            double slack = 12000, trim = 0, prev_trim = 0;
             int gi = 0;
             for (int sec = 0; sec < 300; ++sec) {
                 std::vector<double> xs;
                 for (int i = 0; i < 60; ++i) {
-                    slack += (trim - 250) / 60.0;
+                    // Run96: device ramps trim over the second.
+                    const double tr = prev_trim + (trim - prev_trim) * (i + 0.5) / 60.0;
+                    slack += (tr - 250) / 60.0;
                     slack = std::fmod(slack + P, P);
                     xs.push_back(std::fmod(slack + noise(rng) + P, P));
                 }
                 std::nth_element(xs.begin(), xs.begin() + 30, xs.end());
+                prev_trim = trim;
                 trim = lock.update(sec, xs[30], P);
                 if (gi < 10 && sec == g[gi].s) {
                     CHECK(trim == g[gi].trim && lock.base_ppm() == g[gi].base &&
@@ -616,7 +619,7 @@ int main() {
         std::normal_distribution<double> med_noise(0, 600);
         for (int sec = 0; sec < 10; ++sec)
             lp.update(sec, 4000 + med_noise(rng), 16667, true, 2);
-        CHECK(std::fabs(lp.base_ppm() + 160) < 15,
+        CHECK(std::fabs(lp.base_ppm() + 160) < 25,  // run96 trapezoid integral
               "prior holds base at 10 s under median noise (base %.1f)", lp.base_ppm());
         // Stale prior releases: saved 0, camera -160, tight
         // fit - release counted, base converges.
@@ -671,10 +674,12 @@ int main() {
         lg.set_settle_mode(2);
         lg.seed_saved_rate(-160);
         for (int sec = 0; sec < 30; ++sec) lg.update(sec, 4000, 16667, true, 2);
-        lg.update(40, 8000, 16667, true, 2);  // 11 s gap
+        lg.update(40, 8000, 16667, true, 2);  // 11 s gap, far sample 1
+        CHECK(lg.settle_track(), "run96 relink one far sample no ACQUIRE");
+        lg.update(41, 8000, 16667, true, 2);  // confirmed far
         CHECK(lg.estimated() && std::fabs(lg.base_ppm() + 160) < 5 &&
               std::fabs(lg.prior_ppm() + 160) < 5 && !lg.settle_track(),
-              "run95 gap large err ACQUIRE base preserved (base %.1f)", lg.base_ppm());
+              "run96 gap confirmed large err ACQUIRE base preserved (base %.1f)", lg.base_ppm());
     }
 
 
@@ -862,9 +867,12 @@ int main() {
         for (double f : {0.10,0.25,0.40,0.49}) {
             auto q95=settled95(); double base0=q95.base_ppm();
             q95.update(60,6000,16667,true,2,false,2000); // tail -3.5ms, median masked
-            std::printf("partial f=%.2f jumps %u corr %.0f freeze %u base %.1f\n",f,q95.jump_count(),q95.jump_correction_us(),q95.slope_freeze_s(),q95.base_ppm());
-            CHECK(q95.jump_count()>=1 && q95.slope_freeze_s()>0 && std::fabs(q95.jump_correction_us())<1,
-                  "partial %.2f tail segment/freeze no pulse",f);
+            CHECK(q95.tail_segment_count()==0 && q95.slope_freeze_s()==0,
+                  "partial %.2f tail one second no segment (run96 confirm)",f);
+            q95.update(61,6000,16667,true,2,false,2000); // level persists
+            std::printf("partial f=%.2f jumps %u tailseg %u corr %.0f freeze %u base %.1f\n",f,q95.jump_count(),q95.tail_segment_count(),q95.jump_correction_us(),q95.slope_freeze_s(),q95.base_ppm());
+            CHECK(q95.jump_count()==0 && q95.tail_segment_count()>=1 && q95.slope_freeze_s()>0 && std::fabs(q95.jump_correction_us())<1,
+                  "partial %.2f tail confirmed segment/freeze no pulse no jump-count",f);
             CHECK(std::fabs(q95.base_ppm()-base0)<5,"partial base tilt");
         }
         { auto q95=settled95(); q95.update(60,5000,16667,true,2,false,1000);
@@ -891,7 +899,7 @@ int main() {
         { auto q95=settled95(); q95.update(60,14500,16667,true,2,false,14000);
           std::printf("big jump innov %.0f corr %.0f drift %.0f\n",q95.last_jump_innov_us(),q95.jump_correction_us(),q95.drift_ppm());
           CHECK(q95.last_jump_innov_us()<-8000 && q95.jump_correction_us()>7500,"big jump full wrapped correction");
-          CHECK(std::fabs(q95.drift_ppm())<=500,"pulse sole owner cap %.0f",q95.drift_ppm()); }
+          CHECK(std::fabs(q95.drift_ppm())<=150,"pulse PCR cap %.0f",q95.drift_ppm()); }
         { // ACQUIRE latch: fresh, step, then settle to TRACK level persists
           display::ClockLock q95(-190); q95.set_beam_race(true); q95.set_beam_target_us(6000);
           q95.set_settle_mode(2); q95.seed_saved_rate(-190);
@@ -900,6 +908,110 @@ int main() {
           std::printf("acquire latch pending %.0f freeze %u\n",q95.pending_jump_us(),q95.slope_freeze_s());
           CHECK(std::fabs(q95.pending_jump_us()+3000)<1,"ACQUIRE latch %.0f",q95.pending_jump_us());
         }
+
+    {
+        // Run96 closed-loop fractional-t TRACK: caller t is
+        // fractional monotonic (audit: fmod gate froze base).
+        // Camera -190 -> -160 after settle; base must move.
+        using display::ClockLock;
+        ClockLock l(-190); l.set_beam_race(true); l.set_beam_target_us(6000);
+        l.set_settle_mode(2); l.seed_saved_rate(-190);
+        double slack = 6000, trim = -190, prev = trim, camera = -190;
+        for (int sec = 0; sec < 460; ++sec) {
+            if (sec == 60) camera = -160;
+            prev = trim;
+            trim = l.update(sec + 0.37, slack, 16667, true, 2, false, slack - 500);
+            slack += 0.5 * (prev + trim) - camera;  // ramp plant
+            slack = std::fmod(slack + 16667, 16667.0);
+        }
+        std::printf("run96 fractional TRACK base %.1f updates %u slack %.0f track %d\n",
+                    l.base_ppm(), l.base_updates(), slack, int(l.settle_track()));
+        CHECK(l.base_updates() > 10, "fractional t base updates fire (%u)", l.base_updates());
+        CHECK(std::fabs(l.base_ppm() + 160) < 15, "TRACK base moves to camera (%.1f)", l.base_ppm());
+        CHECK(std::fabs(slack - 6000) < 1200, "fractional slack held (%.0f)", slack);
+    }
+    {
+        // Run96 pulse ramp plant: cap 150, slew 5/s, braking,
+        // ramp-integral accounting, no overshoot reversal,
+        // Late held (inner not settled) whole pulse.
+        using display::ClockLock;
+        ClockLock l(-190); l.set_beam_race(true); l.set_beam_target_us(6000);
+        l.set_settle_mode(2); l.seed_saved_rate(-190);
+        double slack = 6000, trim = -190, prev = trim;
+        for (int sec = 0; sec < 60; ++sec) {
+            prev = trim; trim = l.update(sec, slack, 16667, true, 2, false, slack - 500);
+            slack += 0.5 * (prev + trim) + 190;
+        }
+        slack -= 3000;
+        double maxdev = 0, maxstep = 0, overshoot = 0; bool held = false;
+        for (int sec = 60; sec < 220; ++sec) {
+            prev = trim; trim = l.update(sec, slack, 16667, true, 2, false, slack - 500);
+            maxdev = std::max(maxdev, std::fabs(trim - l.base_ppm()));
+            maxstep = std::max(maxstep, std::fabs(trim - prev));
+            if (l.jump_correction_us() != 0 && !l.inner_settled()) held = true;
+            slack += 0.5 * (prev + trim) + 190;
+            overshoot = std::max(overshoot, slack - 6000);
+        }
+        std::printf("run96 pulse maxdev %.0f maxstep %.2f overshoot %.0f slack %.0f corr %.0f\n",
+                    maxdev, maxstep, overshoot, slack, l.jump_correction_us());
+        CHECK(maxdev <= 155, "pulse cap PCR-safe (%.0f)", maxdev);
+        CHECK(maxstep <= 5.01, "pulse slew PCR-safe (%.2f)", maxstep);
+        CHECK(overshoot < 200, "pulse no overshoot replay (%.0f)", overshoot);
+        CHECK(std::fabs(slack - 6000) < 600, "pulse recovers (%.0f)", slack);
+        CHECK(held, "Late held whole pulse");
+        // Stale pulse cleared on ACQUIRE entry.
+        ClockLock l2(-190); l2.set_beam_race(true); l2.set_beam_target_us(6000);
+        l2.set_settle_mode(2); l2.seed_saved_rate(-190);
+        for (int sec = 0; sec < 60; ++sec) l2.update(sec, 6000, 16667, true, 2, false, 5500);
+        l2.update(60, 3000, 16667, true, 2, false, 2500);
+        CHECK(l2.jump_correction_us() > 2000, "pulse armed before clear");
+        l2.note_config_change();
+        CHECK(l2.jump_correction_us() == 0 && l2.pulse_cleared_count() >= 1,
+              "pulse cleared on ACQUIRE/config (%u)", l2.pulse_cleared_count());
+    }
+    {
+        // Run96 tail flip perpetual: p05 5500<->3500 median
+        // pinned must not segment/freeze forever.
+        using display::ClockLock;
+        ClockLock l(-190); l.set_beam_race(true); l.set_beam_target_us(6000);
+        l.set_settle_mode(2); l.seed_saved_rate(-190);
+        for (int sec = 0; sec < 60; ++sec) l.update(sec, 6000, 16667, true, 2, false, 5500);
+        int settled_s = 0;
+        for (int sec = 60; sec < 240; ++sec) {
+            l.update(sec, 6000, 16667, true, 2, false, sec % 2 ? 3500 : 5500);
+            if (l.inner_settled()) ++settled_s;
+        }
+        std::printf("run96 tail flip tailseg %u settled %d/180 jumps %u\n",
+                    l.tail_segment_count(), settled_s, l.jump_count());
+        CHECK(l.tail_segment_count() <= 2, "tail flip rate-limited (%u)", l.tail_segment_count());
+        CHECK(settled_s > 90, "tail flip not perpetual freeze (%d)", settled_s);
+        // Latch double-step accumulates.
+        ClockLock d(-190); d.set_beam_race(true); d.set_beam_target_us(6000);
+        d.set_settle_mode(2); d.seed_saved_rate(-190);
+        for (int sec = 0; sec < 60; ++sec) d.update(sec, 6000, 16667, true, 2, false, 5500);
+        d.update(60, 4000, 16667, false, 2, false, 3500);
+        d.update(61, 2000, 16667, false, 2, false, 1500);
+        CHECK(std::fabs(d.pending_jump_us() + 4000) < 100,
+              "latch accumulates double step (%.0f)", d.pending_jump_us());
+        d.update(62, 2000, 16667, true, 2, false, 1500);
+        CHECK(d.jump_correction_us() > 3500, "latch pulses full offset (%.0f)", d.jump_correction_us());
+        // Cumulative oldest sample checked: -100/-500/-700 no fire.
+        ClockLock c(-190); c.set_beam_race(true); c.set_beam_target_us(6000);
+        c.set_settle_mode(2); c.seed_saved_rate(-190);
+        for (int sec = 0; sec < 60; ++sec) c.update(sec, 6000, 16667, true, 2, false, 5500);
+        c.update(60, 5900, 16667, true, 2, false, 5400);
+        c.update(61, 5400, 16667, true, 2, false, 4900);
+        c.update(62, 4700, 16667, true, 2, false, 4200);
+        CHECK(c.jump_count() == 0, "cumulative oldest <=300 no fire (%u)", c.jump_count());
+        // Copy/assign carry run96 state.
+        ClockLock copy = d; ClockLock assigned(0); assigned = d;
+        CHECK(copy.pending_jump_us() == d.pending_jump_us() &&
+              copy.base_updates() == d.base_updates() &&
+              copy.tail_segment_count() == d.tail_segment_count() &&
+              assigned.pulse_cleared_count() == d.pulse_cleared_count(),
+              "copy/assign run96 state");
+    }
+
 
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
