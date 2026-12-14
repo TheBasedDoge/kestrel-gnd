@@ -56,6 +56,28 @@ void Ar8030Link::clear_air_info() {
     }
     air_strips_now_ = air_strips_max_ = 0;
     air_run_.clear();
+    // Run93 relink resend: clear every capability bool + UnitState
+    // flag so relink info false->true transitions resend saved
+    // Early/Codec/Ring/etc (battery swap silently reverted air).
+    air_takes_early_frac_ = air_takes_genlock_ = air_takes_tdd_phase_ =
+    air_takes_ring_cap_ = air_takes_bitrate_share_ =
+    air_takes_binning_filter_ = air_takes_codec_clock_ =
+    air_takes_rdo_skip_ = air_takes_strip_shape_ =
+    air_takes_loop_filter_ = air_takes_strip_geom_ =
+    air_takes_search_prune_ = air_takes_strip_overlap_ =
+    air_takes_chroma_qp_ = air_takes_queue_reorder_ =
+    air_takes_predict_ = air_takes_byte_cap_ = air_takes_hts_poke_ =
+    air_takes_binned544_ = air_takes_debug540_ =
+    air_takes_retx_cap_ = air_takes_cam_lock_ = air_takes_race_ = false;
+    model_.update_unit([](air::UnitState &a) {
+        a.early_frac = a.ring_cap = a.bitrate_share = a.binning_filter =
+        a.codec_clock = a.rdo_skip = a.strip_shape = a.loop_filter =
+        a.strip_geom = a.search_prune = a.strip_overlap = a.chroma_qp =
+        a.queue_reorder = a.predict_mcs = a.byte_cap = a.hts_poke =
+        a.binned544 = a.debug540 = a.race = false;
+    });
+    race_width_cap_ = false; race_send_ = -2; race_rung_ = -1;  // no stranded Race cap
+    printf("ar8030: link down - capability flags cleared, saved settings resend on relink info\n");
     if (air_cam_ != air::kCamAll) {
         air_cam_ = air::kCamAll;
         model_.update_unit([&](air::UnitState &a) { a.cam_settings = air::kCamAll; });

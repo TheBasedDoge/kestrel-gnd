@@ -64,7 +64,7 @@ struct LateFraction {
     struct Bucket {
         int64_t sec = -1;
         uint16_t hist[kBins] = {};
-        unsigned adopted = 0, superseded = 0, boundary = 0;
+        unsigned adopted = 0, superseded = 0, boundary = 0, missing = 0;
         unsigned late_adopted = 0;
         double depth_sum_us = 0;  // sum of -worst over late adopted
     };
@@ -86,6 +86,10 @@ struct LateFraction {
     // Early shown, whole never adopted before the next picture:
     // counted late (see header).
     void add_superseded(double t_s) { ++bucket_for(t_s).superseded; }
+    // Run93 denominator reconciliation: unjudged/boundary-invalid/
+    // stranded pictures count missing AND late (conservative),
+    // never vanish. adopted+superseded+missing = total.
+    void add_missing(double t_s) { ++bucket_for(t_s).missing; }
 
     enum class ResetReason { Config, Jump, Link };
     void segment_reset(ResetReason reason) {
@@ -101,7 +105,7 @@ struct LateFraction {
 
     struct Window {
         bool valid = false;
-        unsigned total = 0, adopted = 0, superseded = 0, boundary = 0;
+        unsigned total = 0, adopted = 0, superseded = 0, boundary = 0, missing = 0;
         unsigned late = 0;             // late adopted + superseded
         double late_frac = 0;
         double fill = 0;               // total / (60 * window_s)
@@ -127,12 +131,13 @@ struct LateFraction {
             for (int i = 0; i < kBins; ++i) hist[i] += b.hist[i];
             w.adopted += b.adopted;
             w.superseded += b.superseded;
+            w.missing += b.missing;
             w.boundary += b.boundary;
             late_adopted += b.late_adopted;
             depth_sum += b.depth_sum_us;
         }
-        w.total = w.adopted + w.superseded;
-        w.late = late_adopted + w.superseded;
+        w.total = w.adopted + w.superseded + w.missing;
+        w.late = late_adopted + w.superseded + w.missing;
         w.fill = window_s > 0 ? double(w.total) / (60.0 * window_s) : 0;
         // Invalid when the window is mostly degraded/link-down
         // time: a diluted fraction prices nothing.
@@ -150,7 +155,7 @@ struct LateFraction {
             // s = -that phase. p <= 0: even zero adopted-late
             // exceeds q (superseded floor) - clamp, flagged.
             const double p = (kCandidates[c] * double(w.total) -
-                              double(w.superseded)) /
+                              double(w.superseded + w.missing)) /
                              double(w.adopted);
             if (p <= 0) {
                 w.raw_offset_us[c] = kOffsetClampHiUs;

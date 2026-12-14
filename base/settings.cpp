@@ -236,8 +236,14 @@ bool Settings::write_file(const std::string& filename, const std::string& text, 
     return true;
 }
 
-void Settings::flush() {
+bool Settings::flush() {
     write_snapshot();
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _gen == _saved_gen && !_load_blocked;
+}
+bool Settings::has_key(const std::string& key) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _settings.count(key) != 0;
 }
 
 std::string Settings::all_text() {

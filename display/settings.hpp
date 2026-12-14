@@ -82,7 +82,7 @@ inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // base prior - over Standard tracking bit-for-bit once settled. Values
 // outside 0..2 clamp to Standard. Applies live at the next one-second
 // update, no link-up needed.
-inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 0};
+inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2};  // run93 SCHED pinned default
 // Commit Lead (DISPLAY > ADVANCED): how long before the vblank the
 // AR9311 screen commits the newest picture, us (display/commit_lead.hpp).
 // 2000 is today's lead and the default; 1200 commits 0.8 ms later, and

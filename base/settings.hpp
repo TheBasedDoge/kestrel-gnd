@@ -61,7 +61,8 @@ public:
     // Writes the file now if a change is not on disk yet. set() only queues the
     // write, so anything about to restart the app, or hand over to a script
     // or process that reads the file, calls this first.
-    void flush();
+    bool flush();  // true: on disk (run93 readback gate)
+    bool has_key(const std::string& key);
     // Every setting as the file holds it, "key: value" a line, sorted.
     std::string all_text();
 

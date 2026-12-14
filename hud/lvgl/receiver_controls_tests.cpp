@@ -560,6 +560,10 @@ int main() {
         ground.value.link.active=false; ++ground.revision; controls.update(state,now);
         controls.apply("bind",0,now);
         check(ground.calls==1,"Binding available without an air connection");
+        // Run93 VIDEO eject deleted: unlinked tab0 survives tick.
+        model.menu_open=true;model.side=1;model.tab=0;model.selected=0;model.stage=MenuStage::Browse;
+        controller.tick(now);
+        check(model.tab==0,"VIDEO tab reachable unlinked, no eject");
         std::puts("PASS: receiver values, capability gating, staged edits, disconnect and failure recovery");
         return 0;
     } catch(const std::exception& e) {std::fprintf(stderr,"FAIL: %s\n",e.what()); return 1;}

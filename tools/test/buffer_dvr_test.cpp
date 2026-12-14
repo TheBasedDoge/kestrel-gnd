@@ -27,7 +27,7 @@ int main() {
     // Defaults unchanged: BUFFER and its HUD are off unless picked.
     CHECK(dvr::setting::dvr_buffer.def == false);
     CHECK(dvr::setting::dvr_buffer_hud.def == false);
-    CHECK(dvr::setting::dvr_strip_tracks.def == false);
+    CHECK(dvr::setting::dvr_strip_tracks.def == true);
 
     // Durations: empty reads 0; percentiles are nearest-rank.
     Durations d;

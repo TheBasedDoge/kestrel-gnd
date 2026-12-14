@@ -19,6 +19,7 @@
 // from actuation. Depth rides beside fraction in readout.
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 
 namespace display {
 
@@ -173,4 +174,28 @@ inline double late_effective_target_us(double level_us,
     // Escape-zone guard: slack target out of <=2.5 / >=14 ms.
     return std::clamp(level_us + offset_us, 2500.0, 10000.0);
 }
+
+// Run93 real pending consumer (was screen-private, untestable;
+// run90/91 silent mode0 shape passed host tests). Menu thread
+// commands, run thread consumes every tick/bad second.
+struct LatePending {
+    std::atomic<int> commanded{0};
+    std::atomic<int> pending{-1};
+    bool command(int pct) {
+        if (!valid_late_target_pct(pct)) pct = 0;
+        if (pct == commanded.exchange(pct)) return false;
+        pending.store(pct);
+        return true;
+    }
+    // Returns commanded pct applied, or -1 none. Sets controller.
+    int consume(LateTarget& lt) {
+        const int lp = pending.exchange(-1);
+        if (lp < 0) return -1;
+        lt.set_mode(lp);
+        return lp;
+    }
+    bool wiring_fault(const LateTarget& lt) const {
+        return pending.load() < 0 && commanded.load() != lt.mode_pct();
+    }
+};
 }  // namespace display

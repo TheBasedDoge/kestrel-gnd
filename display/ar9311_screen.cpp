@@ -463,8 +463,9 @@ class Ar9311Screen final : public PlaneScreen {
     // Run 90 gated late-% integral (display/late_target.hpp):
     // session-only, default OFF today-exact. Menu thread writes
     // mode atomic; run thread owns controller/offset.
-    std::atomic<int> late_mode_pct_{0};
-    std::atomic<int> late_mode_pending_{-1};
+    display::LatePending late_pending_;
+    std::atomic<int>& late_mode_pct_ = late_pending_.commanded;
+    std::atomic<int>& late_mode_pending_ = late_pending_.pending;
     std::atomic<double> late_offset_us_{0};
     display::LateTarget late_target_;
     uint64_t late_last_judged_us_ = 0;
@@ -607,7 +608,7 @@ class Ar9311Screen final : public PlaneScreen {
     // SCHED event-line counters last logged (tick thread).
     unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0;
     int late_prev_state_ = -1;
-    unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0;
+    unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0, target_delta_logged_ = 0;
     // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
     // before the vblank the commit goes, us (display/commit_lead.hpp) -
     // 2000 (today's lead, the default) or 1200. Atomic: set_commit_lead_us
@@ -758,16 +759,14 @@ class Ar9311Screen final : public PlaneScreen {
             late_mode_pct_.store(0); late_offset_us_.store(0);
             printf("display: late target DISARMED link-loss gap - offset reverted, re-arm required\n");
         }
-        if (const int lp = late_mode_pending_.exchange(-1); lp >= 0) {
-            late_target_.set_mode(lp);
+        if (const int lp = late_pending_.consume(late_target_); lp >= 0) {
             late_offset_us_.store(0);
             late_.segment_reset(display::LateFraction::ResetReason::Config);
             printf("display: late target %s RUNNING (controller mode %d%%, session-only, offset 0, window discarded)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
                    late_target_.mode_pct());
         }
-        if (late_mode_pct_.load() != late_target_.mode_pct() &&
-            late_mode_pending_.load() < 0)
+        if (late_pending_.wiring_fault(late_target_))
             printf("display: late target COMMANDED %d%% != RUNNING %d%% - wiring fault\n",
                    late_mode_pct_.load(), late_target_.mode_pct());
     }
@@ -913,6 +912,7 @@ class Ar9311Screen final : public PlaneScreen {
                    kCfgNames[cfg >= 1 && cfg <= 12 ? cfg : 0],
                    (cfgmask & (cfgmask - 1)) ? "+more" : "");
             clock_skew_.reset();  // pipeline delay floor steps; air stamps do not
+            if (pending_early_pts_) late_.add_missing(double(now) / 1e6);
             late_.segment_reset(display::LateFraction::ResetReason::Config);
             pending_early_pts_ = 0;
             for (const auto& pr : pairs) air_lsq_.feed(pr.first);
@@ -930,6 +930,7 @@ class Ar9311Screen final : public PlaneScreen {
             // quantile for a full minute. Slope state untouched.
             if (clock_skew_.steps() != skew_steps_seen_) {
                 skew_steps_seen_ = clock_skew_.steps();
+                if (pending_early_pts_) late_.add_missing(double(now) / 1e6);
                 late_.segment_reset(display::LateFraction::ResetReason::Jump);
                 pending_early_pts_ = 0;
                 printf("screen lock: offset jump #%u - late-fraction window segmented, skew slope frozen\n",
@@ -1335,14 +1336,17 @@ class Ar9311Screen final : public PlaneScreen {
                 printf("screen lock: settle re-ACQUIRE #%u reason=%s (median slack %.0f us, target %.0f us)\n",
                        reacquire_logged_, display::ClockLock::acq_reason_name(clock_lock_.acq_reason()), median, clock_lock_.target_us());
             }
+            if (clock_lock_.target_delta_count() != target_delta_logged_) {
+                target_delta_logged_ = clock_lock_.target_delta_count();
+                printf("screen lock: target delta #%u %+.0f us applied to lock model (summed, no reacquire)\n",
+                       target_delta_logged_, clock_lock_.last_target_delta_us());
+            }
             if (clock_lock_.acq_trap_count() != acq_trap_logged_) {
                 acq_trap_logged_ = clock_lock_.acq_trap_count();
                 printf("screen lock: settle ACQUIRE trap #%u (median slack %.0f us, target %.0f us, base %+.1f ppm, trim %+.1f ppm) - %s\n",
                        acq_trap_logged_, median, clock_lock_.target_us(),
                        clock_lock_.base_ppm(), clock_lock_.trim_ppm(),
-                       acq_trap_logged_ == 1
-                           ? "prior released, ACQUIRE restarts (no shadow reseed, run 87)"
-                           : "giving up acquisition to Standard tracking");
+                       "giving up acquisition to TRACK (35s bound)");
             }
             if (clock_lock_.prior_released_count() != prior_released_logged_) {
                 prior_released_logged_ = clock_lock_.prior_released_count();
@@ -1646,10 +1650,7 @@ class Ar9311Screen final : public PlaneScreen {
                     lin.now_s = now_s;
                     lin.tear_racing = beam_tear_.load() && racing_live();
                     lin.degraded = beam_degraded_.load();
-                    lin.inner_settled =
-                        (settle_mode_.load() != 2 ||
-                         clock_lock_.settle_track()) &&
-                        clock_lock_.slope_freeze_s() == 0;
+                    lin.inner_settled = clock_lock_.inner_settled();
                     lin.manual_phase_ms = phase_target_ms_.load();
                     lin.window_valid = lw60.valid;
                     lin.fill = lw60.fill;
@@ -1697,7 +1698,7 @@ class Ar9311Screen final : public PlaneScreen {
                            display::LateTarget::state_name(lout.state),
                            lout.offset_us, lw60.total, lw60.superseded,
                            lw60.fill, late_.resets());
-                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u safety %u freeze-cycles %u depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing-pending %d bnd %u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us\n",
+                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u safety %u freeze-cycles %u depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us\n",
                        late_target_.mode_pct() ? "target" : "shadow",
                        late_target_.mode_pct(),
                        display::LateTarget::state_name(lout.state),
@@ -1710,7 +1711,8 @@ class Ar9311Screen final : public PlaneScreen {
                        late_target_.freeze_cycles(),
                        lw60.depth_mean_us, lw60.depth_p90_us,
                        lw60.valid ? 1 : 0, lw60.total, lw60.adopted,
-                       lw60.superseded, pending_early_pts_ ? 1 : 0,
+                       lw60.superseded, lw60.missing, pending_early_pts_ ? 1 : 0,
+                       lw60.adopted + lw60.superseded + lw60.missing, lw60.total,
                        lw60.boundary, lw60.late,
                        lw60.late_frac * 100.0, lw60.fill,
                        lw60.depth_mean_us, lw60.depth_p90_us,
@@ -2391,9 +2393,8 @@ class Ar9311Screen final : public PlaneScreen {
                    : "TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 earlier if positive, later if negative, live within 1 s");
     }
     void set_late_target_pct(int pct) override {
-        if (!display::valid_late_target_pct(pct)) pct = 0;
-        if (pct == late_mode_pct_.exchange(pct)) return;
-        late_mode_pending_.store(pct);
+        if (!late_pending_.command(pct)) return;
+        pct = late_mode_pct_.load();
         printf("display: late target commanded %s (run 90, session-only, lands next judged second, offset resets 0)\n",
                pct ? (std::to_string(pct) + "%").c_str() : "OFF");
     }
@@ -2677,6 +2678,13 @@ class Ar9311Screen final : public PlaneScreen {
                                         2000000)
                                     ++aged_pics_win_;
                             }
+                        }
+                        if (beam_tear_.load() && racing_live() &&
+                            !(early_boundary_valid_ && frame->slices)) {
+                            // Boundary-invalid/unjudged whole adopt:
+                            // denominator missing+late, never vanish.
+                            if (!(!frame->slices && early_boundary_valid_))
+                                late_.add_missing(double(frame->dec_end_ts) / 1e6);
                         }
                         if (early_boundary_valid_ && margin_us < 0) {
                             ++early_late_;

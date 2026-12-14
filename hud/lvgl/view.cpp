@@ -635,12 +635,17 @@ void View::draw_gallery(lv_layer_t* layer) {
         const auto& name=model_.gallery_action_name;
         label(name.size()>70?name.substr(0,32)+"..."+name.substr(name.size()-32):name,440,420,24,theme.text);
         for(int i=0;i<rows;++i) {
-            const bool chosen=i==int(model_.gallery_action);
-            const bool available=i==2 || (i==0 ? model_.recording_export_available()
+            // Run93: label/chosen/available by enum, not row index
+            // (non-strip Delete was labelled COMBINE STRIPS).
+            const RecordingAction act = combine ? RecordingAction(i)
+                : (i==0 ? RecordingAction::Export : RecordingAction::Delete);
+            const bool chosen=act==model_.gallery_action;
+            const bool available=act==RecordingAction::Delete ||
+                (act==RecordingAction::Export ? model_.recording_export_available()
                                                : model_.recording_combine_available());
             const int y=455+i*95;
             rect(layer,int(440*u),int(y*u),int(1040*u),int(80*u),chosen?theme.accent:theme.quiet,1,chosen?3:1);
-            label(i==0?"EXPORT WITH HUD":i==1?"COMBINE STRIPS":"DELETE",470,y+52,28,available?theme.text:theme.quiet);
+            label(act==RecordingAction::Export?"EXPORT WITH HUD":act==RecordingAction::Combine?"COMBINE STRIPS":"DELETE",470,y+52,28,available?theme.text:theme.quiet);
             if(!available)label("UNAVAILABLE",1180,y+50,20,theme.quiet);
         }
         if(!model_.feedback.empty())label(model_.feedback,440,combine?790:695,20,theme.quiet);

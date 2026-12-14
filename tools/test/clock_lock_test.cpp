@@ -804,7 +804,7 @@ int main() {
                         max_trim_dev, slack, j.reacquire_count());
             CHECK(j.jump_count() >= 1, "jump not detected trial %d", trial);
             CHECK(j.reacquire_count() == reacq0, "jump caused reacquire");
-            CHECK(max_trim_dev < 180, "jump trim swing %.0f", max_trim_dev);
+            CHECK(max_trim_dev < 150, "jump trim swing %.0f kill150", max_trim_dev);
             CHECK(std::fabs(slack - 6000) < 1200, "jump slack not recovered %.0f", slack);
             if (trial == 0) first_corr = j.jump_correction_us();
             else CHECK(std::fabs(j.jump_correction_us() - first_corr) < 1,

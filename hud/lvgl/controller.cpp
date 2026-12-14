@@ -72,10 +72,7 @@ void Controller::tick(uint64_t now) {
     if (f.stamp_us && now >= f.stamp_us && now - f.stamp_us < 2000000 && f.have_cell_v)
         cell_peak_ = std::max(cell_peak_, f.cell_v);
     if (m.menu_open) {
-        if (m.side == 1 && m.tab == 0 && !m.backend.vrx.link_valid(now)) {
-            if (m.stage == MenuStage::Edit) cancel_edit();
-            m.tab = m.remembered_tab_[1] = 1; m.selected = 0; ++m.menu_version;
-        }
+        // Run93: VIDEO eject deleted - tab reachable unlinked.
         const auto menu = m.rows(now);
         if (m.stage == MenuStage::Edit && !m.edit_intact()) cancel_edit();
         m.selected = std::clamp(m.selected, 0, std::max(0, int(menu.size()) - 1));

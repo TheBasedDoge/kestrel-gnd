@@ -294,6 +294,22 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap16 loop-on row-bits early-dial=%d; strips=%d (geometry claim needs 4)\n",
                    r.rewrites, r.value.early_strip_frac, settings.get(radio::setting::ar8030_strips));
         }
+        { // Run93 pruned-key scrub: unknown keys preserved verbatim
+          // resurrected genlock/tdd on rollback. Remove, flush, log.
+          // slack_floor_us kept explicit 6000: absent key rollback
+          // default is 4000 (audit-loop2 deletion §4 caveat).
+          static const char* kScrub[]={"genlock","tdd_phase","cam_lock",
+              "commit_lead_us","span_target","phase_auto","front_phase",
+              "estimator_mode","ar8030_binning_filter","ar8030_rdo_skip",
+              "ar8030_strip_shape","ar8030_loop_filter","ar8030_strip_geom",
+              "ar8030_search_prune","ar8030_strip_overlap","ar8030_chroma_qp",
+              "ar8030_binned544","ar8030_debug540"};
+          for (const char* k : kScrub) settings.remove_key(k);
+          settings.set(display::setting::slack_floor_us, 6000);
+          const bool flushed=settings.flush();
+          bool gone=true; for(const char* k:kScrub) gone=gone&&!settings.has_key(k);
+          printf("run93 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit rollback-safe%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
+        }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
@@ -386,7 +402,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // one-second update - and a fresh lock keeps it (the screen
         // re-applies it in clock_lock_start).
         { const int v=settings.get(display::setting::clock_lock_fast_settle);
-          receiver.screen->set_settle_mode(v==1||v==2 ? v : 0); }
+          if(v!=2){settings.set(display::setting::clock_lock_fast_settle,2);settings.flush();
+            printf("display: settle stored %d rewritten SCHED pinned run93 (STANDARD 5s fit drifts, Late inner-settled honest)\n",v);}
+          receiver.screen->set_settle_mode(2); }
         // Commit Lead: fixed internal 2.0 ms (run 87 prune).
         // TEAR front video makes no commit and waits no 2 ms,
         // but slack is measured to vblank-lead and the lock
@@ -651,6 +669,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     throw std::runtime_error("Land first: combine after the link is down, with the air unit off");
                 if(export_encoder.empty())
                     throw std::runtime_error("Hardware combine needs updated fpvOS firmware");
+                printf("combine: dispatch file=%s decoder=%s encoder=%s\n",id.substr(8).c_str(),o.platform.decoder_device.c_str(),export_encoder.c_str());
                 exporter->start_combine(id.substr(8),{o.platform.decoder_device,export_encoder});
                 model.backend.export_busy=true;model.backend.export_percent=0;
                 model.backend.export_file=id.substr(8);model.backend.export_message="Preparing combine";
@@ -670,6 +689,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     throw std::runtime_error("Screen mode or compiled assets unavailable");
                 mode.select(display::AscentMode::from_id(value)); model.quit=mode.restart;
                 return std::string("Testing screen mode");
+            }
+            if(id=="debug") {
+                const bool on=value!=0;
+                settings.set(hud::setting::hud_debug,on);
+                const bool flushed=settings.flush();
+                sd_log::set_enabled(on);
+                radio_model.air_unit().set_logs(on);
+                printf("debug info %s: SD log %s air logs commanded flush=%d\n",on?"ON":"OFF",on?"started":"closed",flushed);
+                return std::string(on?"Debug Info ON - SD log started, air logs commanded":"Debug Info OFF - SD log closed, air logs off commanded");
             }
             if(id=="beam_race") {
                 if(value < 0 || value > 2) throw std::runtime_error("Beam racing mode out of range");
@@ -1027,17 +1055,21 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 // its encoder; base/thermal_soak.hpp, run 45).
                 {
                     static ThermalSoak soak;
-                    const int cc=codec_clock_split::goggle_mhz(codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                    const int cc_cmd=codec_clock_split::goggle_mhz(codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                    const int cc_actual=decode_defer::codec_clock_actual_mhz().load();
+                    const int cc_retained=decode_defer::codec_clock_retained().load();
+                    const int cc=std::max({cc_cmd,cc_actual>300?cc_actual:0,cc_retained});  // DEFAULT retained raised still thermal-watched
                     const bool temp_ok=telemetry.cpu_temperature_x100>0;
                     switch(soak.tick(cc,temp_ok,temp_ok?telemetry.cpu_temperature_x100:0)) {
                     case ThermalSoak::Action::Revert:
-                        if(FILE *f=fopen("/sys/module/wave5/parameters/codec_clock_mhz","w")) { fprintf(f,"300\n"); fclose(f); }
-                        decode_defer::codec_clock_actual_mhz().store(300,std::memory_order_relaxed);
-                        printf("codec clock goggle %d MHz at %d.%02d C: local decoder reverted to 300 MHz actual (latched until the setting changes, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
+                        { bool ok=false; int rb=-1;
+                          if(FILE *f=fopen("/sys/module/wave5/parameters/codec_clock_mhz","w")) { fprintf(f,"300\n"); ok=fclose(f)==0; }
+                          if(ok) if(FILE *rf=fopen("/sys/module/wave5/parameters/codec_clock_mhz","r")) { if(fscanf(rf,"%d",&rb)!=1) rb=-1; fclose(rf); }
+                          decode_defer::codec_clock_actual_mhz().store(ok?rb:-1,std::memory_order_relaxed);
+                          printf("codec clock goggle %d MHz at %d.%02d C: thermal revert write %s readback %d MHz (re-pick setting to re-apply, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,ok?"ok":"REFUSED actual-unknown",rb,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s()); }
                         break;
                     case ThermalSoak::Action::Log:
-                        decode_defer::codec_clock_actual_mhz().store(soak.actual_mhz(),std::memory_order_relaxed);
-                        printf("codec clock goggle actual %d MHz%s, goggle SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",soak.actual_mhz(),soak.reverted()?" (reverted from the setting)":"",telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
+                        printf("codec clock goggle actual %d MHz%s, goggle SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",decode_defer::codec_clock_actual_mhz().load(),soak.reverted()?" (reverted from the setting)":"",telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
                         break;
                     case ThermalSoak::Action::LogUnavailable:
                         printf("codec clock goggle %d MHz: goggle SoC temperature unavailable - the 100 C revert is blind for goggle end\n",cc);
@@ -1270,6 +1302,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // The recordings' folder is listed when someone looks at it (the
             // menu or the gallery opens) or a recording starts or is saved,
             // not twice a second from boot.
+            { static uint64_t rec_empty_since=0; static bool rec_empty_warned=false;
+              if(any_recording() && recording.frames==0) {
+                  if(!rec_empty_since) rec_empty_since=now;
+                  if(!rec_empty_warned && now-rec_empty_since>10000000) {
+                      rec_empty_warned=true;
+                      printf("dvr: EMPTY RECORDING watchdog - recording 10s frames=0 file=%s mode=%d STOP-only error\n",recording.file.c_str(),int(stream_mode()));
+                      recording.error="Recording empty 10s - no frames written, stop and check storage/link";
+                  }
+              } else { rec_empty_since=0; if(!any_recording()) rec_empty_warned=false; } }
             const bool browsing=model.menu_open || model.scene==kestrel_ui::SceneMode::GalleryBrowse;
             // OSD Overlay effective state (run 69): the setting,
             // forced on in any UI scene so the menu/gallery are

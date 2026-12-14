@@ -500,20 +500,19 @@ int main(int argc, char** argv) {
             {
                 const auto display=m.rows(now);
                 const int at=m.selected;
-                check(at+5<(int)display.size() && display[at].id=="beam_race" &&
+                check(at+4<(int)display.size() && display[at].id=="beam_race" &&
                       display[at+1].id=="phase_target" &&
                       display[at+2].id=="late_target" &&
-                      display[at+3].id=="estimator" &&
-                      display[at+4].id=="tear_fallback" &&
-                      display[at+5].id=="osd_overlay",
-                      "Phase Target (bench), Late Target gated, Estimator, Tear Fallback, OSD Overlay follow Beam Racing; Phase AUTO deleted run 88");
+                      display[at+3].id=="tear_fallback" &&
+                      display[at+4].id=="osd_overlay",
+                      "Phase Target, Late Target, Tear Fallback, OSD follow Beam; estimator/AUTO deleted");
             }
             check(m.focus_row("phase_target",now) && m.rows(now)[m.selected].id=="phase_target",
                   "Focus finds the Phase Target row");
             check(!m.focus_row("phase_auto",now),
                   "Phase AUTO row absent (deleted run 88)");
-            check(m.focus_row("estimator",now) && m.rows(now)[m.selected].id=="estimator",
-                  "Focus finds the Estimator row");
+            check(!m.focus_row("estimator",now),
+                  "Estimator row absent (deleted)");
             check(m.focus_row("tear_fallback",now) && m.rows(now)[m.selected].id=="tear_fallback",
                   "Focus finds the Tear Fallback row");
             check(m.focus_row("osd_overlay",now) && m.rows(now)[m.selected].id=="osd_overlay",
