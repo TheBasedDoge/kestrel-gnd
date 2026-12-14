@@ -82,18 +82,12 @@ inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2
 // wake can miss the vblank and repeat a refresh. Applies live: the next
 // commit deadline and the next slack sample use the new lead.
 inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
-// Slack Floor (DISPLAY > ADVANCED): the lowest beam-racing slack target
-// the adaptive walk may step down to, us (display/slack_level.hpp).
-// 4000 is today's behaviour and the default - the beam target is 4 ms,
-// loosening to 6 ms on a late flip and tightening back after 60 net
-// clean seconds. A lower floor (3000/2500/2000) permits earned steps
-// below 4 ms (net clean seconds, a p01 gate, no torn/refused pressure);
-// any late flip still loosens straight to 6 ms. Beam racing only,
-// and sub-4 floors are 540p-only (run 25: at 1080 the 10-12 ms
-// span makes them infeasible; stored sub-4 is held at 4000 until a
-// 540 picture runs). Applies live: raising the
-// floor above the current target raises the target at once; lowering
-// it only permits future step-downs.
+// slack_floor_us: ROLLBACK TOMBSTONE ONLY (run98). The Slack
+// Floor walk/tick is deleted; base beam target is the constant
+// 6 ms (display/tear_fallback.hpp). This key stays explicitly
+// written 6000 (ascent scrub) so rollback to a pre-run95 binary
+// does not resurrect the walk from an absent/lower value. No
+// menu row, no consumer in this binary.
 inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 6000};
 // Span Target (DISPLAY > ADVANCED): derive the beam-racing slack
 // target from the measured strip-span distribution,

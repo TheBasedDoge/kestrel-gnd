@@ -47,11 +47,6 @@ class PlaneScreen : public hal::FrameSink {
     // screen commits, us - 2000 (the default) or 1200
     // (display/commit_timing.hpp). Applies live; other screens ignore it.
     virtual void set_commit_lead_us(int) {}
-    // Slack Floor (Ar9311Screen only): the lowest adaptive beam slack
-    // target, us - 4000 (the default, today's behaviour), 3000, 2500
-    // or 2000 (display/slack_level.hpp). Applies live; other screens
-    // ignore it.
-    virtual void set_slack_floor_us(int) {}
     // Phase Target (Ar9311Screen only): TEAR front-buffer mode
     // only, beam target dial -6..+8 ms in 1 ms steps
     // (display/tear_fallback.hpp). 0 is today's target, +3 the
@@ -87,13 +82,10 @@ class PlaneScreen : public hal::FrameSink {
     // caller passes the effective state (menu/gallery force
     // ON). Applies live; other screens ignore it.
     virtual void set_osd_overlay(bool) {}
-    // Race Mode's raise of the effective Slack Floor (us, 0 none) and
-    // its Degraded Hold (seconds, 30 today): the user's Slack Floor
-    // is a permission ceiling, the ladder may raise the effective
-    // floor at R1/R2 and shorten the degraded hold at R2. Raising
-    // lifts the live target at once; lowering only permits future
-    // earned step-downs. Other screens ignore both.
-    virtual void set_race_slack_raise_us(int) {}
+    // Race Mode's Degraded Hold (seconds): the ladder may
+    // shorten it at R2. Other screens ignore it. (Race slack
+    // raise deleted run98: 4 ms under constant 6 ms base could
+    // never actuate.)
     virtual void set_degraded_hold_s(int) {}
     virtual std::string phase_status() const { return ""; } // run83 AUTO block/banding, loud
     struct VideoStats {

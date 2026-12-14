@@ -30,7 +30,10 @@ int main() {
           display::late_target_candidate_index(2) == 1 &&
           display::late_target_candidate_index(5) == 2 &&
           display::late_target_candidate_index(0) == -1, "index");
-    CHECK(display::late_effective_target_us(4000, 0) == 4000 &&
+    CHECK(display::late_effective_target_us(6000, 0) == 6000 &&
+          display::late_effective_target_us(6000, -4000) == 2500 &&
+          display::late_effective_target_us(6000, 5000) == 10000 &&
+          display::late_effective_target_us(4000, 0) == 4000 &&
           display::late_effective_target_us(4000, 1500) == 5500 &&
           display::late_effective_target_us(4000, -3000) == 2500 &&
           display::late_effective_target_us(6000, 3000) == 9000,

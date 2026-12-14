@@ -9,11 +9,14 @@
 // (ready_period/nominal - 1) ppm (trim sign). Robust two-pass: second
 // pass drops residuals beyond max(3 sigma, 2 ms) so resend
 // tails cannot tilt slope. Jump/step in delay shifts
-// intercept, not slope: caller segments on jump.
+// intercept, not slope: caller note_step() on jump (run98,
+// samples retained, strip x segment fixed effects).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <array>
 #include <deque>
+#include <map>
 #include <vector>
 
 namespace display {
@@ -28,20 +31,59 @@ struct CaptureFit {
         double resid_rms_us = 0, resid_p95_us = 0, resid_q99_us = 0;
         double base_candidate_ppm = 0;         // needs air period
         bool base_valid = false;
+        unsigned segments = 0;
     };
     void feed(double cap_air_us, uint64_t done_goggle_us, int strip = 0) {
         if (!(cap_air_us > 0) || !done_goggle_us) return;
         if (!samples_.empty() && cap_air_us <= samples_.back().cap - 200000.0) {
             samples_.clear();  // epoch/link change
-            ++resets_;
+            ++seg_; ++resets_;
         }
-        samples_.push_back({cap_air_us, double(done_goggle_us), strip});
+        samples_.push_back({cap_air_us, double(done_goggle_us), strip, seg_});
         while (samples_.size() > 1 &&
                cap_air_us - samples_.front().cap > kWindowS * 1e6)
             samples_.pop_front();
     }
-    void segment() { samples_.clear(); ++resets_; }
+    void segment() { samples_.clear(); ++seg_; ++resets_; }
+    // Run98 pure offset step (Alex: do NOT drop rate history):
+    // retain samples, new intercept segment (strip x segment
+    // fixed effects), slope common. Detection can lag ~3 s
+    // (level/cumulative), so caller passes candidate
+    // since-time (goggle clock us, end of first step second)
+    // and fire time: samples after fire are REASSIGNED to the
+    // new segment and retained; the transition second plus
+    // intermediate-level samples between since and fire
+    // (cumulative/gradual steps, mixed levels) are excluded -
+    // retaining those biased slope ~60-85 ppm in probes.
+    // Pre-step history is retained untouched.
+    // 0 = unknown: boundary is latest sample, same rule.
+    void note_step(double step_done_us = 0, double fire_done_us = 0) {
+        ++seg_; ++steps_;
+        last_retained_ = last_excluded_ = 0;
+        if (samples_.empty()) return;
+        const double boundary = step_done_us > 0
+            ? step_done_us : samples_.back().done;
+        const double fire = fire_done_us > boundary
+            ? fire_done_us : boundary;
+        std::deque<Sample> kept;
+        for (auto sm : samples_) {
+            if (sm.done > fire) {
+                sm.seg = seg_;  // post-fire: reassign, retain
+                kept.push_back(sm);
+                ++last_retained_;
+            } else if (sm.done > boundary - 1.0e6) {
+                ++last_excluded_;  // transition/intermediate only
+            } else {
+                kept.push_back(sm);
+            }
+        }
+        samples_ = std::move(kept);
+    }
     unsigned resets() const { return resets_; }
+    unsigned steps() const { return steps_; }
+    unsigned segment_id() const { return seg_; }
+    unsigned last_step_retained() const { return last_retained_; }
+    unsigned last_step_excluded() const { return last_excluded_; }
     // air_period_us: LSQ capture period (air clock), 0 unknown.
     Result result(double air_period_us) const {
         Result r;
@@ -52,26 +94,28 @@ struct CaptureFit {
         if (span < 9.0e6) return r;
         const double x0 = samples_.front().cap;
         const double y0 = samples_.front().done;
+        auto group_key = [](const Sample& sm) {
+            return (uint64_t(std::clamp(sm.strip, 0, 7)) << 32) | sm.seg;
+        };
         auto fit = [&](const std::vector<char>& keep, double& a, double& b,
                        unsigned& used) {
-            // Strip fixed effects: per-strip mean delay (encode
-            // span) must not tilt slope via row-cap offsets.
-            double mx[8] = {}, my[8] = {}; unsigned mn[8] = {};
+            // Strip x segment fixed effects: per-strip mean delay
+            // and per-segment offset step cannot tilt slope.
+            std::map<uint64_t, std::array<double, 3>> g;  // mx,my,n
             for (size_t i = 0; i < samples_.size(); ++i) {
                 if (!keep.empty() && !keep[i]) continue;
-                const int st = std::clamp(samples_[i].strip, 0, 7);
-                mx[st] += (samples_[i].cap - x0) / 1e6;
-                my[st] += samples_[i].done - y0; ++mn[st];
+                auto& v = g[group_key(samples_[i])];
+                v[0] += (samples_[i].cap - x0) / 1e6;
+                v[1] += samples_[i].done - y0; v[2] += 1;
             }
-            for (int st = 0; st < 8; ++st)
-                if (mn[st]) { mx[st] /= mn[st]; my[st] /= mn[st]; }
+            for (auto& kv : g) { kv.second[0] /= kv.second[2]; kv.second[1] /= kv.second[2]; }
             double sx = 0, sy = 0, sxx = 0, sxy = 0;
             used = 0;
             for (size_t i = 0; i < samples_.size(); ++i) {
                 if (!keep.empty() && !keep[i]) continue;
-                const int st = std::clamp(samples_[i].strip, 0, 7);
-                const double x = (samples_[i].cap - x0) / 1e6 - mx[st];
-                const double y = samples_[i].done - y0 - my[st];
+                const auto& v = g[group_key(samples_[i])];
+                const double x = (samples_[i].cap - x0) / 1e6 - v[0];
+                const double y = samples_[i].done - y0 - v[1];
                 sx += x; sy += y; sxx += x * x; sxy += x * y; ++used;
             }
             const double n = double(used);
@@ -84,20 +128,24 @@ struct CaptureFit {
         double a = 0, b = 0;
         unsigned used = 0;
         if (!fit({}, a, b, used)) return r;
-        // Per-strip intercept offsets for residuals.
-        double off[8] = {}; unsigned on[8] = {};
+        // Per strip x segment intercept offsets for residuals.
+        std::map<uint64_t, std::pair<double, unsigned>> off;
         for (size_t i = 0; i < samples_.size(); ++i) {
-            const int st = std::clamp(samples_[i].strip, 0, 7);
-            off[st] += (samples_[i].done - y0) - b * (samples_[i].cap - x0) / 1e6;
-            ++on[st];
+            auto& v = off[group_key(samples_[i])];
+            v.first += (samples_[i].done - y0) - b * (samples_[i].cap - x0) / 1e6;
+            ++v.second;
         }
-        for (int st = 0; st < 8; ++st) if (on[st]) off[st] /= on[st];
+        for (auto& kv : off) kv.second.first /= kv.second.second;
+        r.segments = 0;
+        { unsigned prev = 0; bool first = true;
+          for (const auto& sm : samples_)
+              if (first || sm.seg != prev) { ++r.segments; prev = sm.seg; first = false; } }
         std::vector<double> resid(samples_.size());
         double ss = 0;
         for (size_t i = 0; i < samples_.size(); ++i) {
-            const int st = std::clamp(samples_[i].strip, 0, 7);
             const double x = (samples_[i].cap - x0) / 1e6;
-            resid[i] = (samples_[i].done - y0) - (off[st] + b * x);
+            resid[i] = (samples_[i].done - y0) -
+                (off[group_key(samples_[i])].first + b * x);
             ss += resid[i] * resid[i];
         }
         const double sigma = std::sqrt(ss / double(samples_.size()));
@@ -112,9 +160,9 @@ struct CaptureFit {
         ss = 0;
         for (size_t i = 0; i < samples_.size(); ++i) {
             if (!keep[i]) continue;
-            const int st = std::clamp(samples_[i].strip, 0, 7);
             const double x = (samples_[i].cap - x0) / 1e6;
-            const double e = (samples_[i].done - y0) - (off[st] + b * x);
+            const double e = (samples_[i].done - y0) -
+                (off[group_key(samples_[i])].first + b * x);
             abs_resid.push_back(std::fabs(e));
             ss += e * e;
         }
@@ -136,9 +184,10 @@ struct CaptureFit {
     }
 
   private:
-    struct Sample { double cap, done; int strip; };
+    struct Sample { double cap, done; int strip; unsigned seg = 0; };
     std::deque<Sample> samples_;
-    unsigned resets_ = 0;
+    unsigned resets_ = 0, steps_ = 0, seg_ = 0;
+    unsigned last_retained_ = 0, last_excluded_ = 0;
 };
 
 }  // namespace display

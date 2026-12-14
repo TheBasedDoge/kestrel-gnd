@@ -1,12 +1,11 @@
 #pragma once
 // Span-derived beam target + degraded trip criterion
 // (display/ar9311_screen.cpp), as pure logic so the maths is tested
-// without a display (tools/test/tear_fallback_test.cpp), like
-// display/slack_level.hpp.
+// without a display (tools/test/tear_fallback_test.cpp).
 //
 // Why: at 1080p the measured strip span (strip 0 decoded to last
 // strip decoded) is 10.1-11.6 ms, not the 6.8 ms the beam target was
-// designed for. With the loosened 6 ms target the adopt margin
+// designed for. With the constant 6 ms target the adopt margin
 // (beam reach of the last strip's first row, less the whole
 // picture's decode end) sits at p50 -2.5..-4.3 ms: negative on
 // essentially every picture, torn 58-60/s, while no tear is visible
@@ -31,26 +30,23 @@
 //    unchanged: 2 consecutive bad seconds, 5 s hold, 10 s restore
 //    grace. Structural tears are still counted and logged
 //    (torn-all), so the margin distribution stays visible; they
-//    just do not suspend racing. Slack Floor's clean-second rule
-//    reads the severe count for the same reason: zero structural
-//    tears is unearnable at 1080p span and would block every
-//    step-down forever, while a severe tear is real pressure.
+//    just do not suspend racing. Zero structural tears is unearnable at 1080p span; only a
+//    severe tear is real pressure.
 //
 // 2. Span Target (DISPLAY > ADVANCED, default OFF = today's
 //    behaviour exactly): the beam target derives from the measured
 //    span distribution, target = clamp(span_p95 - 4 ms, 4, 8) ms
 //    (phase-compensation-reliability section 4: feasible target is
 //    span less the beam-reach allowance; 8 ms cap bounds the
-//    latency cost at +2 ms over the loosened 6 ms). p95, not the
+//    latency cost at +2 ms over the constant 6 ms). p95, not the
 //    mean/EWMA: the target must cover the tail that tears, and a
 //    mean-derived target re-tears on every above-average picture.
-//    The derived value only ever raises the adaptive walk's level
-//    (max(level, derived)): a late flip still loosens to 6 ms, and
-//    if the walk is above the derived value the walk wins. It
+//    The derived value only ever raises the base level
+//    (max(level, derived)): the base is constant 6 ms (walk deleted run98). It
 //    quantises to 0.5 ms so the camera-lock anchor is not shifted
 //    by distribution noise every second. Genlock keeps its 4/6 ms
 //    semantics: the derived raise does not apply while it is on,
-//    as Slack Floor steps below 4 ms pause under it. It also does
+//    It also does
 //    not apply in TEAR front-buffer mode (run 25): flown there
 //    with Camera Lock on, Span Target ON worsened the tearing.
 //    That flight predates the cam-lock anchor-shift sign fix
@@ -91,7 +87,7 @@
 //    phase forever instead of settling (slack is measured in
 //    [0, refresh)), so the dial saturates at the extremes -
 //    -4..-6 on the 4 ms level all land on 0.5 ms, +8 on the
-//    loosened 6 ms level lands on 14 ms exactly.
+//    constant 6 ms level lands on 14 ms exactly.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -243,7 +239,7 @@ class DegradedFallback {
 };
 
 // The span distribution: the last ~10 s of span samples (the same
-// window shape as the Slack Floor p01 samples). Implausible
+// window shape, ~10 s). Implausible
 // samples (0, or a whole refresh and more - a stall, not a span)
 // are dropped, as SpanTracker drops them. Not thread-safe: the
 // screen guards it with its own mutex (decoder thread writes,
@@ -296,10 +292,15 @@ inline int clamp_phase_target_ms(int ms) {
 // phase_target_ms/front_phase tombstone-rewritten to 0 at startup
 // (base/prune88.hpp); no stored migration honoured.
 
-// The live beam target: the slack-floor walk's level, plus the
-// session bench Phase dial only in TEAR front mode, clamped to
-// 0.5..14 ms. Dial 0 is the level exactly - today's behaviour.
-inline double effective_beam_target_us(double level_us,
+// Run98: the dead Slack Floor walk/tick is deleted completely.
+// Base beam target is this named constant; Late offset or the
+// manual Phase dial compose on it exactly as before.
+inline constexpr double kBaseBeamTargetUs = 6000.0;
+
+// The live beam target: base level, plus the session bench
+// Phase dial only in TEAR front mode, clamped to 0.5..14 ms.
+// Dial 0 is the level exactly - today's behaviour.
+inline double effective_beam_target_us(double level_us = kBaseBeamTargetUs,
                                        bool front_tear = false,
                                        int phase_target_ms = 0) {
     double target = level_us;

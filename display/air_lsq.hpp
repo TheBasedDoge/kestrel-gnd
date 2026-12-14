@@ -1,6 +1,8 @@
 #pragma once
-// Air-side LSQ decomposition (run 86, shadow/log-only, Alex's
-// design): two measurements that must not contaminate each other.
+// Air-side LSQ decomposition (Alex's design): two measurements
+// that must not contaminate each other. AirLsq4s period
+// actuates indirectly via capture-fit base candidate (run97);
+// ClockSkewLong is shadow/log only.
 //
 // 1. AirLsq4s - purely air-side base measurement. Fits ONLY the
 //    air capture stamps (cap_air_us, air clock) against picture
@@ -20,8 +22,7 @@
 //    (goggle clock gaining on air clock, plus any true pipeline
 //    delay drift - indistinguishable, labelled as such).
 //
-// Neither actuates anything. LSQ stays shadow-only; CURRENT/
-// SCHED untouched.
+// Skew actuates nothing; air period feeds capture base only.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>

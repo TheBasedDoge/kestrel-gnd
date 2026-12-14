@@ -192,7 +192,7 @@ int main() {
         display::ClockLock k5(0);
         for (int s = 0; s < 30; ++s) k5.update(s, 7000, 16667, true, 1);
         const double base_before = k5.base_ppm();
-        for (int s = 30; s < 40; ++s) k5.update(s, 1000, 16667, false, 1);
+        for (int s = 30; s < 40; ++s) k5.update(s, 1000, 16667, false);
         CHECK(k5.base_ppm() == base_before, "unqualified seconds do not move base (%.1f)", k5.base_ppm());
         display::ClockLock k6(0);
         k6.expect_rate(300);
@@ -565,7 +565,7 @@ int main() {
         for (int sec = 0; sec < 5; ++sec) l6.update(sec, 8000, 16667, true, 2);
         const unsigned age = l6.acq_qualified_s();
         const double trim_before = l6.trim_ppm();
-        for (int sec = 5; sec < 10; ++sec) l6.update(sec, 4000, 16667, false, 2);
+        for (int sec = 5; sec < 10; ++sec) l6.update(sec, 4000, 16667, false);
         CHECK(l6.acq_qualified_s() == age && l6.trim_ppm() == trim_before,
               "unqualified seconds hold acq timer and trim");
         ClockLock l7(-160);
@@ -793,9 +793,22 @@ int main() {
             slack -= 3000;  // crash/rearm ready step, link up
             double max_trim_dev = 0;
             for (int sec = 90; sec < 210; ++sec) {
+                double prev_trim = j.trim_ppm();
                 double trim = j.update(sec, slack, 16667, true, 2);
-                max_trim_dev = std::max(max_trim_dev, std::fabs(trim - base0));
-                slack += (trim - (-190));
+                // Run98 frame servo plant (60 Hz, as screen tick).
+                for (int f = 0; f < 60; ++f) {
+                    double tt = sec + f / 60.0;
+                    double applied = j.pulse_active()
+                        ? j.pulse_servo(tt)
+                        : prev_trim + (trim - prev_trim) * f / 60.0;
+                    j.note_applied_trim(tt, applied);
+                    max_trim_dev = std::max(max_trim_dev,
+                                            std::fabs(applied - base0));
+                    slack += (applied - (-190)) / 60.0;
+                }
+                double end_applied = j.pulse_active()
+                    ? j.pulse_servo(sec + 1.0) : trim;
+                j.note_applied_trim(sec + 1.0, end_applied);
                 slack = std::fmod(slack + 16667, 16667);
                 CHECK(j.settle_track(), "jump trial %d entered ACQUIRE sec %d", trial, sec);
                 if (sec < 105)
@@ -857,54 +870,57 @@ int main() {
               "target delta wraps %.0f err %.0f ema %.0f",e.last_target_delta_us(),e.last_err_us(),e.err_ema_us());
     }
 
-        // Run95 partial-late/tail/latch/cumulative/return/big.
+        // Run95 latch/cumulative/return/big; percentile shift alone
+        // (median unchanged) must not arm SCHED (run98, Alex).
         auto settled95 = []() {
             display::ClockLock q95(-190); q95.set_beam_race(true); q95.set_beam_target_us(6000);
             q95.set_settle_mode(2); q95.seed_saved_rate(-190);
-            for (int sec=0;sec<60;++sec) q95.update(sec,6000,16667,true,2,false,5500);
+            for (int sec=0;sec<60;++sec) q95.update(sec,6000,16667,true,2, false);
             return q95;
         };
         for (double f : {0.10,0.25,0.40,0.49}) {
             auto q95=settled95(); double base0=q95.base_ppm();
-            q95.update(60,6000,16667,true,2,false,2000); // tail -3.5ms, median masked
-            CHECK(q95.tail_segment_count()==0 && q95.slope_freeze_s()==0,
-                  "partial %.2f tail one second no segment (run96 confirm)",f);
-            q95.update(61,6000,16667,true,2,false,2000); // level persists
-            std::printf("partial f=%.2f jumps %u tailseg %u corr %.0f freeze %u base %.1f\n",f,q95.jump_count(),q95.tail_segment_count(),q95.jump_correction_us(),q95.slope_freeze_s(),q95.base_ppm());
-            CHECK(q95.jump_count()==0 && q95.tail_segment_count()>=1 && q95.slope_freeze_s()>0 && std::fabs(q95.jump_correction_us())<1,
-                  "partial %.2f tail confirmed segment/freeze no pulse no jump-count",f);
+            unsigned seg0=q95.segment_id();
+            for (int sec=60;sec<70;++sec)
+                q95.update(sec,6000,16667,true,2,false); // median masked
+            std::printf("partial f=%.2f jumps %u seg %u corr %.0f freeze %u base %.1f\n",f,q95.jump_count(),q95.segment_id(),q95.jump_correction_us(),q95.slope_freeze_s(),q95.base_ppm());
+            CHECK(q95.jump_count()==0 && q95.segment_id()==seg0 &&
+                  q95.slope_freeze_s()==0 && std::fabs(q95.jump_correction_us())<1,
+                  "partial %.2f percentile-shift alone no candidate/segment/pulse",f);
             CHECK(std::fabs(q95.base_ppm()-base0)<5,"partial base tilt");
         }
-        { auto q95=settled95(); q95.update(60,5000,16667,true,2,false,1000);
-          CHECK(q95.jump_count()>=1 && q95.jump_correction_us()>700,"sustained partial confirmed pulse %.0f",q95.jump_correction_us()); }
-        { auto q95=settled95(); for(int sec=60;sec<63;++sec)q95.update(sec,3000,16667,true,2,false,2500);
+        { auto q95=settled95();
+          for(int sec=60;sec<75 && !q95.level_trigger_count();++sec)
+              q95.update(sec,5000,16667,true,2,false);
+          CHECK(q95.level_trigger_count()>=1,"sustained median deficit level fire"); }
+        { auto q95=settled95(); for(int sec=60;sec<63;++sec)q95.update(sec,3000,16667,true,2, false);
           CHECK(q95.jump_count()>=1 && q95.jump_correction_us()>1500,"near-edge collapse pulse %.0f",q95.jump_correction_us()); }
         { auto q95=settled95(); double sl=6000;
-          for(int sec=60;sec<66;++sec){sl-=500;q95.update(sec,sl,16667,true,2,false,sl-500);}
+          for(int sec=60;sec<66;++sec){sl-=500;q95.update(sec,sl,16667,true,2, false);}
           std::printf("gradual jumps %u corr %.0f slack %.0f\n",q95.jump_count(),q95.jump_correction_us(),sl);
           CHECK(q95.jump_count()>=1,"gradual cumulative jump"); }
-        { auto q95=settled95(); q95.update(60,3000,16667,true,1,false,2500); // event switch
+        { auto q95=settled95(); q95.update(60,3000,16667,true,1, false); // event switch
           CHECK(std::fabs(q95.jump_correction_us())<1 && std::fabs(q95.pending_jump_us())<1,"event switch no pulse/latch");
-          q95.update(61,3000,16667,true,1,false,2500);
+          q95.update(61,3000,16667,true,1, false);
           CHECK(std::fabs(q95.jump_correction_us())<1,"event persistent no spurious pulse %.0f",q95.jump_correction_us()); }
-        { auto q95=settled95(); q95.update(60,3000,16667,false,2,false,2500); // unqualified latch
+        { auto q95=settled95(); q95.update(60,3000,16667, false); // unqualified latch
           CHECK(std::fabs(q95.pending_jump_us()+3000)<1,"unqualified latch %.0f",q95.pending_jump_us());
-          q95.update(61,3000,16667,true,2,false,2500);
+          q95.update(61,3000,16667,true,2, false);
           CHECK(q95.jump_correction_us()>2000,"latch pulse persists %.0f",q95.jump_correction_us()); }
-        { auto q95=settled95(); q95.update(60,9000,16667,true,2,false,8500);
+        { auto q95=settled95(); q95.update(60,9000,16667,true,2, false);
           double corr1=q95.jump_correction_us();
-          q95.update(61,6000,16667,true,2,false,5500);
+          q95.update(61,6000,16667,true,2, false);
           std::printf("return corr %.0f -> %.0f drift %.0f\n",corr1,q95.jump_correction_us(),q95.drift_ppm());
           CHECK(corr1<-2000 && std::fabs(q95.jump_correction_us())<600,"return cancel"); }
-        { auto q95=settled95(); q95.update(60,14500,16667,true,2,false,14000);
+        { auto q95=settled95(); q95.update(60,14500,16667,true,2, false);
           std::printf("big jump innov %.0f corr %.0f drift %.0f\n",q95.last_jump_innov_us(),q95.jump_correction_us(),q95.drift_ppm());
           CHECK(q95.last_jump_innov_us()<-8000 && q95.jump_correction_us()>7500,"big jump full wrapped correction");
           CHECK(std::fabs(q95.drift_ppm())<=500,"pulse cap500 %.0f",q95.drift_ppm()); }
         { // ACQUIRE latch: fresh, step, then settle to TRACK level persists
           display::ClockLock q95(-190); q95.set_beam_race(true); q95.set_beam_target_us(6000);
           q95.set_settle_mode(2); q95.seed_saved_rate(-190);
-          q95.update(0,6000,16667,true,2,false,5500);
-          q95.update(1,3000,16667,true,2,false,2500);
+          q95.update(0,6000,16667,true,2, false);
+          q95.update(1,3000,16667,true,2, false);
           std::printf("acquire latch pending %.0f freeze %u\n",q95.pending_jump_us(),q95.slope_freeze_s());
           CHECK(std::fabs(q95.pending_jump_us()+3000)<1,"ACQUIRE latch %.0f",q95.pending_jump_us());
         }
@@ -920,8 +936,20 @@ int main() {
         for (int sec = 0; sec < 460; ++sec) {
             if (sec == 60) camera = -160;
             prev = trim;
-            trim = l.update(sec + 0.37, slack, 16667, true, 2, false, slack - 500);
-            slack += 0.5 * (prev + trim) - camera;  // ramp plant
+            trim = l.update(sec + 0.37, slack, 16667, true, 2, false);
+            if (l.pulse_active()) {
+                // Frame servo plant (run98): pulse spends at
+                // frame rate, update only judges.
+                for (int f = 0; f < 60; ++f) {
+                    double tt = sec + 0.37 + f / 60.0;
+                    double ap = l.pulse_servo(tt);
+                    l.note_applied_trim(tt, ap);
+                    slack += (ap - camera) / 60.0;
+                }
+                trim = l.trim_ppm();
+            } else {
+                slack += 0.5 * (prev + trim) - camera;  // ramp plant
+            }
             slack = std::fmod(slack + 16667, 16667.0);
         }
         std::printf("run96 fractional TRACK base %.1f updates %u slack %.0f track %d\n",
@@ -939,18 +967,32 @@ int main() {
         l.set_settle_mode(2); l.seed_saved_rate(-190);
         double slack = 6000, trim = -190, prev = trim;
         for (int sec = 0; sec < 60; ++sec) {
-            prev = trim; trim = l.update(sec, slack, 16667, true, 2, false, slack - 500);
+            prev = trim; trim = l.update(sec, slack, 16667, true, 2, false);
             slack += 0.5 * (prev + trim) + 190;
         }
         slack -= 3000;
         double maxdev = 0, maxstep = 0, overshoot = 0; bool held = false;
         for (int sec = 60; sec < 220; ++sec) {
-            prev = trim; trim = l.update(sec, slack, 16667, true, 2, false, slack - 500);
-            maxdev = std::max(maxdev, std::fabs(trim - l.base_ppm()));
-            maxstep = std::max(maxstep, std::fabs(trim - prev));
-            if (l.jump_correction_us() != 0 && !l.inner_settled()) held = true;
-            slack += 0.5 * (prev + trim) + 190;
-            overshoot = std::max(overshoot, slack - 6000);
+            prev = trim; trim = l.update(sec, slack, 16667, true, 2, false);
+            if (l.pulse_active() && !l.inner_settled()) held = true;
+            double prev_applied = prev;
+            for (int f = 0; f < 60; ++f) {
+                double tt = sec + f / 60.0;
+                double applied = l.pulse_active()
+                    ? l.pulse_servo(tt)
+                    : prev + (trim - prev) * f / 60.0;
+                l.note_applied_trim(tt, applied);
+                maxdev = std::max(maxdev, std::fabs(applied - l.base_ppm()));
+                maxstep = std::max(maxstep,
+                    std::fabs(applied - prev_applied) * 60.0);
+                prev_applied = applied;
+                slack += (applied + 190) / 60.0;
+                overshoot = std::max(overshoot, slack - 6000);
+            }
+            double end_applied = l.pulse_active()
+                ? l.pulse_servo(sec + 1.0) : trim;
+            l.note_applied_trim(sec + 1.0, end_applied);
+            trim = end_applied;
         }
         std::printf("run96 pulse maxdev %.0f maxstep %.2f overshoot %.0f slack %.0f corr %.0f\n",
                     maxdev, maxstep, overshoot, slack, l.jump_correction_us());
@@ -962,52 +1004,51 @@ int main() {
         // Stale pulse cleared on ACQUIRE entry.
         ClockLock l2(-190); l2.set_beam_race(true); l2.set_beam_target_us(6000);
         l2.set_settle_mode(2); l2.seed_saved_rate(-190);
-        for (int sec = 0; sec < 60; ++sec) l2.update(sec, 6000, 16667, true, 2, false, 5500);
-        l2.update(60, 3000, 16667, true, 2, false, 2500);
+        for (int sec = 0; sec < 60; ++sec) l2.update(sec, 6000, 16667, true, 2, false);
+        l2.update(60, 3000, 16667, true, 2, false);
         CHECK(l2.jump_correction_us() > 2000, "pulse armed before clear");
         l2.note_config_change();
         CHECK(l2.jump_correction_us() == 0 && l2.pulse_cleared_count() >= 1,
               "pulse cleared on ACQUIRE/config (%u)", l2.pulse_cleared_count());
     }
     {
-        // Run96 tail flip perpetual: p05 5500<->3500 median
-        // pinned must not segment/freeze forever.
+        // Percentile flip, median pinned: SCHED never sees it.
         using display::ClockLock;
         ClockLock l(-190); l.set_beam_race(true); l.set_beam_target_us(6000);
         l.set_settle_mode(2); l.seed_saved_rate(-190);
-        for (int sec = 0; sec < 60; ++sec) l.update(sec, 6000, 16667, true, 2, false, 5500);
-        int settled_s = 0;
+        for (int sec = 0; sec < 60; ++sec) l.update(sec, 6000, 16667, true, 2, false);
+        int settled_s = 0; unsigned seg0 = l.segment_id();
         for (int sec = 60; sec < 240; ++sec) {
-            l.update(sec, 6000, 16667, true, 2, false, sec % 2 ? 3500 : 5500);
+            l.update(sec, 6000, 16667, true, 2, false);
             if (l.inner_settled()) ++settled_s;
         }
-        std::printf("run96 tail flip tailseg %u settled %d/180 jumps %u\n",
-                    l.tail_segment_count(), settled_s, l.jump_count());
-        CHECK(l.tail_segment_count() <= 2, "tail flip rate-limited (%u)", l.tail_segment_count());
-        CHECK(settled_s > 90, "tail flip not perpetual freeze (%d)", settled_s);
+        std::printf("percentile flip seg %u settled %d/180 jumps %u\n",
+                    l.segment_id(), settled_s, l.jump_count());
+        CHECK(l.segment_id() == seg0 && l.jump_count() == 0,
+              "percentile flip no segment/jump");
+        CHECK(settled_s > 90, "percentile flip not perpetual freeze (%d)", settled_s);
         // Latch double-step accumulates.
         ClockLock d(-190); d.set_beam_race(true); d.set_beam_target_us(6000);
         d.set_settle_mode(2); d.seed_saved_rate(-190);
-        for (int sec = 0; sec < 60; ++sec) d.update(sec, 6000, 16667, true, 2, false, 5500);
-        d.update(60, 4000, 16667, false, 2, false, 3500);
-        d.update(61, 2000, 16667, false, 2, false, 1500);
+        for (int sec = 0; sec < 60; ++sec) d.update(sec, 6000, 16667, true, 2, false);
+        d.update(60, 4000, 16667, false);
+        d.update(61, 2000, 16667, false);
         CHECK(std::fabs(d.pending_jump_us() + 4000) < 100,
               "latch accumulates double step (%.0f)", d.pending_jump_us());
-        d.update(62, 2000, 16667, true, 2, false, 1500);
+        d.update(62, 2000, 16667, true, 2, false);
         CHECK(d.jump_correction_us() > 3500, "latch pulses full offset (%.0f)", d.jump_correction_us());
         // Cumulative oldest sample checked: -100/-500/-700 no fire.
         ClockLock c(-190); c.set_beam_race(true); c.set_beam_target_us(6000);
         c.set_settle_mode(2); c.seed_saved_rate(-190);
-        for (int sec = 0; sec < 60; ++sec) c.update(sec, 6000, 16667, true, 2, false, 5500);
-        c.update(60, 5900, 16667, true, 2, false, 5400);
-        c.update(61, 5400, 16667, true, 2, false, 4900);
-        c.update(62, 4700, 16667, true, 2, false, 4200);
+        for (int sec = 0; sec < 60; ++sec) c.update(sec, 6000, 16667, true, 2, false);
+        c.update(60, 5900, 16667, true, 2, false);
+        c.update(61, 5400, 16667, true, 2, false);
+        c.update(62, 4700, 16667, true, 2, false);
         CHECK(c.jump_count() == 0, "cumulative oldest <=300 no fire (%u)", c.jump_count());
         // Copy/assign carry run96 state.
         ClockLock copy = d; ClockLock assigned(0); assigned = d;
         CHECK(copy.pending_jump_us() == d.pending_jump_us() &&
               copy.base_updates() == d.base_updates() &&
-              copy.tail_segment_count() == d.tail_segment_count() &&
               assigned.pulse_cleared_count() == d.pulse_cleared_count(),
               "copy/assign run96 state");
     }

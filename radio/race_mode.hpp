@@ -2,7 +2,7 @@
 // Race Mode (VIDEO > Race Mode): the ground-computed signal score and
 // the R0-R2 rung ladder, as a pure state machine so the score math and
 // the switching rules are host-tested without a radio
-// (tools/test/race_mode_test.cpp), like display/slack_level.hpp.
+// (tools/test/race_mode_test.cpp), like display/tear_fallback.hpp.
 // Design: fpv-latency-research round8 race-mode-design.md.
 //
 // The score is loss-first: resent blocks per known frame and stalled
@@ -20,11 +20,10 @@
 //
 // Rungs (steps 1-2 of the design; R3/R4 are later batches):
 //   R0 Race:   share 50%, resend cap 2/off 4, Ring Cap 8 ms, focus
-//              QP off, Slack Floor user value permitted.
-//   R1 Cruise: share 42%, cap 3/off 4, Ring Cap 8 ms, focus QP on,
-//              effective Slack Floor raised to 4.0 ms.
+//              QP off.
+//   R1 Cruise: share 42%, cap 3/off 4, Ring Cap 8 ms, focus QP on.
 //   R2 Weak:   share 36%, cap 4/off 2, Ring Cap 8 ms, focus QP on,
-//              Slack Floor 4.0, MCS cap 6, Degraded Hold 5 s, and
+//              MCS cap 6, Degraded Hold 5 s, and
 //              width cap 20 MHz only as R2b (run 37, below).
 // Partial-picture concealment is design step 3 and is NOT here.
 //
@@ -48,23 +47,22 @@ enum class Mode { Off = 0, Auto = 1, Race = 2 };
 
 // What a rung actuates. share_permille is of the MCS-table throughput
 // (the air unit derates it at MCS -1/-2, never raises above today);
-// mcs_cap -1 and width_cap_mhz 0 mean no race cap; slack_floor_min_us
-// 0 means the user's Slack Floor stands.
+// mcs_cap -1 and width_cap_mhz 0 mean no race cap. (Race slack
+// raise deleted run98: 4 ms under constant 6 ms base was dead.)
 struct Actuation {
     int share_permille;
     int ring_cap_ms;
     int retx_cap_frames;
     int retx_off_frames;
     bool focus_qp;
-    int slack_floor_min_us;
     int mcs_cap;
     int width_cap_mhz;
     int degraded_hold_s;
 };
 inline constexpr Actuation kRungs[3] = {
-    {500, 8, 2, 4, false, 0, -1, 0, 30},     // R0 Race
-    {420, 8, 3, 4, true, 4000, -1, 0, 30},   // R1 Cruise
-    {360, 8, 4, 2, true, 4000, 6, 20, 5},    // R2 Weak
+    {500, 8, 2, 4, false, -1, 0, 30},     // R0 Race
+    {420, 8, 3, 4, true, -1, 0, 30},   // R1 Cruise
+    {360, 8, 4, 2, true, 6, 20, 5},    // R2 Weak
 };
 
 // Down-step thresholds on the fast score, up-step thresholds on the

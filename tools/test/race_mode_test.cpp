@@ -252,8 +252,7 @@ int main() {
     }
     // Actuation table is the design's R0-R2.
     CHECK(race::kRungs[0].share_permille == 500 && race::kRungs[0].retx_cap_frames == 2);
-    CHECK(race::kRungs[1].share_permille == 420 && race::kRungs[1].focus_qp &&
-          race::kRungs[1].slack_floor_min_us == 4000);
+    CHECK(race::kRungs[1].share_permille == 420 && race::kRungs[1].focus_qp);
     CHECK(race::kRungs[2].share_permille == 360 && race::kRungs[2].mcs_cap == 6 &&
           race::kRungs[2].width_cap_mhz == 20 && race::kRungs[2].degraded_hold_s == 5);
 

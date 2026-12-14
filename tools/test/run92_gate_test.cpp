@@ -3,7 +3,7 @@
 #include "display/late_target.hpp"
 #include "display/late_fraction.hpp"
 #include "display/clock_lock.hpp"
-#include "display/slack_level.hpp"
+#include "display/tear_fallback.hpp"
 #include <cmath>
 #include <cstdio>
 static int fails=0;
@@ -22,9 +22,10 @@ int main(){
  auto w=lf.window(60,60);
  std::printf("pop total %u adopted %u superseded %u fill %.2f valid %d\n",w.total,w.adopted,w.superseded,w.fill,w.valid);
  CHECK(w.adopted>0 && w.fill>0.9,"population adopted/fill");
- // Slack constant no tightening
- display::SlackFloor sf; for(int i=0;i<1000;++i){display::SlackFloor::Tick t;t.median_us=9000;t.p01_us=7000;t.floor_us=6000;sf.tick(t);}
- CHECK(sf.level_us()==6000,"slack constant 6ms no tightening");
+ // Base beam target constant 6ms (Slack Floor deleted run98)
+ CHECK(display::kBaseBeamTargetUs==6000 &&
+       display::effective_beam_target_us()==6000,
+       "base beam target constant 6ms");
 
  // Run93 real pending consumer wiring
  { display::LatePending lp; display::LateTarget c;

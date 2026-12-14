@@ -2,7 +2,7 @@
 // Frame-pacing measurement for the AR9311 screen lock log
 // (display/ar9311_screen.cpp), as pure accumulators so the maths is
 // tested without a display (tools/test/pacing_stats_test.cpp), like
-// display/slack_level.hpp. LOGGING ONLY: nothing here feeds a control
+// display/tear_fallback.hpp. LOGGING ONLY: nothing here feeds a control
 // loop. It exists because the Dec 10 flight felt good at ~50 ms
 // whole-picture and stuttery at 30-33 ms racing - cadence variance,
 // not average latency, is the suspect, and until now the log could

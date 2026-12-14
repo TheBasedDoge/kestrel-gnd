@@ -61,7 +61,7 @@ int main() {
     }
 
     // Span Target pricing deleted run 88: effective target is the
-    // walk level, plus session bench Phase dial in TEAR only.
+    // base level, plus session bench Phase dial in TEAR only.
     CHECK(near(effective_beam_target_us(4000), 4000), "level 4");
     CHECK(near(effective_beam_target_us(6000), 6000), "loosened 6");
     CHECK(near(effective_beam_target_us(4000, true, 0), 4000), "dial 0 = today");
@@ -75,6 +75,15 @@ int main() {
     CHECK(near(effective_beam_target_us(4000, true, -99), 500), "dial clamps -6");
     CHECK(near(effective_beam_target_us(4000, false, 8), 4000), "gated ignores dial");
     CHECK(near(effective_beam_target_us(4000, false, -6), 4000), "gated ignores -6");
+    // Run98 constant base: Late off/Phase 0 = 6000 exactly;
+    // Phase dial composes on 6000, gated/degraded ignores dial;
+    // race raise (deleted, was 4000) cannot move it.
+    CHECK(kBaseBeamTargetUs == 6000, "base constant 6ms");
+    CHECK(near(effective_beam_target_us(), 6000), "constant base");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 0), 6000), "phase0 constant");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 3), 9000), "phase+3 on constant");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, -3), 3000), "phase-3 on constant");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, false, 3), 6000), "gated constant");
 
     // Dial clamp + stored-setting migration: explicit stored
     // value wins (0 included), legacy Front Phase ON -> +3,

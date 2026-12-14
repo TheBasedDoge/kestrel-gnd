@@ -13,7 +13,6 @@
 #include "display/strip_phase.hpp"
 #include "display/air_lsq.hpp"
 #include "display/capture_fit.hpp"
-#include "display/slack_level.hpp"
 #include "display/tear_fallback.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
@@ -445,11 +444,10 @@ class Ar9311Screen final : public PlaneScreen {
     // whole-picture adopt beside pic_margin_us_, printed and
     // cleared on the same 5 s window. No control reads it.
     display::StripPhaseStats strip_phase_;
-    // Air-LSQ decomposition (run 86, shadow/log-only,
-    // display/air_lsq.hpp): 4 s fit on air capture stamps only
-    // (camera period/jitter, no goggle timestamps), 60 s
-    // lower-envelope air-to-goggle clock skew, separate. Run
-    // thread only; nothing actuates on either.
+    // Air-LSQ decomposition (display/air_lsq.hpp): 4 s fit on
+    // air capture stamps only. Its period ACTUATES indirectly
+    // via the capture-fit base candidate (run97); clock skew
+    // beside it is shadow/log only. Run thread only.
     display::AirLsq4s air_lsq_;
     display::CaptureFit capture_fit_;  // run97 fit10s update5s actuating TRACK base
     display::ClockSkewLong clock_skew_;
@@ -492,65 +490,16 @@ class Ar9311Screen final : public PlaneScreen {
     // Racing is live: the mode is on and degraded mode has not suspended
     // it. The decoder thread reads this in queue_frame.
     bool racing_live() const { return beam_race_.load() && !beam_degraded_.load(); }
-    // Adaptive beam slack (run thread only, counted in clock_lock_tick;
-    // the step logic itself is display/slack_level.hpp): the 4 ms beam
-    // target is the knee of the repeat curve. A late flip in a second
-    // loosens the target to 6 ms; 60 net clean seconds tighten it back
-    // to 4 ms. Slack Floor (below) may permit earned steps under 4 ms;
-    // at its 4.0 ms default this is exactly the old two-level walk.
-    // Only the beam target moves - the whole-picture target (HUD slack
-    // toggle) is never touched.
-    // The /tmp/kestrel-screenlock-target-us hook runs after this and
-    // wins while it exists (an explicit manual override; the level
-    // here is unaffected, as the loose flag was).
-    display::SlackFloor slack_floor_;
-    unsigned beam_slack_late_ = 0; // late flips this second
-    // Slack Floor (HUD: DISPLAY > ADVANCED > Slack Floor): the lowest
-    // level the walk may step to, us - 4000 (today's behaviour, the
-    // default), 3000, 2500 or 2000. Atomic: set_slack_floor_us (menu
-    // thread) writes it and raises the live beam target at once if the
-    // floor moved above it; clock_lock_tick (run thread) reads it for
-    // the walk and syncs the level. Lowering it drops nothing - it
-    // only permits future step-downs.
-    std::atomic<double> slack_floor_us_{display::kSlackFloorDefaultUs};
-    // Race Mode's raise (0 none, 4000 at R1/R2): the effective floor
-    // is the higher of the user's and the ladder's. The user value
-    // is a permission ceiling - race never lowers below it, and at
-    // R0/OFF the raise is 0 so the user's floor stands exactly.
-    std::atomic<double> race_slack_raise_us_{0};
-    double eff_slack_floor_us() const {
-        return std::max(slack_floor_us_.load(), race_slack_raise_us_.load());
-    }
+    // Run98: base beam target is the named constant 6 ms
+    // (display/tear_fallback.hpp kBaseBeamTargetUs); the dead
+    // Slack Floor walk/tick/p01 gate is deleted completely.
+    // Only Late offset / manual Phase compose on the constant.
     // Degraded Hold seconds: 5 (was 30 - at ~85% degraded duty the
     // 30 s penalty box was the stutter; phase-reliability design
     // section 4). Race Mode R2 asks the same 5. Applies to the next
     // trip, never retroactively; restore grace stays 10 s, and the
     // trip needs 2 consecutive bad seconds (degrade_, tear_fallback.hpp).
     std::atomic<int> degraded_hold_s_{5};
-    // A live-target raise the menu thread already applied (floor
-    // raise), for the walk's level to sync to at its next
-    // tick (display/slack_level.hpp raise_to). Remembered, not
-    // re-derived from the current setting: raise-then-lower inside
-    // one tick interval must still move the level, or the raised
-    // target would never re-descend. 0: none pending.
-    std::atomic<double> slack_raise_pending_us_{0};
-    void note_slack_raise(double us) {
-        double cur = slack_raise_pending_us_.load();
-        while (cur < us &&
-               !slack_raise_pending_us_.compare_exchange_weak(cur, us)) {
-        }
-    }
-    // Recent racing slack samples for the walk's p01 gate (run thread
-    // only): the last ~10 s, kept apart from lock_slacks_ so the 5 s
-    // log line's stats are undistorted and the gate always judges a
-    // full window, not whatever is left since the last log line.
-    // Racing samples only - cleared while degraded or racing off
-    // (whole-picture ready times are a different distribution), after
-    // a gap or a source change, and when the Commit Lead toggles (the
-    // samples before it were measured to the other deadline).
-    std::deque<double> slack_p01_samples_;
-    uint64_t slack_p01_last_us_ = 0;
-    std::atomic<bool> slack_p01_clear_{false};  // set by set_commit_lead_us
     // Whole-picture slack target from the HUD (DISPLAY > ADVANCED > Slack
     // Target), us. Remembered while beam racing (the lock then runs at
     // beam_slack_us) and applied when racing stops and after a lock reset.
@@ -595,7 +544,8 @@ class Ar9311Screen final : public PlaneScreen {
     // (screen thread) re-applies it to a fresh lock.
     std::atomic<int> settle_mode_{0};
     // SCHED event-line counters last logged (tick thread).
-    unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0, tail_seg_logged_ = 0;
+    unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0;
+    unsigned seg_logged_ = 0, pulse_done_logged_ = 0, pulse_cancel_logged_ = 0;  // run98
     int late_prev_state_ = -1;
     unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0, target_delta_logged_ = 0;
     // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
@@ -719,11 +669,13 @@ class Ar9311Screen final : public PlaneScreen {
         // default, so re-apply the remembered one (whole-picture only --
         // while racing the lock runs at beam_slack_us).
         if (!racing) clock_lock_.set_target_us(slack_target_us_.load());
-        // Likewise the Slack Floor walk: a fresh lock's beam target is
-        // the 4 ms base, so a level below it would desync and never
-        // re-descend. Restart the walk at the base (display/
-        // slack_level.hpp); a loosened level is left as it always was.
-        slack_floor_.fresh_start();
+        // Fresh lock beam target: constant 6 ms base, recomposed
+        // with Late/Phase at the next tick.
+        clock_lock_.set_beam_target_us(display::kBaseBeamTargetUs);
+        seg_logged_ = clock_lock_.segment_id();
+        pulse_done_logged_ = clock_lock_.pulse_done_count();
+        pulse_cancel_logged_ = clock_lock_.pulse_cancel_count();
+        jump_logged_ = clock_lock_.jump_count();
         clock_lock_on_ = true;
         ramp_from_ = ramp_to_ = ppm;
         ramp_start_us_ = 0;
@@ -783,7 +735,45 @@ class Ar9311Screen final : public PlaneScreen {
         else
             refresh_.note_predicted_tick();
         const uint64_t now = clock_us();
-        if (clock_lock_on_) write_trim(ramp_now(now));
+        if (clock_lock_on_) {
+            // Run98 frame-rate pulse servo (this tick is per
+            // flip / per TEAR adopt): servo owns trim directly,
+            // no 1 s ramp lag; non-pulse ramp unchanged. Every
+            // written trim is noted for applied integral.
+            double applied_ppm;
+            if (clock_lock_.pulse_active()) {
+                applied_ppm = clock_lock_.pulse_servo(double(now) / 1e6);
+                ramp_from_ = ramp_to_ = applied_ppm;
+                ramp_start_us_ = 0;
+            } else {
+                applied_ppm = ramp_now(now);
+            }
+            write_trim(applied_ppm);
+            clock_lock_.note_applied_trim(double(now) / 1e6, applied_ppm);
+            if (clock_lock_.pulse_done_count() != pulse_done_logged_) {
+                pulse_done_logged_ = clock_lock_.pulse_done_count();
+                const auto& ps = clock_lock_.last_pulse();
+                printf("screen lock: PULSE done reason %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u trim-written %.1f ppm commanded %.1f ppm\n",
+                       display::ClockLock::pulse_reason_name(ps.reason),
+                       ps.excess_us, ps.correction0_us, ps.peak_dev_ppm,
+                       ps.duration_s, ps.residual_err_us,
+                       ps.base_start_ppm, ps.base_end_ppm,
+                       ps.history_n, ps.history_segments,
+                       double(trim_written_ppb_) / 1000.0,
+                       clock_lock_.trim_ppm());
+            }
+            if (clock_lock_.pulse_cancel_count() != pulse_cancel_logged_) {
+                pulse_cancel_logged_ = clock_lock_.pulse_cancel_count();
+                const auto& ps = clock_lock_.last_cancel();
+                printf("screen lock: PULSE cancel reason %s cancel %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u\n",
+                       display::ClockLock::pulse_reason_name(ps.reason),
+                       display::ClockLock::pulse_cancel_name(ps.cancel),
+                       ps.excess_us, ps.correction0_us, ps.peak_dev_ppm,
+                       ps.duration_s, ps.residual_err_us,
+                       ps.base_start_ppm, ps.base_end_ppm,
+                       ps.history_n, ps.history_segments);
+            }
+        }
         if (!clock_lock_on_ || now < lock_next_us_) return;
         lock_next_us_ = now + 1000000;
         apply_late_pending(now);
@@ -819,7 +809,6 @@ class Ar9311Screen final : public PlaneScreen {
             span_ewma_us_.store(-1);
             span_last_us_.store(0);
             { std::lock_guard<std::mutex> lock(span_dist_mu_); span_dist_.reset(); }
-            slack_p01_samples_.clear();  // another air unit's spread
             const auto it = saved_rates_.find(source_);
             if (it != saved_rates_.end()) {
                 const double ppm = it->second / 1000.0;
@@ -876,22 +865,23 @@ class Ar9311Screen final : public PlaneScreen {
         lock_replaced_prev_ = replaced_now_q;
         lock_prev_degraded_ = beam_degraded_.load();
         lock_prev_racing_ = racing_live();
-        // Air-LSQ decomposition feed (run 86/87, shadow): air
+        // Air-LSQ decomposition feed (period = capture-base input): air
         // stamps always (camera truth whatever the ready event);
         // skew pairs only qualified, floor population resets on
         // ready-event change. A pipeline config toggle steps
         // span/phase geometry: clear every population straddling
-        // it (span distribution, slack p01, CURRENT median
+        // it (span distribution, CURRENT median
         // history, late-fraction buckets) and re-acquire SCHED,
         // or old geometry state holds the new one at the wrong
         // phase indefinitely (run 82 MILD switch).
         if (const int cfgmask = config_pending_.exchange(0)) {
             const int cfg = __builtin_ctz(unsigned(cfgmask)) + 1;
             clock_lock_.note_config_change();
+            capture_fit_.segment();  // config: populations clear
+            seg_logged_ = clock_lock_.segment_id();
             { std::lock_guard<std::mutex> lock(span_dist_mu_);
               span_dist_.reset(); }
             span_ewma_us_.store(-1);
-            slack_p01_samples_.clear();
             static const char* const kCfgNames[] = {
                 "?", "video mode", "codec clock", "strips", "early strip",
                 "bitrate share", "rdo skip", "strip shape", "loop filter",
@@ -914,16 +904,13 @@ class Ar9311Screen final : public PlaneScreen {
             if (qualified_q)
                 for (const auto& pr : pairs)
                     clock_skew_.feed(pr.first, pr.second);
-            // Offset jump (skew step detector): segment the late
-            // window - pre-jump samples would contaminate the
-            // quantile for a full minute. Slope state untouched.
+            // Clock-skew step detector is shadow/log only: the
+            // one offset candidate owns Late-window segmentation
+            // (jump_count below); a second detector segmenting
+            // Late independently delayed refill twice per jump.
             if (clock_skew_.steps() != skew_steps_seen_) {
                 skew_steps_seen_ = clock_skew_.steps();
-                late_.segment_reset(display::LateFraction::ResetReason::Jump);
-                if (pending_early_pts_)
-                    late_.add_missing(double(now) / 1e6, late_.expected_strips());
-                pending_early_pts_ = 0;
-                printf("screen lock: offset jump #%u - late-fraction window segmented, skew slope frozen\n",
+                printf("screen lock: skew step #%u shadow only - Late window owned by offset candidate\n",
                        skew_steps_seen_);
             }
         }
@@ -951,12 +938,13 @@ class Ar9311Screen final : public PlaneScreen {
         }
         const double median = display::circular_median_slack_us(
             slacks, P, clock_lock_.target_us());  // target+-P/2, wrap-split safe
-        const double tail_p05 = display::circular_percentile_slack_us(
-            slacks, P, clock_lock_.target_us(), 0.05);  // partial-late evidence
+        // Slack percentiles (p01/p05/p95 in the log line) are
+        // margin/distribution logging only (Alex: percentiles
+        // for margin, not SCHED) - never fed to the lock.
         // Late: ready past the deadline the slack's median aims at.
         unsigned near = 0;
         for (const double x : slacks) {
-            if (std::fabs(x - median) > P / 2) { ++lock_late_; ++beam_slack_late_; }
+            if (std::fabs(x - median) > P / 2) { ++lock_late_; }
             if (x < kNearUs || x > P - kNearUs) ++near;
         }
         // Beam racing shows newest immediately; holding pictures in order
@@ -969,87 +957,12 @@ class Ar9311Screen final : public PlaneScreen {
             set_in_order(false);
         }
         if (in_order_) ++in_order_s_;
-        // Adaptive beam slack (this body runs once a second; the walk
-        // is display/slack_level.hpp). Up fast on any late flip - straight
-        // to 6 ms from any level - down slow after net clean seconds:
-        // 60 for 6 -> 4 ms as always, and below 4 ms only as far as the
-        // Slack Floor setting permits, gated by the recent p01, the
-        // median holding the level, and zero torn/refused pressure. At
-        // the default 4.0 ms floor this is the old two-level walk
-        // exactly. degrade_torn_/degrade_refused_ here are this second's
-        // counts (they reset at the end of the tick, after the degraded
-        // check that also reads them); reading them consumes nothing.
-        if (beam_race_ && !beam_degraded_.load()) {
-            // The p01 gate's window: this second's racing samples join
-            // the last ~10 s. A gap (link down, no judgement seconds)
-            // or a Commit Lead toggle starts it over, so the gate
-            // never judges a stale or mixed-deadline distribution.
-            if (slack_p01_clear_.exchange(false) || now - slack_p01_last_us_ > 2500000)
-                slack_p01_samples_.clear();
-            slack_p01_last_us_ = now;
-            for (const double x : slacks) slack_p01_samples_.push_back(x);
-            while (slack_p01_samples_.size() > 600) slack_p01_samples_.pop_front();
-            // At least ~4 s of samples before the p01 means anything;
-            // the clean count (15+ s) normally refills it long before a
-            // step is judged.
-            const double p01_us = slack_p01_samples_.size() >= 240
-                ? display::slack_percentile_us(
-                      std::vector<double>(slack_p01_samples_.begin(), slack_p01_samples_.end()),
-                      0.01)
-                : -1;
-            if (const double pending = slack_raise_pending_us_.exchange(0))
-                slack_floor_.raise_to(pending);
-            display::SlackFloor::Tick tick;
-            tick.late_flips = beam_slack_late_;
-            tick.torn = degrade_torn_;  // severe tears only (tear_fallback.hpp)
-            tick.refused = degrade_refused_;
-            tick.median_us = median;
-            tick.p01_us = p01_us;
-            tick.floor_us = eff_slack_floor_us();
-            // Camera Lock acquiring: floor step-downs pause until it
-            // settles (a step shifts the grid anchor); settled, steps
-            // proceed and shift the anchor by the step.
-            tick.pause_steps = false;
-            const auto event = slack_floor_.tick(tick);
-            using Action = display::SlackFloor::Action;
-            if (event.action == Action::Loosened) {
-                clock_lock_.note_target_step(event.to_us - event.from_us);
-                clock_lock_.set_beam_target_us(event.to_us);
-                if (event.from_us == display::kBeamSlackBaseUs)
-                    printf("display: beam slack loosened to 6 ms (late flip)\n");
-                else
-                    printf("display: beam slack loosened to 6 ms (late flip, was %.1f ms)\n",
-                           event.from_us / 1000.0);
-            }
-            // Never leave the live target below the floor: the
-            // setter raises it the moment the setting flips,
-            // this covers a flip that raced this tick's own write. The
-            // test hook below still wins while it exists.
-            if (clock_lock_.beam_target_us() < tick.floor_us)
-                clock_lock_.set_beam_target_us(slack_floor_.level_us());
-        } else {
-            // Degraded or racing off: the level survives (a degrade
-            // leaves beam_slack_us untouched, and the whole-picture
-            // target runs meanwhile), so keep it - clearing it here
-            // would desync it from the live target and stick the beam
-            // target after a restore or an off/on cycle. The clean
-            // count restarts: it must be clean racing seconds. A raised
-            // floor still lifts the level, so what resumes is never
-            // below it. The p01 window clears: whole-
-            // picture ready times are a different distribution.
-            if (const double pending = slack_raise_pending_us_.exchange(0))
-                slack_floor_.raise_to(pending);
-            slack_floor_.suspended(eff_slack_floor_us());
-            slack_p01_samples_.clear();
-            if (clock_lock_.beam_target_us() < eff_slack_floor_us())
-                clock_lock_.set_beam_target_us(slack_floor_.level_us());
-        }
-        // Beam target (run 88): slack-floor walk level, plus the
+        // Beam target: constant 6 ms base, plus the
         // session-only bench Phase dial in TEAR front mode only.
         // Span Target and Phase AUTO pricing are deleted; no
-        // inferred setpoint moves this target. Slack Floor walk,
-        // Tear Fallback and whole-picture slack target still move/
-        // suspend it (ownership sentence, link-up log).
+        // inferred setpoint moves this target. Tear Fallback
+        // suspends racing (whole-picture target runs meanwhile);
+        // the beam target itself is constant+Late/Phase.
         {
             double p95;
             { std::lock_guard<std::mutex> lock(span_dist_mu_); p95 = span_dist_.p95_us(); }
@@ -1063,9 +976,9 @@ class Ar9311Screen final : public PlaneScreen {
                 ? late_target_.offset_us() : 0;
             double eff = late_off != 0
                 ? display::late_effective_target_us(
-                      slack_floor_.level_us(), late_off)
+                      display::kBaseBeamTargetUs, late_off)
                 : display::effective_beam_target_us(
-                      slack_floor_.level_us(), front, phase_ms);
+                      display::kBaseBeamTargetUs, front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
             if (eff != beam_target_applied_) {
@@ -1074,11 +987,10 @@ class Ar9311Screen final : public PlaneScreen {
                            eff / 1000.0, phase_ms,
                            front ? "" : " ignored-gated",
                            p95 >= 0 ? p95 / 1000.0 : -1.0,
-                           slack_floor_.level_us() / 1000.0);
+                           display::kBaseBeamTargetUs / 1000.0);
                 beam_target_applied_ = eff;
             }
         }
-        beam_slack_late_ = 0;
         // The lock is held off by the test hook: no judgement this second
         // either (see above - the degrade counters reset with the return).
         if (access("/tmp/kestrel-screenlock-off", F_OK) == 0) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; return; }
@@ -1108,8 +1020,25 @@ class Ar9311Screen final : public PlaneScreen {
                 phase_target_ms_.load() != 0;
             ppm = clock_lock_.update(double(now) / 1e6, median, P,
                                      qualified_q, event_tag_q,
-                                     suppress_off_target, tail_p05);
-            if (clock_lock_.diverged() != diverged_before)
+                                     suppress_off_target,
+                                     // Level catch-up suppressed only
+                                     // by manual Phase; Late armed at
+                                     // constant target must still
+                                     // catch up (target-step inhibit
+                                     // guards Late lowering).
+                                     phase_target_ms_.load() != 0);
+            if (clock_lock_.segment_id() != seg_logged_) {
+                // Pure offset step: capture history retained,
+                // new intercept segment (run98).
+                while (seg_logged_ < clock_lock_.segment_id()) {
+                    capture_fit_.note_step(
+                        clock_lock_.last_segment_step_t() * 1e6,
+                        clock_lock_.last_segment_fire_t() * 1e6);
+                    ++seg_logged_;
+                }
+            }
+            if (clock_lock_.diverged() != diverged_before) {
+                capture_fit_.segment();  // watchdog: populations clear
                 printf("screen lock: ESTIMATOR DIVERGED - %s watchdog reset to trim %+.1f ppm "
                        "(median slack %.0f us, target %.0f us, err %+.0f us, drift %+.0f ppm, "
                        "%u s past %.0f s deadline, phase-target %+d ms, camlock %s); "
@@ -1125,28 +1054,39 @@ class Ar9311Screen final : public PlaneScreen {
                        clock_lock_.last_watchdog_count_s(),
                        clock_lock_.last_watchdog_deadline_s(),
                        phase_target_ms_.load(), "deleted");
+            }
             if (clock_lock_.jump_count() != jump_logged_) {
                 jump_logged_ = clock_lock_.jump_count();
                 late_.segment_reset(display::LateFraction::ResetReason::Jump);
                 if (pending_early_pts_)
                     late_.add_missing(double(now) / 1e6, late_.expected_strips());
                 pending_early_pts_ = 0;
-                printf("screen lock: JUMP #%u in-link disturbance innov %+.0f us tail-innov %+.0f us pending %+.0f us correction %+.0f us base %+.1f ppm slope-frozen %u s state %s - offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
-                       jump_logged_, clock_lock_.last_jump_innov_us(),
-                       clock_lock_.last_tail_innov_us(),
+                const auto cand = clock_lock_.candidate_info();
+                printf("screen lock: JUMP #%u reason %s evidence %s%s%s%s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
+                       jump_logged_,
+                       display::ClockLock::pulse_reason_name(
+                           clock_lock_.pulse_reason()),
+                       cand.evidence & display::ClockLock::kEvMedian ? "median " : "",
+                       cand.evidence & display::ClockLock::kEvLevel ? "level " : "",
+                       cand.evidence & display::ClockLock::kEvCumulative ? "cumulative " : "",
+                       cand.evidence & display::ClockLock::kEvLatched ? "latched" : "",
+                       clock_lock_.last_jump_innov_us(),
                        clock_lock_.pending_jump_us(),
                        clock_lock_.jump_correction_us(),
+                       clock_lock_.last_err_us(),
                        clock_lock_.base_ppm(),
+                       clock_lock_.history_n(),
+                       clock_lock_.history_segments(),
                        clock_lock_.slope_freeze_s(),
                        clock_lock_.settle_track() ? "TRACK" : "ACQUIRE");
             }
-            if (clock_lock_.tail_segment_count() != tail_seg_logged_) {
-                tail_seg_logged_ = clock_lock_.tail_segment_count();
-                printf("screen lock: TAIL segment #%u confirmed distribution shift tail-innov %+.0f us slope-frozen %u s - no pulse, Late window kept\n",
-                       tail_seg_logged_, clock_lock_.last_tail_innov_us(),
-                       clock_lock_.slope_freeze_s());
+            if (clock_lock_.pulse_active()) {
+                ramp_from_ = ramp_to_ = clock_lock_.trim_ppm();
+                ramp_start_us_ = 0;
+                write_trim(clock_lock_.trim_ppm());
+            } else {
+                ramp_trim(ppm, now);
             }
-            ramp_trim(ppm, now);
             // SCHED settle events (run 74): one line per settle,
             // re-acquire and prior release, so acquisition time
             // is a log fact, not an inference from 5 s lines.
@@ -1213,18 +1153,13 @@ class Ar9311Screen final : public PlaneScreen {
             } else std::snprintf(beam_state, sizeof(beam_state), "%s", beam_tear_ ? "tear-front" : "on");
             const auto pacing = pacing_.finalize();
             const auto presented_win = presented_stats_.finalize();
-            double margin_p50 = -1, margin_min = -1, margin_p10 = 1e18, margin_p05 = 1e18,
+            double margin_p50 = -1, margin_min = -1,
                    r0_commit_mean = -1, commit_flip_mean = -1;
             if (!pic_margin_us_.empty()) {
                 std::vector<double> m = pic_margin_us_;
                 std::sort(m.begin(), m.end());
                 margin_p50 = m[m.size() / 2];
                 margin_min = m.front();
-                // Margin tail for the Phase AUTO regulator: p10,
-                // deep enough to price tearing headroom, shallow
-                // enough to not be one resend outlier (min is).
-                margin_p10 = m[size_t(0.10 * double(m.size() - 1))];
-                margin_p05 = m[size_t(0.05 * double(m.size() - 1))];  // run 84 shadow tail
             }
             const auto mean_of = [](const std::vector<double>& v) {
                 if (v.empty()) return -1.0;
@@ -1380,10 +1315,10 @@ class Ar9311Screen final : public PlaneScreen {
                 printf("%s\n", line);
                 strip_phase_.clear();
             }
-            {  // Run 86 air-LSQ decomposition (shadow/log-only):
+            {  // Air-LSQ period (capture-base input) + skew shadow:
                // camera period/jitter from air stamps alone vs
-               // 60 s air-to-goggle clock skew, separate lines of
-               // evidence, neither actuates.
+               // 60 s air-to-goggle clock skew (shadow), separate
+               // lines of evidence; period feeds capture base.
                 const auto a = air_lsq_.result();
                 const auto sk = clock_skew_.result();
                 if (a.valid) air_period_constancy_.add(a.period_ppm);
@@ -1406,14 +1341,17 @@ class Ar9311Screen final : public PlaneScreen {
                     const auto cf = capture_fit_.result(a.valid ? a.period_us : 0.0);
                     const double moved = cf.base_valid
                         ? clock_lock_.apply_capture_base(cf.base_candidate_ppm) : 0.0;
-                    printf("capture fit: valid %d n %u used %u outliers %u span %.1f s slope %+.1f ppm resid rms %.0f p95 %.0f q99 %.0f us base-candidate %+.1f ppm base-valid %d applied-move %+.2f ppm base %+.1f capture-updates %u resets %u fit10s update5s\n",
+                    printf("capture fit: valid %d n %u used %u outliers %u span %.1f s slope %+.1f ppm resid rms %.0f p95 %.0f q99 %.0f us base-candidate %+.1f ppm base-valid %d applied-move %+.2f ppm base %+.1f capture-updates %u resets %u segments %u steps %u step-retained %u step-excluded %u fit10s update5s\n",
                            cf.valid ? 1 : 0, cf.n, cf.used, cf.outliers,
                            cf.span_s, cf.slope_ppm, cf.resid_rms_us,
                            cf.resid_p95_us, cf.resid_q99_us,
                            cf.base_candidate_ppm, cf.base_valid ? 1 : 0,
                            moved, clock_lock_.base_ppm(),
                            clock_lock_.capture_base_updates(),
-                           capture_fit_.resets());
+                           capture_fit_.resets(), cf.segments,
+                           capture_fit_.steps(),
+                           capture_fit_.last_step_retained(),
+                           capture_fit_.last_step_excluded());
                 }
                 // Timing source dual-log (run 87): old nominal
                 // grid vs new trim-period grid, refresh source
@@ -1484,7 +1422,7 @@ class Ar9311Screen final : public PlaneScreen {
                     lin.degraded = beam_degraded_.load();
                     lin.inner_settled = clock_lock_.inner_settled();
                     lin.inner_hold_reason =
-                        clock_lock_.jump_correction_us() != 0 ? "jump-pulse-active" :
+                        clock_lock_.pulse_active() ? "jump-pulse-active" :
                         clock_lock_.slope_freeze_s() > 0 ? "slope-frozen" :
                         clock_lock_.acq_giveup() ? "acquire-giveup" :
                         !clock_lock_.settle_track() ? "acquire" :
@@ -2208,39 +2146,14 @@ class Ar9311Screen final : public PlaneScreen {
             us = 2000;
         }
         if (uint64_t(us) == commit_lead_us_.exchange(uint64_t(us))) return;
-        // Slack samples before the toggle were measured to the other
-        // deadline; the Slack Floor p01 window starts over.
-        slack_p01_clear_.store(true);
         wake_.notify_all();
         printf("display: commit lead %.1f ms (margin above the 0.8 ms cliff %.1f ms)\n",
                us / 1000.0, (us - int(display::kCommitCliffUs)) / 1000.0);
     }
-    // Slack Floor: the lowest level the adaptive walk may step to
-    // (display/slack_level.hpp). Raising the floor above the live beam
-    // target raises the target at once - never leave it below the
-    // user's floor - and the walk's level syncs at its next tick.
-    // Lowering it drops nothing: it only permits future earned
-    // step-downs. The beam target is written directly, not through
-    // set_target_us: while degraded the ClockLock's racing flag is
-    // off and that would write the whole-picture target instead.
-    void set_slack_floor_us(int us) override {
-        // Only 6000 is valid (constant level, walk deleted run96).
-        if (!display::valid_slack_floor_us(double(us))) return;
-        if (double(us) == slack_floor_us_.exchange(double(us))) return;
-        const double beam = clock_lock_.beam_target_us();
-        if (beam < double(us)) {
-            clock_lock_.set_beam_target_us(double(us));
-            note_slack_raise(double(us));
-            printf("display: slack floor %.1f ms - beam slack raised to %.1f ms at once (was %.1f ms)\n",
-                   us / 1000.0, us / 1000.0, beam / 1000.0);
-        } else {
-            printf("display: slack constant %.1f ms (walk deleted run96)\n", us / 1000.0);
-        }
-    }
     // Phase Target: the tick shifts the beam target by the dial
     // in TEAR front mode and applies it within a second either
-    // way (0 returns the target to the walk level at the next
-    // tick). Gated/OFF modes ignore it.
+    // way (0 returns the target to the constant 6 ms base at
+    // the next tick). Gated/OFF modes ignore it.
     // Out-of-range values clamp, so a hand-edited settings value
     // cannot run the target past the dial.
     void set_phase_target_ms(int ms) override {
@@ -2290,18 +2203,6 @@ class Ar9311Screen final : public PlaneScreen {
     // setting change and must not spam the log. The screen-lock
     // line carries the effective state every second.
     void set_osd_overlay(bool on) override { osd_overlay_.store(on); }
-    void set_race_slack_raise_us(int us) override {
-        const double raise = us == 4000 ? 4000.0 : 0.0;
-        if (raise == race_slack_raise_us_.exchange(raise)) return;
-        const double eff = eff_slack_floor_us();
-        const double beam = clock_lock_.beam_target_us();
-        if (beam < eff) {
-            clock_lock_.set_beam_target_us(eff);
-            note_slack_raise(eff);
-        }
-        printf("display: race slack raise %.1f ms (effective floor %.1f ms)\n",
-               raise / 1000.0, eff / 1000.0);
-    }
     void set_degraded_hold_s(int s) override {
         const int hold = s == 5 ? 5 : 30;
         if (hold == degraded_hold_s_.exchange(hold)) return;
@@ -2570,7 +2471,7 @@ class Ar9311Screen final : public PlaneScreen {
                             ++degrade_torn_all_;
                             ++torn_all_win_;
                             // Only a severe tear feeds the degraded
-                            // budget and Slack Floor pressure; the
+                            // budget; the
                             // structural shallow-negative margin at
                             // this span is bookkeeping (tear_fallback.hpp).
                             if (display::classify_tear(margin_us) ==
