@@ -3,6 +3,7 @@
 #include <atomic>
 // Shared native AR9311 composition root: existing radio, software HUD, platform media.
 #include "base/ltrace.hpp"
+#include "base/sd_log.hpp"
 #include "base/thermal_soak.hpp"
 #include "base/video_pool.hpp"
 #include "display/mode_trial.hpp"
