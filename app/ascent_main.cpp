@@ -337,10 +337,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
-        o.link.air_logs=settings.get(hud::setting::hud_debug);
+        o.link.air_logs=false;  // run96: air discards KA_CMD_LOGS, stop claiming/sending
         sd_log::init(settings.get(dvr::setting::dvr_dir));
-        sd_log::set_enabled(o.link.air_logs);
-        printf("debug info startup %s: SD log init+enabled, air logs commanded at link-up\n",o.link.air_logs?"ON":"OFF");
+        sd_log::set_enabled(settings.get(hud::setting::hud_debug));
+        printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
+               settings.get(hud::setting::hud_debug)?"ON":"OFF",
+               settings.get(hud::setting::hud_debug)?"enabled":"disabled");
         o.link.tdd_phase=0;  // TDD Phase retired (run 25): stored value ignored
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
@@ -609,6 +611,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         model.backend.service.hardware_delegated = false;
         model.backend.vrx.freshness_us = 6000000; // native full radio poll is every three seconds
         try { model.set_preferences(kestrel_ui::load_preferences(o.preferences)); }
+        model.set_setting("debug", settings.get(hud::setting::hud_debug) ? 1 : 0);  // one store
         catch(const std::exception& error) {
             fprintf(stderr,"preferences: %s; starting with defaults\n",error.what());
         }
@@ -701,9 +704,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.set(hud::setting::hud_debug,on);
                 const bool flushed=settings.flush();
                 sd_log::set_enabled(on);
-                radio_model.air_unit().set_logs(on);
-                printf("debug info %s: SD log %s air logs commanded flush=%d\n",on?"ON":"OFF",on?"started":"closed",flushed);
-                return std::string(on?"Debug Info ON - SD log started, air logs commanded":"Debug Info OFF - SD log closed, air logs off commanded");
+                printf("debug info %s: SD log %s flush=%d (air logs not commanded)\n",on?"ON":"OFF",on?"started":"closed",flushed);
+                return std::string(on?"Debug Info ON - SD log started":"Debug Info OFF - SD log closed");
             }
             if(id=="beam_race") {
                 if(value < 0 || value > 2) throw std::runtime_error("Beam racing mode out of range");
@@ -726,14 +728,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string("Camera Lock pruned/off - CURRENT+SCHED is the one phase owner");
             }
             if(id=="fast_settle") {
-                if(value != 0 && value != 1 && value != 2)
-                    throw std::runtime_error("Fast Settle is STANDARD, FAST or SCHED");
-                settings.set(display::setting::clock_lock_fast_settle, value);
+                // Run96 pinned SCHED: STANDARD/FAST live flip
+                // froze Late and drifted; refuse loudly.
+                settings.set(display::setting::clock_lock_fast_settle, 2);
                 settings.flush();
-                receiver.screen->set_settle_mode(value);
-                return std::string(value == 2 ? "Fast settle SCHED - live within 1 s: scheduled acquisition, Standard tracking once settled; watch settle/acq/overshoot on the screen lock log and the first minute for black flashes"
-                                   : value == 1 ? "Fast settle FAST - live: the lock retunes at its next 1 s update, settling in ~35-47 s; watch the first minute for black flashes"
-                                      : "Fast settle STANDARD - live: the lock is back to today's gain and slew at its next 1 s update");
+                receiver.screen->set_settle_mode(2);
+                return std::string(value == 2
+                    ? "Fast settle SCHED pinned - scheduled acquisition, 45 s long-fit TRACK update 5 s"
+                    : "Fast settle SCHED pinned - STANDARD/FAST deleted as live choices (run96), stored SCHED");
             }
             if(id=="commit_lead") {
                 settings.set(display::setting::commit_lead_us, 2000);
@@ -754,8 +756,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     printf("display: late target armed %d%% - manual Phase forced 0 loud, mutually exclusive (run 90)\n", value);
                 }
                 receiver.screen->set_late_target_pct(value);
-                return std::string(value == 0 ? "Late target OFF - today exactly, offset reverted"
-                    : "Late target " + std::to_string(value) + "% ARMED session-only gated integral - manual Phase 0, offset resets 0, freezes outside settled, watchdog disarms loud");
+                return std::string(value == 0 ? "Late target OFF RUNNING - offset step noted to lock model"
+                    : "Late target " + std::to_string(value) + "% ARMED RUNNING session-only residual-quantile, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
             }
             if(id=="phase_target") {
                 if(value < display::kPhaseTargetMinMs || value > display::kPhaseTargetMaxMs)
@@ -763,7 +765,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 if(value != 0 && session_late_pct != 0) {
                     session_late_pct = 0;
                     receiver.screen->set_late_target_pct(0);
-                    printf("display: manual Phase touched - late target DISARMED loud, offset reverted (run 90)\n");
+                    printf("display: manual Phase touched - late target DISARMED loud, offset step noted (run96)\n");
                 }
                 session_phase_ms = value;  // session-only, never persisted (run 88)
                 receiver.screen->set_phase_target_ms(value);
@@ -899,6 +901,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             if (id=="Video Mode") receiver.screen->note_pipeline_config_change(1);
             else if (id=="Codec Clock") receiver.screen->note_pipeline_config_change(2);
             else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
+            else if (id=="Early Strip") receiver.screen->note_pipeline_config_change(4);
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
             return applied;
         };
@@ -1074,6 +1077,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                           if(ok) if(FILE *rf=fopen("/sys/module/wave5/parameters/codec_clock_mhz","r")) { if(fscanf(rf,"%d",&rb)!=1) rb=-1; fclose(rf); }
                           decode_defer::codec_clock_actual_mhz().store(ok?rb:-1,std::memory_order_relaxed);
                           if(!ok||rb!=300) soak.retry_revert();  // refused: retry next tick, never latch silent
+                          receiver.screen->note_pipeline_config_change(2);
                           printf("codec clock goggle %d MHz at %d.%02d C: thermal revert write %s readback %d MHz (re-pick setting to re-apply, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,ok?"ok":"REFUSED actual-unknown",rb,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s()); }
                         break;
                     case ThermalSoak::Action::Log:
@@ -1131,6 +1135,21 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             model.backend.service.connected = o.radio;
             model.backend.service.provider_connected = telemetry.fresh(now);
             controls.update(model.backend, now);
+            {   // Run96 capability-landing config reset: Early/
+                // Codec actually landing steps geometry then,
+                // not at command time.
+                static bool early_held=true, codec_held=true;
+                auto held=[&](const char* id){
+                    auto it=model.backend.controls.find(id);
+                    return it==model.backend.controls.end() ||
+                           it->second.reason.find("HELD")!=std::string::npos; };
+                const bool eh=held("Early Strip"), ch=held("Codec Clock");
+                if(early_held && !eh){ receiver.screen->note_pipeline_config_change(4);
+                    printf("display: early strip capability landed - config reset\n"); }
+                if(codec_held && !ch){ receiver.screen->note_pipeline_config_change(2);
+                    printf("display: codec clock capability landed - config reset\n"); }
+                early_held=eh; codec_held=ch;
+            }
             auto& screen_control=model.backend.controls["screen_mode"];
             screen_control={}; screen_control.known=true; screen_control.enabled=true;
             screen_control.value=mode.current.id();
@@ -1171,9 +1190,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
             { const int v=settings.get(display::setting::clock_lock_fast_settle);
               fast_settle_control.value=(v==1||v==2) ? v : 0; }
-            fast_settle_control.text=fast_settle_control.value==2 ? "SCHED"
-                : fast_settle_control.value==1 ? "FAST" : "STANDARD";
-            fast_settle_control.choices={{0,"STANDARD"},{1,"FAST"},{2,"SCHED"}};
+            fast_settle_control.value=2;
+            fast_settle_control.text="SCHED";
+            fast_settle_control.choices={{2,"SCHED"}};
+            fast_settle_control.reason="Pinned SCHED (run96): STANDARD/FAST live choices deleted.";
+            auto& debug_control=model.backend.controls["debug"];
+            debug_control={}; debug_control.known=true; debug_control.enabled=true;
+            debug_control.value=settings.get(hud::setting::hud_debug)?1:0;
+            debug_control.text=debug_control.value?"ON":"OFF";
+            debug_control.choices={{0,"OFF"},{1,"ON"}};
+            debug_control.reason="SD log only; air logs not commanded (air handler no-op).";
             auto& phase_target_control=model.backend.controls["phase_target"];
             phase_target_control={}; phase_target_control.known=true;
             // TEAR front-buffer only (run 36): gated/OFF ignore
@@ -1195,14 +1221,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             late_control={}; late_control.known=true;
             late_control.enabled=settings.get(display::setting::beam_race)==2;
             late_control.reason=late_control.enabled ?
-                "GATED session-only integral, default OFF; manual Phase 0 mutually exclusive; arm after run89 feel/logs + bench smoke." :
+                "Session-only residual-quantile, default OFF; manual Phase 0 mutually exclusive; holds on pulse/missing-heavy." :
                 "Late Target applies in TEAR front-buffer mode only.";
             // Running truth: screen may watchdog/link-loss disarm.
             session_late_pct=receiver.screen->late_target_pct();
             late_control.value=session_late_pct;
-            late_control.text=session_late_pct==0 ? "OFF" :
-                std::to_string(session_late_pct)+"% ARMED off "+
-                std::to_string(int(receiver.screen->late_target_offset_us()/1000.0*10)/10.0)+"ms";
+            { char lb[64];
+              std::snprintf(lb,sizeof(lb),"%d%% ARMED off %+.1fms",
+                  session_late_pct,
+                  receiver.screen->late_target_offset_us()/1000.0);
+              late_control.text=session_late_pct==0 ? "OFF" : lb; }
             late_control.choices={{0,"OFF"},{1,"1% ARMED"},{2,"2% ARMED"},{5,"5% ARMED"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;

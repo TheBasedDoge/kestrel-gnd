@@ -468,6 +468,8 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<int>& late_mode_pending_ = late_pending_.pending;
     std::atomic<double> late_offset_us_{0};
     display::LateTarget late_target_;
+    std::mutex late_mu_;  // menu arm vs run-thread tick (run96)
+    std::atomic<bool> late_segment_pending_{false};
     uint64_t late_last_judged_us_ = 0;
     uint64_t pending_early_pts_ = 0;  // front early shown, whole not yet adopted
     unsigned skew_steps_seen_ = 0;    // jump segmentation trigger
@@ -751,24 +753,32 @@ class Ar9311Screen final : public PlaneScreen {
     // inside cam_lock_bad_second behind cam engaged check -
     // Camera Lock pruned, never engaged, Late NEVER armed
     // run90/91 despite menu ARMED. Now every judged second.
+    // Run96: consumer runs synchronously on arm (menu thread,
+    // unlinked included) and every tick; disarm offset step is
+    // noted to the lock model, never unmodelled.
     void apply_late_pending(uint64_t now) {
+        std::lock_guard<std::mutex> lock(late_mu_);
         if (late_last_judged_us_ && now > late_last_judged_us_ &&
             now - late_last_judged_us_ > 10000000 &&
             late_target_.mode_pct() != 0) {
-            late_target_.link_loss();
-            late_mode_pct_.store(0); late_offset_us_.store(0);
-            printf("display: late target DISARMED link-loss gap - offset reverted, re-arm required\n");
-        }
-        if (const int lp = late_pending_.consume(late_target_); lp >= 0) {
+            const double delta = late_target_.link_loss();
+            if (delta != 0) clock_lock_.note_target_step(delta);
+            late_pending_.note_disarm();
             late_offset_us_.store(0);
-            late_.segment_reset(display::LateFraction::ResetReason::Config);
-            printf("display: late target %s RUNNING (controller mode %d%%, session-only, offset 0, window discarded)\n",
+            printf("display: late target DISARMED link-loss gap - offset step %+.0f us noted, re-arm required\n", delta);
+        }
+        double delta = 0;
+        if (const int lp = late_pending_.consume(late_target_, &delta); lp >= 0) {
+            if (delta != 0) clock_lock_.note_target_step(delta);
+            late_offset_us_.store(late_target_.offset_us());
+            late_segment_pending_.store(true);
+            printf("display: late target %s RUNNING (controller mode %d%%, session-only, offset step %+.0f us noted, window discard pending tick)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
-                   late_target_.mode_pct());
+                   late_target_.mode_pct(), delta);
         }
         if (late_pending_.wiring_fault(late_target_))
             printf("display: late target COMMANDED %d%% != RUNNING %d%% - wiring fault\n",
-                   late_mode_pct_.load(), late_target_.mode_pct());
+                   late_mode_pct_.load(), late_pending_.running.load());
     }
     void cam_lock_bad_second() {
         const uint64_t now = clock_us();
@@ -803,6 +813,12 @@ class Ar9311Screen final : public PlaneScreen {
         if (!clock_lock_on_ || now < lock_next_us_) return;
         lock_next_us_ = now + 1000000;
         apply_late_pending(now);
+        if (late_segment_pending_.exchange(false)) {
+            late_.segment_reset(display::LateFraction::ResetReason::Config);
+            if (pending_early_pts_)
+                late_.add_missing(double(now) / 1e6, late_.expected_strips());
+            pending_early_pts_ = 0;
+        }
         // Test hook: beam racing without the saved setting (the file's
         // contents, 0/1/2, win while it exists; remove it to go back to the
         // setting). Read here, before the returns below, so it works with
@@ -1706,7 +1722,8 @@ class Ar9311Screen final : public PlaneScreen {
                                lw10.strip_fill,
                                ci >= 0 && lw10.strip_raw_clamped[ci] ? 1 : 0);
                     }
-                    lout = late_target_.tick(lin);
+                    { std::lock_guard<std::mutex> lk(late_mu_);
+                      lout = late_target_.tick(lin); }
                     // Freeze discards window (run92): entering
                     // holding from actuating segments samples so
                     // resume never actuates on transient data.
@@ -2439,11 +2456,12 @@ class Ar9311Screen final : public PlaneScreen {
     }
     void set_late_target_pct(int pct) override {
         if (!late_pending_.command(pct)) return;
-        pct = late_mode_pct_.load();
-        printf("display: late target commanded %s (run 90, session-only, lands next judged second, offset resets 0)\n",
-               pct ? (std::to_string(pct) + "%").c_str() : "OFF");
+        apply_late_pending(clock_us());  // unlinked arm lands now
+        printf("display: late target commanded %d%% RUNNING %d%% (session-only, default OFF)
+",
+               late_mode_pct_.load(), late_pending_.running.load());
     }
-    int late_target_pct() const override { return late_mode_pct_.load(); }
+    int late_target_pct() const override { return late_pending_.running.load(); }
     double late_target_offset_us() const override {
         return late_offset_us_.load();
     }
