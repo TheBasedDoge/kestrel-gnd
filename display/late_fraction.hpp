@@ -66,6 +66,8 @@ struct LateFraction {
         uint16_t hist[kBins] = {};
         unsigned adopted = 0, superseded = 0, boundary = 0, missing = 0;
         uint16_t strip_hist[kBins] = {};
+        uint16_t strip_hist_by[4][kBins] = {};  // run96 per-strip
+        unsigned strip_n_by[4] = {};
         unsigned strip_n = 0, strip_missing = 0;
         unsigned late_adopted = 0;
         double depth_sum_us = 0;  // sum of -worst over late adopted
@@ -89,19 +91,38 @@ struct LateFraction {
     // counted late (see header).
     // Per-strip phase (capture-row beam reach - decode done):
     // population all strips, missing strip counts late floor.
-    void add_strip(double t_s, double phase_us, bool have) {
+    void add_strip(double t_s, double phase_us, bool have, int strip = -1) {
         Bucket& b = bucket_for(t_s);
         if (!have) { ++b.strip_missing; return; }
         int bin = int((phase_us - kBinLoUs) / kBinWidthUs);
         if (bin < 0) bin = 0;
         if (bin >= kBins) bin = kBins - 1;
         ++b.strip_hist[bin]; ++b.strip_n;
+        if (strip >= 0 && strip < 4) {
+            ++b.strip_hist_by[strip][bin]; ++b.strip_n_by[strip];
+        }
     }
-    void add_superseded(double t_s) { ++bucket_for(t_s).superseded; }
+    // Run96 denominator: EVERY source picture contributes strip
+    // slots. Superseded/missing/slices-missing/stranded pictures
+    // add missing strips (=late floor), never vanish.
+    void add_missing_strips(double t_s, int strips) {
+        if (strips > 0) bucket_for(t_s).strip_missing += unsigned(strips);
+    }
+    void add_superseded(double t_s, int strips = 0) {
+        ++bucket_for(t_s).superseded;
+        add_missing_strips(t_s, strips);
+    }
+    void set_expected_strips(int n) {
+        if (n >= 1 && n <= 4) expected_strips_ = n;
+    }
+    int expected_strips() const { return expected_strips_; }
     // Run93 denominator reconciliation: unjudged/boundary-invalid/
     // stranded pictures count missing AND late (conservative),
     // never vanish. adopted+superseded+missing = total.
-    void add_missing(double t_s) { ++bucket_for(t_s).missing; }
+    void add_missing(double t_s, int strips = 0) {
+        ++bucket_for(t_s).missing;
+        add_missing_strips(t_s, strips);
+    }
 
     enum class ResetReason { Config, Jump, Link };
     void segment_reset(ResetReason reason) {
@@ -131,6 +152,17 @@ struct LateFraction {
         double strip_raw_offset_us[4] = {};
         double strip_quantile_us[4] = {};
         double strip_median_us = 0;
+        // Run96 capture-residual decomposition: per-strip
+        // median-subtracted jitter quantile + worst-strip
+        // median (lock/geometry level) separately.
+        double strip_median_by_us[4] = {};
+        unsigned strip_n_by[4] = {};
+        double residual_quantile_us[4] = {};
+        double residual_raw_offset_us[4] = {};
+        double lock_worst_median_us = 0;
+        double strip_missing_frac = 0;
+        double strip_fill = 0;  // strip_total / expected slots
+        bool strip_raw_clamped[4] = {};
         bool raw_clamped[4] = {};
         bool raw_valid[4] = {};
     };
@@ -139,13 +171,19 @@ struct LateFraction {
         Window w;
         uint32_t hist[kBins] = {};
         uint32_t strip_hist[kBins] = {};
+        uint32_t strip_hist_by[4][kBins] = {};
         double depth_sum = 0;
         unsigned late_adopted = 0;
         for (const auto& b : buckets_) {
             if (b.sec < 0) continue;
             const double age = now_s - double(b.sec);
             if (age < 0 || age >= window_s) continue;
-            for (int i = 0; i < kBins; ++i) { hist[i] += b.hist[i]; strip_hist[i] += b.strip_hist[i]; }
+            for (int i = 0; i < kBins; ++i) {
+                hist[i] += b.hist[i]; strip_hist[i] += b.strip_hist[i];
+                for (int si = 0; si < 4; ++si)
+                    strip_hist_by[si][i] += b.strip_hist_by[si][i];
+            }
+            for (int si = 0; si < 4; ++si) w.strip_n_by[si] += b.strip_n_by[si];
             w.strip_n += b.strip_n; w.strip_missing += b.strip_missing;
             w.adopted += b.adopted;
             w.superseded += b.superseded;
@@ -156,13 +194,70 @@ struct LateFraction {
         }
         w.total = w.adopted + w.superseded + w.missing;
         w.strip_total = w.strip_n + w.strip_missing;
+        w.strip_missing_frac = w.strip_total
+            ? double(w.strip_missing) / double(w.strip_total) : 0;
+        w.strip_fill = window_s > 0
+            ? double(w.strip_total) /
+                  (60.0 * window_s * expected_strips_) : 0;
         if (w.strip_n) w.strip_median_us = phase_quantile(strip_hist, w.strip_n, 0.5);
+        {
+            bool have_worst = false;
+            uint32_t resid_hist[kBins] = {};
+            unsigned resid_n = 0;
+            for (int si = 0; si < 4; ++si) {
+                if (!w.strip_n_by[si]) continue;
+                const double med = phase_quantile(
+                    strip_hist_by[si], w.strip_n_by[si], 0.5);
+                w.strip_median_by_us[si] = med;
+                if (!have_worst || med < w.lock_worst_median_us) {
+                    w.lock_worst_median_us = med; have_worst = true;
+                }
+                const int shift = int(std::lround(med / kBinWidthUs));
+                for (int i = 0; i < kBins; ++i) {
+                    const int j = i - shift;
+                    if (j >= 0 && j < kBins) {
+                        resid_hist[j] += strip_hist_by[si][i];
+                        resid_n += strip_hist_by[si][i];
+                    }
+                }
+            }
+            for (int c = 0; c < 4; ++c) {
+                if (!resid_n || !have_worst) continue;
+                const double pp = (kCandidates[c] * double(w.strip_total) -
+                                   double(w.strip_missing)) / double(resid_n);
+                if (pp <= 0) {
+                    w.residual_quantile_us[c] = -kOffsetClampHiUs;
+                    w.residual_raw_offset_us[c] = kOffsetClampHiUs;
+                    w.strip_raw_clamped[c] = true;
+                    continue;
+                }
+                if (pp >= 1) {
+                    w.residual_raw_offset_us[c] = kOffsetClampLoUs;
+                    w.strip_raw_clamped[c] = true;
+                    continue;
+                }
+                w.residual_quantile_us[c] =
+                    phase_quantile(resid_hist, resid_n, pp);
+                w.residual_raw_offset_us[c] = std::clamp(
+                    -(w.lock_worst_median_us + w.residual_quantile_us[c]),
+                    kOffsetClampLoUs, kOffsetClampHiUs);
+            }
+        }
         for (int c = 0; c < 4; ++c) {
             if (!w.strip_n) continue;
             const double p = (kCandidates[c] * double(w.strip_total) -
                               double(w.strip_missing)) / double(w.strip_n);
-            if (p <= 0) { w.strip_raw_offset_us[c] = kOffsetClampHiUs; continue; }
-            if (p >= 1) { w.strip_raw_offset_us[c] = kOffsetClampLoUs; continue; }
+            if (p <= 0) {
+                w.strip_raw_offset_us[c] = kOffsetClampHiUs;
+                w.strip_quantile_us[c] = -kOffsetClampHiUs;
+                w.strip_raw_clamped[c] = true;
+                continue;
+            }
+            if (p >= 1) {
+                w.strip_raw_offset_us[c] = kOffsetClampLoUs;
+                w.strip_raw_clamped[c] = true;
+                continue;
+            }
             w.strip_quantile_us[c] = phase_quantile(strip_hist, w.strip_n, p);
             w.strip_raw_offset_us[c] = std::clamp(-w.strip_quantile_us[c],
                                                   kOffsetClampLoUs, kOffsetClampHiUs);
@@ -329,6 +424,7 @@ struct LateFraction {
     double deadband_us_[4] = {};
     unsigned clamp_hits_[4] = {};
     bool applied_valid_ = false;
+    int expected_strips_ = 4;
 };
 
 }  // namespace display

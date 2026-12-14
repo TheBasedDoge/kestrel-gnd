@@ -72,6 +72,9 @@ struct LateTarget {
         double fit_raw_offset_us = 0;
         double fit_quantile_us = 0;
         unsigned fit_n = 0;
+        double fit_missing_frac = 0;  // missing strips / all slots
+        double fit_fill = 0;          // slots / expected slots
+        const char* inner_hold_reason = "inner-not-settled";
     };
     struct Output {
         State state = State::Off;
@@ -81,14 +84,18 @@ struct LateTarget {
         const char* hold_reason = "";
     };
 
-    void set_mode(int pct) {
+    // Returns offset delta applied (run96 disarm accounting:
+    // caller notes it as a known target step, never unmodelled).
+    double set_mode(int pct) {
+        const double before = offset_us_;
         mode_pct_ = valid_late_target_pct(pct) ? pct : 0;
         offset_us_ = 0;
         clamp_ticks_ = 0; freeze_cycles_ = 0; was_holding_ = false;
         disarm_ramp_ = false; in_flight_us_ = 0; last_tick_s_ = 0;
+        return offset_us_ - before;
     }
     // Link loss: revert manual point, require re-arm.
-    void link_loss() { set_mode(0); }
+    double link_loss() { return set_mode(0); }
     int mode_pct() const { return mode_pct_; }
     double offset_us() const { return offset_us_; }
     unsigned clamp_hits() const { return clamp_hits_; }
@@ -118,9 +125,10 @@ struct LateTarget {
             return out;
         };
         if (disarm_ramp_) return disarm("watchdog-ramp");
-        // Watchdog: late far above target while offset went
-        // toward less slack = sign/fighting failure.
-        if (!in.fit_valid && in.window_valid && in.fill >= kMinFill &&
+        // Watchdog (run96 armed on fit path too): late far
+        // above target while offset went toward less slack =
+        // sign/fighting failure, whatever the fit claims.
+        if (in.window_valid && in.fill >= kMinFill &&
             in.late_frac > target + 0.02 && offset_us_ < 0)
             return disarm("late>+2pp-with-negative-offset");
         // Severe/repeat log-only: no target kickback.
@@ -137,28 +145,40 @@ struct LateTarget {
         };
         if (!in.tear_racing) return hold("not-tear-racing");
         if (in.degraded) return hold("degraded");
-        if (!in.inner_settled) return hold("inner-not-settled");
+        if (!in.inner_settled) return hold(in.inner_hold_reason);
         if (in.manual_phase_ms != 0) return hold("manual-phase");
-        if (!in.window_valid) return hold("window-invalid");
-        if (in.fill < kMinFill) return hold("window-filling");
+        if (in.fit_valid) {
+            // Run96 population gates, no forced valid/fill:
+            // slots must cover half the expected population and
+            // missing strips stay <=10% or the fit holds loud.
+            if (in.fit_n < 600) return hold("fit-population-low");
+            if (in.fit_fill < 0.5) return hold("fit-fill-low");
+            if (in.fit_missing_frac > 0.10)
+                return hold("fit-missing-heavy");
+        } else {
+            if (!in.window_valid) return hold("window-invalid");
+            if (in.fill < kMinFill) return hold("window-filling");
+        }
         was_holding_ = false;
-        if (in.fit_valid && in.fit_n >= 600) {
+        if (in.fit_valid) {
             // Direct quantile setpoint: desired total offset =
             // current + raw shift - in-flight already applied
             // inside fit window (anti-windup accounting).
             if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
-                in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 10.0);
+                in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 10.0);  // fit window length
             last_tick_s_ = in.now_s;
             const double desired = std::clamp(
                 offset_us_ + in.fit_raw_offset_us - in_flight_us_,
                 -kOffsetClampUs, kOffsetClampUs);
             const double want_delta = desired - offset_us_;
-            if (std::fabs(want_delta) <= 100.0) {
+            if (std::fabs(want_delta) <= 150.0) {
                 out.state = State::Deadband; out.offset_us = offset_us_;
                 return out;
             }
-            // Asymmetric: raise delay 1000/5s, tighten 500/5s.
-            const double delta = std::clamp(want_delta, -500.0, 1000.0);
+            // Asymmetric, inner-tau matched (run96): raise
+            // delay 500/5s, tighten 200/5s (was 1000/500,
+            // closed-loop oscillation ~180 s in audit host).
+            const double delta = std::clamp(want_delta, -200.0, 500.0);
             offset_us_ += delta;
             in_flight_us_ += delta;
             out.delta_us = delta; out.offset_us = offset_us_;
@@ -220,21 +240,28 @@ inline double late_effective_target_us(double level_us,
 struct LatePending {
     std::atomic<int> commanded{0};
     std::atomic<int> pending{-1};
+    std::atomic<int> running{0};  // controller truth, menu row
     bool command(int pct) {
         if (!valid_late_target_pct(pct)) pct = 0;
-        if (pct == commanded.exchange(pct)) return false;
+        commanded.store(pct);
+        // Re-pick after watchdog/link-loss disarm must re-pend
+        // even when pct equals the stale commanded value.
+        if (pct == running.load() && pending.load() < 0) return false;
         pending.store(pct);
         return true;
     }
-    // Returns commanded pct applied, or -1 none. Sets controller.
-    int consume(LateTarget& lt) {
+    // Returns pct applied or -1; delta = offset step applied.
+    int consume(LateTarget& lt, double* delta_us = nullptr) {
         const int lp = pending.exchange(-1);
         if (lp < 0) return -1;
-        lt.set_mode(lp);
+        const double d = lt.set_mode(lp);
+        running.store(lt.mode_pct());
+        if (delta_us) *delta_us = d;
         return lp;
     }
-    bool wiring_fault(const LateTarget& lt) const {
-        return pending.load() < 0 && commanded.load() != lt.mode_pct();
+    void note_disarm() { commanded.store(0); running.store(0); }
+    bool wiring_fault(const LateTarget&) const {
+        return pending.load() < 0 && commanded.load() != running.load();
     }
 };
 }  // namespace display

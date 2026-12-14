@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include "display/late_target.hpp"
+#include "display/late_fraction.hpp"
 
 static int fails = 0;
 #define CHECK(c, m) do { if (!(c)) { ++fails; \
@@ -112,12 +113,77 @@ int main() {
         // asymmetric tighten 500/tick, in-flight accounting.
         LateTarget lt; lt.set_mode(1);
         double t=0;
-        for(int i=0;i<8;++i){auto in=good();in.now_s=t;t+=5;
-            in.fit_valid=true;in.fit_n=2400;in.fit_quantile_us=2600;
-            in.fit_raw_offset_us = in.now_s<10?-2600:in.now_s<20?-1600:-600;
+        for(int i=0;i<24;++i){auto in=good();in.now_s=t;t+=5;
+            in.fit_valid=true;in.fit_n=2400;in.fit_fill=1.0;in.fit_quantile_us=2600;in.late_frac=0.0;
+            in.fit_raw_offset_us = -2600 - lt.offset_us();  // closed loop
             auto o=lt.tick(in);
             std::printf("quantile t%.0f offset %.0f delta %.0f\n",in.now_s,o.offset_us,o.delta_us);}
         CHECK(lt.offset_us() < -2000, "quantile travel pack seconds");
+        CHECK(lt.offset_us() > -3000, "quantile no clamp windup");
+    }
+
+    {   // Run96 denominator: 600 good + 600 superseded pictures
+        // in 10 s. Strip slots: superseded = missing strips.
+        // True late floor 50% pictures; fit must hold
+        // missing-heavy, never tighten.
+        display::LateFraction lf; lf.set_expected_strips(4);
+        for (int i = 0; i < 600; ++i) {
+            const double t = i / 60.0;
+            for (int si = 0; si < 4; ++si)
+                lf.add_strip(t, 2000, true, si);
+            lf.add_adopted(t, 2000, false);
+        }
+        for (int i = 0; i < 600; ++i)
+            lf.add_superseded(i / 60.0, 4);
+        auto w = lf.window(9.99, 10);
+        std::printf("run96 denom strips %u missing %u frac %.2f fill %.2f raw1 %.0f\n",
+                    w.strip_total, w.strip_missing, w.strip_missing_frac,
+                    w.strip_fill, w.residual_raw_offset_us[0]);
+        CHECK(w.strip_total == 4800 && w.strip_missing == 2400,
+              "superseded strip slots in denominator");
+        CHECK(w.strip_missing_frac > 0.10, "missing floor visible");
+        LateTarget lt; lt.set_mode(1);
+        auto in = good(); in.fit_valid = true; in.fit_n = w.strip_n;
+        in.fit_fill = w.strip_fill; in.fit_missing_frac = w.strip_missing_frac;
+        in.fit_raw_offset_us = w.residual_raw_offset_us[0];
+        auto o = lt.tick(in);
+        CHECK(o.state == LateTarget::State::Holding && o.offset_us == 0,
+              "missing-heavy fit holds, no tighten into tearing");
+        // Residual decomposition: geometry medians differ,
+        // jitter quantile separate from worst-median lock.
+        display::LateFraction rf; rf.set_expected_strips(4);
+        const double med[4] = {8000, 5000, 2000, -1000};
+        for (int i = 0; i < 600; ++i)
+            for (int si = 0; si < 4; ++si)
+                rf.add_strip(i / 60.0, med[si] + ((i % 11) - 5) * 100.0,
+                             true, si);
+        auto rw = rf.window(9.99, 10);
+        std::printf("run96 residual worst-med %.0f resid-q1 %.0f raw %.0f total-q1 %.0f\n",
+                    rw.lock_worst_median_us, rw.residual_quantile_us[0],
+                    rw.residual_raw_offset_us[0], rw.strip_quantile_us[0]);
+        CHECK(std::fabs(rw.lock_worst_median_us + 1000) < 200,
+              "lock worst median separate");
+        CHECK(rw.residual_quantile_us[0] < -300 &&
+              rw.residual_raw_offset_us[0] > 1000,
+              "residual quantile actuates");
+        // Sign watchdog armed on fit path.
+        LateTarget wt; wt.set_mode(1);
+        auto wi = good(); wi.fit_valid = true; wi.fit_n = 2400;
+        wi.fit_fill = 1; wi.fit_raw_offset_us = -2000;
+        wi.late_frac = 0.0; wt.tick(wi);
+        CHECK(wt.offset_us() < 0, "watchdog setup negative offset");
+        wi.now_s += 5; wi.late_frac = 0.10;  // >>1%+2pp
+        auto wo = wt.tick(wi);
+        CHECK(wo.state == LateTarget::State::WatchdogDisarm,
+              "sign watchdog armed despite fit_valid");
+        // Pending running truth + disarm delta accounting.
+        display::LatePending lp; LateTarget c;
+        CHECK(lp.command(1) && lp.consume(c) == 1 && lp.running.load() == 1,
+              "pending running truth");
+        lp.note_disarm();
+        CHECK(lp.command(1), "re-pick same pct after disarm re-pends");
+        double delta = 0; lp.consume(c, &delta);
+        CHECK(c.mode_pct() == 1, "re-arm consumes");
     }
 
     if (fails) { std::printf("%d fails\n", fails); return 1; }
