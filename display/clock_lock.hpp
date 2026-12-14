@@ -664,13 +664,14 @@ class ClockLock {
             // bit-for-bit - phase drifted through good zone.
             double track_rms = 0, track_sxx = 0; unsigned track_n = 0;
             const double raw_fit = sched()
-                ? -fit_slope_window(t, 45.0, &track_rms, &track_sxx, &track_n)
+                ? -fit_slope_window(t, 10.0, &track_rms, &track_sxx, &track_n)
                 : -fit_slope();
             const double track_sigma = (sched() && track_sxx > 0)
                 ? track_rms / std::sqrt(track_sxx) : 0;
             const double before = base_;
             if (sched() && estimated_ &&
-                (track_n < 20 || track_sigma > 40.0 || track_rms > 2000.0)) {
+                (track_n < 10 || track_sigma > 40.0 || track_rms > 2000.0 ||
+                 std::fmod(t, 5.0) != 0.0)) {  // update value every5s
                 base_move_ppm_ = 0;  // dispersion gate: hold base
             } else {
             if (raw_fit > 300.0 || raw_fit < -300.0) ++fit_clamp_hits_;

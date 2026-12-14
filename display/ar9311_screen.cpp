@@ -1674,8 +1674,11 @@ class Ar9311Screen final : public PlaneScreen {
                             lin.window_valid = true;
                             lin.fill = std::max(lin.fill, 0.5);
                         }
-                        printf("late fit: mode %d%% quantile %+.0f us raw %+.0f us n %u strips %u missing %u update5s fit10s\n",
+                        printf("late fit: mode %d%% quantile %+.0f us median %+.0f jitter-q %+.0f lock-err %+.0f raw %+.0f us n %u strips %u missing %u update5s fit10s\n",
                                late_target_.mode_pct(), lin.fit_quantile_us,
+                               lw10.strip_median_us,
+                               lin.fit_quantile_us - lw10.strip_median_us,
+                               -lw10.strip_median_us,
                                lin.fit_raw_offset_us, lin.fit_n,
                                lw10.strip_n, lw10.strip_missing);
                     }

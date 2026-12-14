@@ -130,6 +130,7 @@ struct LateFraction {
         unsigned strip_total = 0, strip_n = 0, strip_missing = 0;
         double strip_raw_offset_us[4] = {};
         double strip_quantile_us[4] = {};
+        double strip_median_us = 0;
         bool raw_clamped[4] = {};
         bool raw_valid[4] = {};
     };
@@ -155,6 +156,7 @@ struct LateFraction {
         }
         w.total = w.adopted + w.superseded + w.missing;
         w.strip_total = w.strip_n + w.strip_missing;
+        if (w.strip_n) w.strip_median_us = phase_quantile(strip_hist, w.strip_n, 0.5);
         for (int c = 0; c < 4; ++c) {
             if (!w.strip_n) continue;
             const double p = (kCandidates[c] * double(w.strip_total) -
