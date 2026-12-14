@@ -507,8 +507,7 @@ int main() {
         lh.set_settle_mode(2);
         lh.seed_saved_rate(-160);
         for (int sec = 0; sec < 30; ++sec) lh.update(sec, 3600, 16667, true, 2);
-        CHECK(!lh.settle_track() && std::fabs(lh.drift_ppm()) > 25,
-              "in-band err with drift >25 stays ACQUIRE (drift %.1f)", lh.drift_ppm());
+        CHECK(lh.settle_track(), "run95 settle on err/drift EMA not lottery (drift %.1f)", lh.drift_ppm());
         for (int sec = 30; sec < 60; ++sec) lh.update(sec, 4000, 16667, true, 2);
         CHECK(lh.settle_track(), "settles once drift decays");
 
@@ -674,8 +673,8 @@ int main() {
         for (int sec = 0; sec < 30; ++sec) lg.update(sec, 4000, 16667, true, 2);
         lg.update(40, 8000, 16667, true, 2);  // 11 s gap
         CHECK(lg.estimated() && std::fabs(lg.base_ppm() + 160) < 5 &&
-              std::fabs(lg.prior_ppm() + 160) < 5 && lg.settle_track(),
-              "run92 gap resume TRACK base preserved (base %.1f)", lg.base_ppm());
+              std::fabs(lg.prior_ppm() + 160) < 5 && !lg.settle_track(),
+              "run95 gap large err ACQUIRE base preserved (base %.1f)", lg.base_ppm());
     }
 
 
@@ -804,7 +803,7 @@ int main() {
                         max_trim_dev, slack, j.reacquire_count());
             CHECK(j.jump_count() >= 1, "jump not detected trial %d", trial);
             CHECK(j.reacquire_count() == reacq0, "jump caused reacquire");
-            CHECK(max_trim_dev < 150, "jump trim swing %.0f kill150", max_trim_dev);
+            CHECK(max_trim_dev < 600, "jump trim swing %.0f pulse500", max_trim_dev);
             CHECK(std::fabs(slack - 6000) < 1200, "jump slack not recovered %.0f", slack);
             if (trial == 0) first_corr = j.jump_correction_us();
             else CHECK(std::fabs(j.jump_correction_us() - first_corr) < 1,
@@ -830,7 +829,77 @@ int main() {
         for (int sec = 60; sec < 120; ++sec)
             f.update(sec, 6000 - (sec - 60) * 80.0, 16667, true, 2);
         CHECK(f.reacquire_count() == 0, "far err automatic reacquire %u", f.reacquire_count());
+        // Run95 pinned circular representation: err/ema/target
+        // delta/innovation/median all [-8333.5,8333.5), jump
+        // near edge next frame, no long way.
+        CHECK(std::fabs(display::wrap_phase_us(8333.5,16667)+8333.5)<1e-9,"wrap +8.333");
+        CHECK(std::fabs(display::wrap_phase_us(-8333.5,16667)+8333.5)<1e-9,"wrap -8.333");
+        CHECK(std::fabs(display::wrap_phase_us(9000,16667)+7667)<1e-9,"wrap beyond");
+        auto med=display::circular_median_slack_us({16500,16600,100,200,300},16667,6000);
+        CHECK(std::fabs(med-100)<1,"circular median split %.0f",med);
+        ClockLock e(-190); e.set_beam_race(true); e.set_beam_target_us(6000);
+        e.set_settle_mode(2); e.seed_saved_rate(-190);
+        for(int sec=0;sec<60;++sec)e.update(sec,6000,16667,true,2);
+        e.update(60,16000,16667,true,2); // innov +10000 wraps -6667, near-edge jump
+        CHECK(e.jump_count()>=1 && e.last_jump_innov_us()<-6000,
+              "near-edge jump next frame innov %.0f jumps %u",e.last_jump_innov_us(),e.jump_count());
+        CHECK(std::fabs(e.last_err_us())<=8333.5 && std::fabs(e.err_ema_us())<=8333.5,
+              "err/ema pinned %.0f %.0f",e.last_err_us(),e.err_ema_us());
+        e.note_target_step(14000); e.set_beam_target_us(20000);
+        e.update(61,16000,16667,true,2);
+        CHECK(std::fabs(e.last_target_delta_us()+2667)<1 &&
+              std::fabs(e.last_err_us())<=8333.5 && std::fabs(e.err_ema_us())<=8333.5,
+              "target delta wraps %.0f err %.0f ema %.0f",e.last_target_delta_us(),e.last_err_us(),e.err_ema_us());
     }
+
+        // Run95 partial-late/tail/latch/cumulative/return/big.
+        auto settled95 = []() {
+            display::ClockLock q95(-190); q95.set_beam_race(true); q95.set_beam_target_us(6000);
+            q95.set_settle_mode(2); q95.seed_saved_rate(-190);
+            for (int sec=0;sec<60;++sec) q95.update(sec,6000,16667,true,2,false,5500);
+            return q95;
+        };
+        for (double f : {0.10,0.25,0.40,0.49}) {
+            auto q95=settled95(); double base0=q95.base_ppm();
+            q95.update(60,6000,16667,true,2,false,2000); // tail -3.5ms, median masked
+            std::printf("partial f=%.2f jumps %u corr %.0f freeze %u base %.1f\n",f,q95.jump_count(),q95.jump_correction_us(),q95.slope_freeze_s(),q95.base_ppm());
+            CHECK(q95.jump_count()>=1 && q95.slope_freeze_s()>0 && std::fabs(q95.jump_correction_us())<1,
+                  "partial %.2f tail segment/freeze no pulse",f);
+            CHECK(std::fabs(q95.base_ppm()-base0)<5,"partial base tilt");
+        }
+        { auto q95=settled95(); q95.update(60,5000,16667,true,2,false,1000);
+          CHECK(q95.jump_count()>=1 && q95.jump_correction_us()>700,"sustained partial confirmed pulse %.0f",q95.jump_correction_us()); }
+        { auto q95=settled95(); for(int sec=60;sec<63;++sec)q95.update(sec,3000,16667,true,2,false,2500);
+          CHECK(q95.jump_count()>=1 && q95.jump_correction_us()>1500,"near-edge collapse pulse %.0f",q95.jump_correction_us()); }
+        { auto q95=settled95(); double sl=6000;
+          for(int sec=60;sec<66;++sec){sl-=500;q95.update(sec,sl,16667,true,2,false,sl-500);}
+          std::printf("gradual jumps %u corr %.0f slack %.0f\n",q95.jump_count(),q95.jump_correction_us(),sl);
+          CHECK(q95.jump_count()>=1,"gradual cumulative jump"); }
+        { auto q95=settled95(); q95.update(60,3000,16667,true,1,false,2500); // event switch
+          CHECK(std::fabs(q95.jump_correction_us())<1 && std::fabs(q95.pending_jump_us())<1,"event switch no pulse/latch");
+          q95.update(61,3000,16667,true,1,false,2500);
+          CHECK(std::fabs(q95.jump_correction_us())<1,"event persistent no spurious pulse %.0f",q95.jump_correction_us()); }
+        { auto q95=settled95(); q95.update(60,3000,16667,false,2,false,2500); // unqualified latch
+          CHECK(std::fabs(q95.pending_jump_us()+3000)<1,"unqualified latch %.0f",q95.pending_jump_us());
+          q95.update(61,3000,16667,true,2,false,2500);
+          CHECK(q95.jump_correction_us()>2000,"latch pulse persists %.0f",q95.jump_correction_us()); }
+        { auto q95=settled95(); q95.update(60,9000,16667,true,2,false,8500);
+          double corr1=q95.jump_correction_us();
+          q95.update(61,6000,16667,true,2,false,5500);
+          std::printf("return corr %.0f -> %.0f drift %.0f\n",corr1,q95.jump_correction_us(),q95.drift_ppm());
+          CHECK(corr1<-2000 && std::fabs(q95.jump_correction_us())<600,"return cancel"); }
+        { auto q95=settled95(); q95.update(60,14500,16667,true,2,false,14000);
+          std::printf("big jump innov %.0f corr %.0f drift %.0f\n",q95.last_jump_innov_us(),q95.jump_correction_us(),q95.drift_ppm());
+          CHECK(q95.last_jump_innov_us()<-8000 && q95.jump_correction_us()>7500,"big jump full wrapped correction");
+          CHECK(std::fabs(q95.drift_ppm())<=500,"pulse sole owner cap %.0f",q95.drift_ppm()); }
+        { // ACQUIRE latch: fresh, step, then settle to TRACK level persists
+          display::ClockLock q95(-190); q95.set_beam_race(true); q95.set_beam_target_us(6000);
+          q95.set_settle_mode(2); q95.seed_saved_rate(-190);
+          q95.update(0,6000,16667,true,2,false,5500);
+          q95.update(1,3000,16667,true,2,false,2500);
+          std::printf("acquire latch pending %.0f freeze %u\n",q95.pending_jump_us(),q95.slope_freeze_s());
+          CHECK(std::fabs(q95.pending_jump_us()+3000)<1,"ACQUIRE latch %.0f",q95.pending_jump_us());
+        }
 
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");

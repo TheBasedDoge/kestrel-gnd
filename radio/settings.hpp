@@ -26,7 +26,7 @@ inline constexpr Setting<int> ar8030_antiflicker_hz{"ar8030_antiflicker_hz", 0};
 // 2 by default: row 0 lit 35.5-36.4 ms (whole pictures 39.3) with one join;
 // 3 and 4 are faster (32.4, 31.2) but each join is one more place the strips
 // meet and each strip has fewer bits for its detail.
-inline constexpr Setting<int> ar8030_strips{"ar8030_strips", 2};
+inline constexpr Setting<int> ar8030_strips{"ar8030_strips", 4};
 // VIDEO > Early Strip: how far into each strip a kestrel-air that says
 // earlyfrac=1 starts its encoder on it, per mille (0: off, else 400..850).
 // 650 is today's behaviour (KA_EARLY_STRIP_FRAC's default); 55-60% is

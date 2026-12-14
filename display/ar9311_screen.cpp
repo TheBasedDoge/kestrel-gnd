@@ -959,9 +959,10 @@ class Ar9311Screen final : public PlaneScreen {
             slacks.push_back(slack);
             lock_slacks_.push_back(slack);
         }
-        std::vector<double> sorted = slacks;
-        std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
-        const double median = sorted[sorted.size() / 2];
+        const double median = display::circular_median_slack_us(
+            slacks, P, clock_lock_.target_us());  // target+-P/2, wrap-split safe
+        const double tail_p05 = display::circular_percentile_slack_us(
+            slacks, P, clock_lock_.target_us(), 0.05);  // partial-late evidence
         // Late: ready past the deadline the slack's median aims at.
         unsigned near = 0;
         for (const double x : slacks) {
@@ -1288,7 +1289,7 @@ class Ar9311Screen final : public PlaneScreen {
                 (cam_want && !cam_sender_.settled());
             ppm = clock_lock_.update(double(now) / 1e6, median, P,
                                      qualified_q, event_tag_q,
-                                     suppress_off_target);
+                                     suppress_off_target, tail_p05);
             if (clock_lock_.diverged() != diverged_before)
                 printf("screen lock: ESTIMATOR DIVERGED - %s watchdog reset to trim %+.1f ppm "
                        "(median slack %.0f us, target %.0f us, err %+.0f us, drift %+.0f ppm, "
@@ -1312,8 +1313,10 @@ class Ar9311Screen final : public PlaneScreen {
                 jump_logged_ = clock_lock_.jump_count();
                 late_.segment_reset(display::LateFraction::ResetReason::Jump);
                 pending_early_pts_ = 0;
-                printf("screen lock: JUMP #%u in-link disturbance innov %+.0f us correction %+.0f us base %+.1f ppm slope-frozen %u s state %s - offset pulse only, no ACQUIRE, late window segmented/frozen\n",
+                printf("screen lock: JUMP #%u in-link disturbance innov %+.0f us tail-innov %+.0f us pending %+.0f us correction %+.0f us base %+.1f ppm slope-frozen %u s state %s - offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
                        jump_logged_, clock_lock_.last_jump_innov_us(),
+                       clock_lock_.last_tail_innov_us(),
+                       clock_lock_.pending_jump_us(),
                        clock_lock_.jump_correction_us(),
                        clock_lock_.base_ppm(),
                        clock_lock_.slope_freeze_s(),
@@ -1663,11 +1666,8 @@ class Ar9311Screen final : public PlaneScreen {
                     // Freeze discards window (run92): entering
                     // holding from actuating segments samples so
                     // resume never actuates on transient data.
-                    if (lout.state == display::LateTarget::State::Holding &&
-                        late_prev_state_ != int(display::LateTarget::State::Holding) &&
-                        std::string(lout.hold_reason) != "window-filling" &&
-                        std::string(lout.hold_reason) != "window-invalid")
-                        late_.segment_reset(display::LateFraction::ResetReason::Config);
+                    // Holding freezes/ages window, never segments:
+                    // disturbance refill cost deleted (open audit).
                     late_prev_state_ = int(lout.state);
                     if (lout.delta_us != 0) clock_lock_.note_target_step(lout.delta_us);  // known delta, no reacquire
                     late_offset_us_.store(late_target_.offset_us());
@@ -1712,8 +1712,9 @@ class Ar9311Screen final : public PlaneScreen {
                        lw60.depth_mean_us, lw60.depth_p90_us,
                        lw60.valid ? 1 : 0, lw60.total, lw60.adopted,
                        lw60.superseded, lw60.missing, pending_early_pts_ ? 1 : 0,
+                       lw60.boundary,
                        lw60.adopted + lw60.superseded + lw60.missing, lw60.total,
-                       lw60.boundary, lw60.late,
+                       lw60.late,
                        lw60.late_frac * 100.0, lw60.fill,
                        lw60.depth_mean_us, lw60.depth_p90_us,
                        lw60.median_worst_us,

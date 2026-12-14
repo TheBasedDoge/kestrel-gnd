@@ -32,11 +32,11 @@ inline int late_target_candidate_index(int pct) {
 
 struct LateTarget {
     static constexpr double kOffsetClampUs = 3000.0;  // +-3 ms
-    static constexpr double kSlewLowerUsPerTick = 50.0;  // tighten slower
-    static constexpr double kSlewRaiseUsPerTick = 100.0;  // raise 2x (Alex)
-    static constexpr double kGainLowerUsPerPpTick = 100.0;
-    static constexpr double kGainRaiseUsPerPpTick = 200.0;
-    static constexpr double kMinFill = 0.9;
+    static constexpr double kSlewLowerUsPerTick = 100.0;  // tighten slower
+    static constexpr double kSlewRaiseUsPerTick = 200.0;  // raise 2x (Alex)
+    static constexpr double kGainLowerUsPerPpTick = 200.0;
+    static constexpr double kGainRaiseUsPerPpTick = 400.0;
+    static constexpr double kMinFill = 0.5;  // 30s evidence, travel in pack
     static constexpr unsigned kMaxFreezeCycles = 3;
     static constexpr unsigned kMaxClampTicks = 3;
 
@@ -79,7 +79,7 @@ struct LateTarget {
         mode_pct_ = valid_late_target_pct(pct) ? pct : 0;
         offset_us_ = 0;
         clamp_ticks_ = 0; freeze_cycles_ = 0; was_holding_ = false;
-        disarm_ramp_ = false;
+        disarm_ramp_ = false; in_flight_us_ = 0; last_tick_s_ = 0;
     }
     // Link loss: revert manual point, require re-arm.
     void link_loss() { set_mode(0); }
@@ -97,7 +97,7 @@ struct LateTarget {
         // floor 0.5 pp.
         const double sigma = in.total
             ? std::sqrt(target * (1 - target) / in.total) : 0.01;
-        out.deadband_pp = std::max(0.5, 3.0 * sigma * 100.0);
+        out.deadband_pp = std::max(0.25, 3.0 * sigma * 100.0);
         auto disarm = [&](const char* why) {
             // Run 92: ramp offset to 0 at slew, never step
             // (step revert re-entered ACQUIRE).
@@ -140,20 +140,27 @@ struct LateTarget {
             out.state = State::Deadband; clamp_ticks_ = 0;
             return out;
         }
+        // Anti-windup: offset applied inside 60s window not yet
+        // fully reflected in late_frac; decay in-flight linearly
+        // and scale delta down as it accumulates.
+        if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
+            in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 60.0);
+        last_tick_s_ = in.now_s;
         const double excess = out.error_pp -
             std::copysign(out.deadband_pp, out.error_pp);
         double delta = excess > 0
             ? std::min(excess * kGainRaiseUsPerPpTick, kSlewRaiseUsPerTick)
             : std::max(excess * kGainLowerUsPerPpTick, -kSlewLowerUsPerTick);
+        delta /= (1.0 + std::fabs(in_flight_us_) / 500.0);
         const double before = offset_us_;
         offset_us_ = std::clamp(offset_us_ + delta,
                                 -kOffsetClampUs, kOffsetClampUs);
         out.delta_us = offset_us_ - before;
+        in_flight_us_ += out.delta_us;
         out.offset_us = offset_us_;
         if (std::fabs(offset_us_) >= kOffsetClampUs) {
             out.clamp_hit = true; ++clamp_hits_;
-            if (++clamp_ticks_ >= kMaxClampTicks)
-                return disarm("offset-at-clamp");
+            ++clamp_ticks_;  // clamp-hold, never disarm-ramp
             out.state = State::Clamped;
         } else {
             clamp_ticks_ = 0; out.state = State::Slewing;
@@ -166,6 +173,7 @@ struct LateTarget {
     unsigned clamp_hits_ = 0;
     unsigned clamp_ticks_ = 0, freeze_cycles_ = 0;
     bool was_holding_ = false, disarm_ramp_ = false;
+    double in_flight_us_ = 0, last_tick_s_ = 0;
 };
 
 inline double late_effective_target_us(double level_us,

@@ -93,9 +93,9 @@ namespace display {
 // The Slack Floor values, us. 4000 is the default (today's behaviour);
 // nothing else is valid: a hand-edited settings value must not run the
 // beam target at an unadvertised floor.
-inline constexpr double kSlackFloorDefaultUs = 4000;
+inline constexpr double kSlackFloorDefaultUs = 6000;  // run95 constant, walk tightening deleted
 inline bool valid_slack_floor_us(double floor_us) {
-    return floor_us == 4000 || floor_us == 3000 || floor_us == 2500 || floor_us == 2000;
+    return floor_us == 6000;  // only constant level valid
 }
 
 // The adaptive levels, us: loosened, base, and the steps below base.
