@@ -63,6 +63,7 @@ public:
     // or process that reads the file, calls this first.
     bool flush();  // true: on disk (run93 readback gate)
     bool has_key(const std::string& key);
+    void remove_key(const std::string& key);  // scrub exact keys run93
     // Every setting as the file holds it, "key: value" a line, sorted.
     std::string all_text();
 
@@ -101,7 +102,6 @@ private:
     bool getBool(const std::string& key, bool def);
     float getFloat(const std::string& key, float def);
     void set_text(const std::string& key, const std::string& value);
-    void remove_key(const std::string& key);
 
     void mark_dirty();      // with _mutex held
     void saver_run();
