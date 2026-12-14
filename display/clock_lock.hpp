@@ -84,8 +84,8 @@ class ClockLock {
         }
     }
     static constexpr double kJumpInnovUs = 1200.0;
-    static constexpr double kJumpDriftCapPpm = 150.0;  // run96 PCR-safe: header evidence follows ~5 ppm/s, relocks 7
-    static constexpr double kJumpSlewPpmPerS = 5.0;   // trim deviation slew, PCR-followed rate
+    static constexpr double kJumpDriftCapPpm = 500.0;  // run97 Alex: hundreds ppm in seconds fine, native panel no PCR
+    static constexpr double kJumpSlewPpmPerS = 250.0;  // recovery seconds; bench kill black/relock only
     static constexpr double kTrackFitWindowS = 45.0;  // SCHED TRACK long fit (canonical)
     static constexpr double kTrackUpdateS = 5.0;
     static constexpr unsigned kSlopeFreezeS = 15;
@@ -377,7 +377,8 @@ class ClockLock {
                     enter_acquire(AcqReason::GapResumeTrack);
                 } else { relink_check_ = false; relink_far_streak_ = 0; }
             }
-            const double innov = wrap_phase_us(d - 0.5 * (prev_drift_ppm_ + drift_ppm_) * dt, refresh_us);  // ramp-average drift
+            const double applied_dev_avg = 0.5 * ((prev_trim_ppm_ - base_) + (trim_ - base_));
+            const double innov = wrap_phase_us(d - applied_dev_avg * dt, refresh_us);  // applied trim, not asked drift
             // Run95 tail evidence: p05 slack innovation beside
             // median. Partial-late distribution shift masks in
             // median (f<0.5 tight) but moves tail; tail alone
@@ -395,7 +396,7 @@ class ClockLock {
                     wrap_phase_us(tail_slack_us - target_us(), refresh_us);
                 tail_innov = wrap_phase_us(
                     wrap_phase_us(tail_pinned - last_tail_us_, refresh_us) -
-                    0.5 * (prev_drift_ppm_ + drift_ppm_) * dt, refresh_us);
+                    applied_dev_avg * dt, refresh_us);
                 have_tail_innov = true;
                 last_tail_innov_us_ = tail_innov;
             }
@@ -942,8 +943,8 @@ class ClockLock {
         }
         const double room = std::sqrt(2 * slew * std::fabs(err)) * 0.7;
         drift = std::copysign(std::min({max_drift, room, gain * std::fabs(err)}), err);
-        // Jump pulse sole offset owner (run96 PCR-safe):
-        // deviation cap 150 ppm, slew 5 ppm/s (PCR-followed
+        // Jump pulse sole offset owner (run97): deviation cap
+        // 500 ppm, slew 250 ppm/s (native panel, no PCR;
         // rate; 500/250 was a black-screen bet), braking
         // dev <= sqrt(2*slew*|corr|) so ramp-down integral
         // exactly spends the correction, no overshoot.
@@ -963,8 +964,16 @@ class ClockLock {
         const double want = clamp_trim((estimated_ ? base_ : trim_) + drift + jump_drift);
         const bool far = std::fabs(want - trim_) > c_.fine_band_ppm;
         step = (far ? slew : fine_slew) * dt;
-        if (jump_correction_us_ != 0)
-            step = kJumpSlewPpmPerS * dt;  // PCR-safe deviation slew
+        if (jump_correction_us_ != 0) pulse_active_ = true;
+        // Run97 stuck-trim repro: correction cancelling while
+        // deviation ~500 left step at 4 ppm/s, slack ran past
+        // target and triggered another jump. Keep fast slew
+        // until deviation near target.
+        if (pulse_active_ && jump_correction_us_ == 0 &&
+            std::fabs(trim_ - base_) <= c_.fine_band_ppm)
+            pulse_active_ = false;
+        if (pulse_active_)
+            step = kJumpSlewPpmPerS * dt;
         prev_trim_ppm_ = trim_;
         prev_drift_ppm_ = drift_ppm_;
         trim_ += std::clamp(want - trim_, -step, step);
@@ -1142,6 +1151,23 @@ class ClockLock {
     // The camera's rate as a trim (what holds the slack), once estimated.
     bool estimated() const { return estimated_; }
     double base_ppm() const { return base_; }
+    // Run97 capture-residual base candidate (fit10s, caller
+    // update5s): TRACK only, plausibility vs current base,
+    // blend 0.08 cap 3 ppm like median TRACK update. Returns
+    // applied move ppm (0 = held, loud via caller log).
+    double apply_capture_base(double candidate_ppm) {
+        if (!sched() || settle_state_ != AcqState::Track || !estimated_ ||
+            slope_freeze_s_ > 0 || jump_correction_us_ != 0 ||
+            std::fabs(candidate_ppm) > 300.0 ||
+            std::fabs(candidate_ppm - base_) > 80.0)
+            return 0;
+        const double move = std::clamp(0.08 * (candidate_ppm - base_), -3.0, 3.0);
+        base_ = std::clamp(base_ + move, -300.0, 300.0);
+        ++capture_base_updates_;
+        ++base_updates_;
+        return move;
+    }
+    unsigned capture_base_updates() const { return capture_base_updates_; }
     void reset() {
         acq_trap_count_ = 0; acq_giveup_ = false;
         // SCHED: cold prior = trim (sigma 150), enter ACQUIRE.
@@ -1156,7 +1182,7 @@ class ClockLock {
         clamp_s_ = off_target_s_ = suppress_s_ = 0;
         history_.clear();
         updates_ = 0;
-        jump_correction_us_ = 0; slope_freeze_s_ = 0; pending_jump_us_ = 0; innov_hist_n_ = 0; have_tail_ = false;
+        jump_correction_us_ = 0; slope_freeze_s_ = 0; pulse_active_ = false; pending_jump_us_ = 0; innov_hist_n_ = 0; have_tail_ = false;
     }
     // The camera's rate known already (an air unit seen before): the trim
     // goes there at the slew, not in a step, and the phase with it. Later
@@ -1303,6 +1329,8 @@ class ClockLock {
     double pending_since_t_ = 0; bool pending_settled_ = false;
     bool relink_check_ = false; unsigned relink_far_streak_ = 0;
     double last_track_update_t_ = -1e18; unsigned base_updates_ = 0;
+    unsigned capture_base_updates_ = 0;
+    bool pulse_active_ = false;  // fast slew until deviation near target
     double prev_trim_ppm_ = 0, prev_drift_ppm_ = 0;
     double innov_hist_t0_ = -1e18, innov_hist_t1_ = -1e18;
     double tail_pending_innov_us_ = 0, tail_pending_t_ = -1e18;

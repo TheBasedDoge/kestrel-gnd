@@ -12,6 +12,7 @@
 #include "display/late_target.hpp"
 #include "display/strip_phase.hpp"
 #include "display/air_lsq.hpp"
+#include "display/capture_fit.hpp"
 #include "display/slack_level.hpp"
 #include "display/tear_fallback.hpp"
 #include "base/ltrace.hpp"
@@ -450,6 +451,7 @@ class Ar9311Screen final : public PlaneScreen {
     // lower-envelope air-to-goggle clock skew, separate. Run
     // thread only; nothing actuates on either.
     display::AirLsq4s air_lsq_;
+    display::CaptureFit capture_fit_;  // run97 fit10s update5s actuating TRACK base
     display::ClockSkewLong clock_skew_;
     int skew_event_tag_ = -1;
     display::PeriodConstancy air_period_constancy_;
@@ -842,9 +844,9 @@ class Ar9311Screen final : public PlaneScreen {
         // racing, so drop this second's torn/refused counts instead of
         // letting them accumulate into a later second's window and trip
         // on a sum that never exceeded the rate in any one second.
-        if (ready.size() < 30) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); bad_second(); return; }
+        if (ready.size() < 30) { printf("screen lock: UNJUDGED ready %zu (<30) - window segmented, counts not dumped into next judged window\n", ready.size()); pic_margin_us_.clear(); lock_slacks_.clear(); torn_all_win_ = severe_win_ = 0; degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); bad_second(); return; }
         const double interval = double(ready.back() - ready.front()) / double(ready.size() - 1);
-        if (std::fabs(interval / panel_period_now(now) - 1) > 0.03) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); bad_second(); return; }
+        if (std::fabs(interval / panel_period_now(now) - 1) > 0.03) { printf("screen lock: UNJUDGED interval %.0f us off period %.0f - window segmented\n", interval, panel_period_now(now)); pic_margin_us_.clear(); lock_slacks_.clear(); torn_all_win_ = severe_win_ = 0; degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; set_in_order(false); bad_second(); return; }
         late_last_judged_us_ = now;  // judged second anchor (link-loss disarm)
         // A judged second: pictures are flowing 1:1. A mode change
         // since the last one lands here (grace from now, pictures
@@ -1398,6 +1400,21 @@ class Ar9311Screen final : public PlaneScreen {
                                                       sk.skew_ppm)
                            : 0.0,
                        clock_lock_.base_ppm());
+                {   // Run97 capture-residual drift: fit10s,
+                    // update5s (this log cadence), TRACK base
+                    // candidate actuates gated in ClockLock.
+                    const auto cf = capture_fit_.result(a.valid ? a.period_us : 0.0);
+                    const double moved = cf.base_valid
+                        ? clock_lock_.apply_capture_base(cf.base_candidate_ppm) : 0.0;
+                    printf("capture fit: valid %d n %u used %u outliers %u span %.1f s slope %+.1f ppm resid rms %.0f p95 %.0f q99 %.0f us base-candidate %+.1f ppm base-valid %d applied-move %+.2f ppm base %+.1f capture-updates %u resets %u fit10s update5s\n",
+                           cf.valid ? 1 : 0, cf.n, cf.used, cf.outliers,
+                           cf.span_s, cf.slope_ppm, cf.resid_rms_us,
+                           cf.resid_p95_us, cf.resid_q99_us,
+                           cf.base_candidate_ppm, cf.base_valid ? 1 : 0,
+                           moved, clock_lock_.base_ppm(),
+                           clock_lock_.capture_base_updates(),
+                           capture_fit_.resets());
+                }
                 // Timing source dual-log (run 87): old nominal
                 // grid vs new trim-period grid, refresh source
                 // accounting, trim-derived vs flip-measured
@@ -2510,6 +2527,19 @@ class Ar9311Screen final : public PlaneScreen {
                                 late_.add_missing(
                                     double(frame->dec_end_ts) / 1e6,
                                     late_.expected_strips());
+                            }
+                            // Run97 capture-residual feed: strip
+                            // capture (air cap + row readout) vs
+                            // decode done (goggle clock).
+                            if (frame->slices->cap_air_us && frame->height) {
+                                for (int si = 0; si < n; ++si) {
+                                    if (!done[si]) continue;
+                                    const double cap = double(frame->slices->cap_air_us) +
+                                        (frame->slices->readout_us
+                                             ? double(frame->slices->readout_us) * rows[si] / frame->height
+                                             : 0.0);
+                                    capture_fit_.feed(cap, done[si], si);
+                                }
                             }
                             if (pic.judged && beam_tear_.load() &&
                                 racing_live()) {

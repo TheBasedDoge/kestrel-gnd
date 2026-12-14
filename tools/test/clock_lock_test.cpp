@@ -808,7 +808,7 @@ int main() {
                         max_trim_dev, slack, j.reacquire_count());
             CHECK(j.jump_count() >= 1, "jump not detected trial %d", trial);
             CHECK(j.reacquire_count() == reacq0, "jump caused reacquire");
-            CHECK(max_trim_dev < 600, "jump trim swing %.0f pulse500", max_trim_dev);
+            CHECK(max_trim_dev <= 505, "jump trim swing %.0f pulse500", max_trim_dev);
             CHECK(std::fabs(slack - 6000) < 1200, "jump slack not recovered %.0f", slack);
             if (trial == 0) first_corr = j.jump_correction_us();
             else CHECK(std::fabs(j.jump_correction_us() - first_corr) < 1,
@@ -899,7 +899,7 @@ int main() {
         { auto q95=settled95(); q95.update(60,14500,16667,true,2,false,14000);
           std::printf("big jump innov %.0f corr %.0f drift %.0f\n",q95.last_jump_innov_us(),q95.jump_correction_us(),q95.drift_ppm());
           CHECK(q95.last_jump_innov_us()<-8000 && q95.jump_correction_us()>7500,"big jump full wrapped correction");
-          CHECK(std::fabs(q95.drift_ppm())<=150,"pulse PCR cap %.0f",q95.drift_ppm()); }
+          CHECK(std::fabs(q95.drift_ppm())<=500,"pulse cap500 %.0f",q95.drift_ppm()); }
         { // ACQUIRE latch: fresh, step, then settle to TRACK level persists
           display::ClockLock q95(-190); q95.set_beam_race(true); q95.set_beam_target_us(6000);
           q95.set_settle_mode(2); q95.seed_saved_rate(-190);
@@ -931,7 +931,7 @@ int main() {
         CHECK(std::fabs(slack - 6000) < 1200, "fractional slack held (%.0f)", slack);
     }
     {
-        // Run96 pulse ramp plant: cap 150, slew 5/s, braking,
+        // Run97 pulse ramp plant: cap 500, slew 250/s, braking,
         // ramp-integral accounting, no overshoot reversal,
         // Late held (inner not settled) whole pulse.
         using display::ClockLock;
@@ -954,8 +954,8 @@ int main() {
         }
         std::printf("run96 pulse maxdev %.0f maxstep %.2f overshoot %.0f slack %.0f corr %.0f\n",
                     maxdev, maxstep, overshoot, slack, l.jump_correction_us());
-        CHECK(maxdev <= 155, "pulse cap PCR-safe (%.0f)", maxdev);
-        CHECK(maxstep <= 5.01, "pulse slew PCR-safe (%.2f)", maxstep);
+        CHECK(maxdev <= 505, "pulse cap600 (%.0f)", maxdev);
+        CHECK(maxstep <= 250.01, "pulse slew250 (%.2f)", maxstep);
         CHECK(overshoot < 200, "pulse no overshoot replay (%.0f)", overshoot);
         CHECK(std::fabs(slack - 6000) < 600, "pulse recovers (%.0f)", slack);
         CHECK(held, "Late held whole pulse");

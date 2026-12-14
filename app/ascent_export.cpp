@@ -290,7 +290,7 @@ void run_combine(int argc, char **argv) {
     const auto started = std::chrono::steady_clock::now();
     size_t emitted = 0, skipped = 0;
     uint64_t queue_drops = 0;
-    bool sequential = cma_free && cma_free < model;
+    bool sequential = !cma_free || cma_free < model;  // run97: CmaFree=0 exhausted/parse-miss, never parallel
     if (sequential) {
         // Sequential fallback: one decoder at a time into a joined-raw
         // temp file, then encode. Bounded by one capture pool; slower

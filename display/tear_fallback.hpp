@@ -251,11 +251,12 @@ class DegradedFallback {
 class SpanDistribution {
   public:
     void add(double span_us) {
-        if (span_us <= 0 || span_us >= 16667) return;
+        if (span_us <= 0 || span_us >= 16667) { ++censored_; return; }
         samples_.push_back(span_us);
         while (samples_.size() > 600) samples_.pop_front();
     }
-    void reset() { samples_.clear(); }
+    void reset() { samples_.clear(); censored_ = 0; }
+    unsigned censored() const { return censored_; }
     size_t size() const { return samples_.size(); }
     // The p95, same index convention as the screen lock's log
     // percentiles (sorted[size_t(q * (n - 1))]). -1 until enough
@@ -274,6 +275,7 @@ class SpanDistribution {
 
   private:
     std::deque<double> samples_;
+    unsigned censored_ = 0;
 };
 
 // Phase Target dial (header point 3): -6..+8 ms, 1 ms steps.

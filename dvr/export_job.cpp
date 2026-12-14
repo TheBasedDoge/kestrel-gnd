@@ -39,7 +39,8 @@ void remove_partials(const std::string &folder) noexcept {
         std::error_code ec;
         for (const auto &entry : std::filesystem::directory_iterator(folder, ec)) {
             const auto name = entry.path().filename().string();
-            if (name.size() == 11 && name.compare(0, 5, ".hud-") == 0 && entry.is_regular_file(ec))
+            if (((name.size() == 11 && name.compare(0, 5, ".hud-") == 0) ||
+                 (name.size() > 7 && name.compare(name.size() - 7, 7, ".rawtmp") == 0)) && entry.is_regular_file(ec))
                 std::filesystem::remove(entry.path(), ec);
         }
     } catch (const std::exception &) {
