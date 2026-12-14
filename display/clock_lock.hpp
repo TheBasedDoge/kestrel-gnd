@@ -1128,7 +1128,7 @@ class ClockLock {
         else c_.target_slack_us.store(us);
     }
     // The beam target itself, whichever target is live: Slack Floor
-    // raises it from the menu thread (display/slack_floor.hpp),
+    // raises it from the menu thread (display/slack_level.hpp),
     // including while degraded mode has the racing flag off and
     // set_target_us would write the whole-picture target instead.
     void set_beam_target_us(double us) { c_.beam_slack_us.store(us); }

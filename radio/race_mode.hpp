@@ -2,7 +2,7 @@
 // Race Mode (VIDEO > Race Mode): the ground-computed signal score and
 // the R0-R2 rung ladder, as a pure state machine so the score math and
 // the switching rules are host-tested without a radio
-// (tools/test/race_mode_test.cpp), like display/slack_floor.hpp.
+// (tools/test/race_mode_test.cpp), like display/slack_level.hpp.
 // Design: fpv-latency-research round8 race-mode-design.md.
 //
 // The score is loss-first: resent blocks per known frame and stalled

@@ -3,7 +3,7 @@
 #include "display/late_target.hpp"
 #include "display/late_fraction.hpp"
 #include "display/clock_lock.hpp"
-#include "display/slack_floor.hpp"
+#include "display/slack_level.hpp"
 #include <cmath>
 #include <cstdio>
 static int fails=0;

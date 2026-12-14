@@ -1,6 +1,6 @@
 // Span-derived beam target + degraded trip criterion
-// (display/span_target.hpp). No display needed.
-#include "display/span_target.hpp"
+// (display/tear_fallback.hpp). No display needed.
+#include "display/tear_fallback.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -83,7 +83,7 @@ int main() {
           "dial ends stand");
     CHECK(clamp_phase_target_ms(-7) == -6 && clamp_phase_target_ms(9) == 8,
           "dial clamps past the ends");
-    // Tear Fallback + settle inhibit (run 32, span_target.hpp
+    // Tear Fallback + settle inhibit (run 32, tear_fallback.hpp
     // point 4). Times in us, one tick a second, hold 5 s.
     {
         using Action = DegradedFallback::Action;

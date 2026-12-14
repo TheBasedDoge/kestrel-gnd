@@ -27,7 +27,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "display/commit_lead.hpp"
+#include "display/commit_timing.hpp"
 
 namespace display {
 

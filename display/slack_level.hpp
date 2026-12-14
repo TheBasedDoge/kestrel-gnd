@@ -5,7 +5,7 @@
 // is sole slow mover; manual Phase bench override.
 // The AR9311 screen's adaptive beam slack (display/ar9311_screen.cpp), as
 // a pure state machine so the step logic is tested without a display
-// (tools/test/slack_floor_test.cpp), like display/commit_lead.hpp.
+// (tools/test/slack_level_test.cpp), like display/commit_timing.hpp.
 //
 // The beam target is the knee of the repeat curve: 4 ms. A late flip in
 // a second loosens it straight to 6 ms (one step, ~+2 ms latency, ~3x
@@ -55,7 +55,7 @@
 //     p01 prediction - which assumes a distribution centred on the
 //     current target - would be meaningless.
 //   - No torn/refused pressure: below 4 ms a clean second must also
-//     have zero SEVERE torn (margin <= -8 ms, display/span_target.hpp)
+//     have zero SEVERE torn (margin <= -8 ms, display/tear_fallback.hpp)
 //     and zero refused pictures. The degraded-mode trip is severe
 //     torn > 2 or refused > 1 in a second; zero is well under it.
 //     Structural shallow-negative margins (58-60/s at 1080p span)
@@ -104,15 +104,10 @@ inline constexpr double kBeamSlackBaseUs = 4000;
 // Net clean seconds to earn each step down, by the level stepped from:
 // 60 for 6 -> 4 (today's rule), 20 for the 1 ms step to 3, 15 for each
 // 0.5 ms step below (see the header comment for the pack arithmetic).
-inline constexpr int kSlackCleanLooseS = 60;
-inline constexpr int kSlackCleanBaseS = 20;
-inline constexpr int kSlackCleanBelowS = 15;
 // The p01 gate: predicted p01 slack at the new target must stay at
 // least this clear of the deadline.
-inline constexpr double kSlackP01ClearUs = 1000;
 // The median gate: the phase must be holding the current level within
 // this much before a step below 4 ms is judged.
-inline constexpr double kSlackMedianBandUs = 1000;
 
 // A percentile of slack samples, the same index the screen lock's 5 s
 // log line uses (sorted[size_t(q * (n - 1))]), so the gate judges the
@@ -170,8 +165,7 @@ class SlackFloor {
                         t.p01_us, -1, t.median_us};
                 level_us_ = kBeamSlackLooseUs;
                 clean_s_ = 0;
-                block_ = Block::None;
-                return e;
+                        return e;
             }
             if (clean_s_ > 0) --clean_s_;
             return {};
@@ -183,55 +177,9 @@ class SlackFloor {
         // restarts: the new level has earned nothing yet. Silent:
         // the setter logged it.
         if (sync_raise(t.floor_us)) return {};
-        // Run 92: no tightening, ever. Clean seconds earn
-        // nothing; constant 6 ms base, Late slew only.
+        // Run92/96: no tightening, ever; walk code deleted.
         clean_s_ = 0;
         return {};
-        const double next = next_down_us(level_us_);
-        // No step to earn: at the floor, at the bottom level, or the
-        // next step is below 4 ms while steps pause. The clean count
-        // stays at 0, as it does today at the 4 ms base - a lowered
-        // floor starts earning from zero, never from credit banked
-        // under other rules.
-        if (next == 0 || next < t.floor_us ||
-            (next < kBeamSlackBaseUs && t.pause_steps)) {
-            clean_s_ = 0;
-            return {};
-        }
-        // A clean second: no late flip (above), and - only when
-        // earning a step below 4 ms - no torn or refused picture
-        // either. The 6 -> 4 step keeps today's definition exactly.
-        const bool below = next < kBeamSlackBaseUs;
-        if (below && (t.torn > 0 || t.refused > 0)) {
-            if (clean_s_ > 0) --clean_s_;
-            return {};
-        }
-        const int required = required_clean_s(level_us_);
-        if (clean_s_ < required) ++clean_s_;  // capped: a blocked step
-        if (clean_s_ < required) return {};   // re-judges each clean second
-        if (below) {
-            Event blocked{Action::Blocked, Block::None, level_us_, next, clean_s_,
-                          t.p01_us, t.p01_us >= 0 ? t.p01_us - (level_us_ - next) : -1,
-                          t.median_us};
-            if (t.median_us < 0 || std::fabs(t.median_us - level_us_) > kSlackMedianBandUs)
-                blocked.block = Block::Median;
-            else if (t.p01_us < 0 || blocked.predicted_p01_us < kSlackP01ClearUs)
-                blocked.block = Block::P01;
-            if (blocked.block != Block::None) {
-                // Log a block once per reason per level attempt: the
-                // step re-judges every clean second, and a line a
-                // second would bury the log it is meant to explain.
-                if (blocked.block == block_) return {};
-                block_ = blocked.block;
-                return blocked;
-            }
-        }
-        Event e{Action::SteppedDown, Block::None, level_us_, next, clean_s_,
-                t.p01_us, t.p01_us >= 0 ? t.p01_us - (level_us_ - next) : -1, t.median_us};
-        level_us_ = next;
-        clean_s_ = 0;
-        block_ = Block::None;
-        return e;
     }
 
     // The menu thread already raised the LIVE target to us (a floor
@@ -244,11 +192,9 @@ class SlackFloor {
     // Only ever raises: a late flip may have loosened past us since.
     void raise_to(double us) {
         if (us <= level_us_) return;
-        if (us != 2500 && us != 3000 && us != kBeamSlackBaseUs && us != kBeamSlackLooseUs)
-            return;
+        if (us != kBeamSlackLooseUs) return;  // constant level only
         level_us_ = us;
         clean_s_ = 0;
-        block_ = Block::None;
     }
 
     // A degraded or racing-off second: the level and floor survive,
@@ -269,33 +215,18 @@ class SlackFloor {
     void fresh_start() {
         level_us_ = kBeamSlackLooseUs;
         clean_s_ = 0;
-        block_ = Block::None;
     }
 
   private:
-    static double next_down_us(double level_us) {
-        if (level_us == 6000) return 4000;
-        if (level_us == 4000) return 3000;
-        if (level_us == 3000) return 2500;
-        if (level_us == 2500) return 2000;
-        return 0;
-    }
-    static int required_clean_s(double level_us) {
-        if (level_us == kBeamSlackLooseUs) return kSlackCleanLooseS;
-        if (level_us == kBeamSlackBaseUs) return kSlackCleanBaseS;
-        return kSlackCleanBelowS;
-    }
     bool sync_raise(double floor_us) {
         if (level_us_ >= floor_us) return false;
         level_us_ = floor_us;
         clean_s_ = 0;
-        block_ = Block::None;
         return true;
     }
 
     double level_us_ = kBeamSlackLooseUs;  // run92 constant 6ms
     int clean_s_ = 0;
-    Block block_ = Block::None;  // last block reason logged at this level
 };
 
 }  // namespace display

@@ -267,7 +267,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  hts_poke;       // TEMPORARY HTS poke: session-only, sent only when the row moves
         std::atomic<int>  binned544;      // ar8030_binned544: bench variant on/off, sent when its info says binned544=1
         std::atomic<int>  debug540;       // TEMPORARY ar8030_debug540 packed, sent when its info says debug540=1
-        std::atomic<int>  tdd_phase; // tdd_phase: N3 on/off, sent when its info says tddphase=1
         // Its info's strips=N/M, and run= (new at each kestrel-air start).
         std::atomic<int> air_strips_now_{0}, air_strips_max_{0};   // written by the info, read by apply()
         // Its info said earlyfrac=1: a bool of its own, because no bit is free
@@ -279,10 +278,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // 0x47): our fork had taken both numbers first, upstream took them
         // for Anti-Flicker, and ours is the one that moves so future
         // upstream pulls apply cleanly.
-        std::atomic<bool> air_takes_genlock_{false};      // written by the info, read by apply()
         // Its info said tddphase=1: likewise a bool of its own (N3, sky
         // cmd 0x48 - the next free command).
-        std::atomic<bool> air_takes_tdd_phase_{false};    // written by the info, read by apply()
         // Its info said ringcap=1: likewise a bool of its own.
         std::atomic<bool> air_takes_ring_cap_{false};     // written by the info, read by apply()
         // Its info said bitrateshare=1: likewise a bool of its own.
@@ -315,9 +312,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_retx_cap_{false};     // written by the info, read by apply()
         // Its info said camlock=1: likewise a bool of its own. The grid
         // the screen last asked to send, read by apply() at send time.
-        std::atomic<bool> air_takes_cam_lock_{false};     // written by the info, read by apply()
-        std::atomic<uint32_t> cam_lock_period_q8_{0};
-        std::atomic<uint32_t> cam_lock_anchor_low_{0};
         // Race Mode (radio/race_mode.hpp): the saved selection, the
         // ladder's rung and score as last ticked (stats thread), and
         // whether the air unit says race=1. Actuation happens only
@@ -461,14 +455,10 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // and queued as a CAM_CAM_LOCK marker; apply reads the latest
         // grid at send time, so a re-send always carries the current
         // one. Sent only to an air unit that says camlock=1.
-        void request_cam_lock(bool enable, uint32_t period_q8, uint32_t anchor_low);
-        bool air_takes_cam_lock() const;
         // Whether the air unit on this link takes the genlock phase error
         // (its info said genlock=1): the menu's Genlock row and its apply.
-        bool air_takes_genlock() const;
         // Whether the air unit on this link takes N3 (its info said
         // tddphase=1): the menu's TDD Phase row and its apply.
-        bool air_takes_tdd_phase() const;
 
         // RF controls. Which of these the baseband actually honours is decided
         // at run time in configure_link() from the ioctl return codes - on this

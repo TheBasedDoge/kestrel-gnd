@@ -85,16 +85,6 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // of, Hz (50, 60; 0 = off), sky cmd 0x45 - a kestrel-air that
                 // says antiflicker=1.
                 CAM_ANTIFLICKER,
-                // Ours: the genlock phase error, us, sky cmd 0x47 - a
-                // kestrel-air that says genlock=1. Sent at most once a
-                // second from the display's ClockLock update, never from a
-                // menu; see DESIGN.md section 3.
-                CAM_GENLOCK,
-                // Ours: N3 on/off, sky cmd 0x48 - a kestrel-air that says
-                // tddphase=1. Sent when asked (DISPLAY > ADVANCED > TDD
-                // Phase) and when its info first says it takes it; the
-                // air side trims the camera VTS to the TDD frame.
-                CAM_TDD_PHASE,
                 // Ours: how far into each strip the air unit's encoder
                 // starts on it, per mille (0: off, else 400..850), sky cmd
                 // 0x46 - a kestrel-air that says earlyfrac=1. Sent when
@@ -209,9 +199,6 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 CAM_LINK_PROFILE,
                 // Ours: camera lock's grid, sky cmd 0x4b - a kestrel-air
                 // that says camlock=1. The grid itself rides in the
-                // link's cam_lock atomics (request_cam_lock); this field
-                // is the queue marker, value = enable.
-                CAM_CAM_LOCK,
                 // Ours: Race Mode's rung, sky cmd 0x4c - a kestrel-air
                 // that says race=1. Fire-and-forget (no ack wait, 1 Hz
                 // refresh); never rides this queue - the marker exists

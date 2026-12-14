@@ -296,14 +296,14 @@ if(KESTREL_TESTS)
     kestrel_test(gallery_stats_test hud)
     kestrel_test(link_view_test hud)
     kestrel_test(power_test)   # system/air/power.hpp: header only
-    kestrel_test(span_target_test)   # display/span_target.hpp: header only
+    kestrel_test(tear_fallback_test)   # display/tear_fallback.hpp: header only
     kestrel_test(prune88_test)       # base/prune88.hpp: header only
     kestrel_test(panel_period_test)  # display/panel_period.hpp: header only
     kestrel_test(late_fraction_test) # display/late_fraction.hpp: header only
     kestrel_test(late_target_test)   # display/late_target.hpp: header only
     kestrel_test(run92_gate_test)    # delivery gate: Late armed/population/constant
     kestrel_test(clock_lock_test)    # jump offset/no automatic ACQUIRE
-    kestrel_test(slack_floor_test)   # constant 6ms, tightening deleted
+    kestrel_test(slack_level_test)   # constant 6ms, tightening deleted
     kestrel_test(strip_phase_test)     # display/strip_phase.hpp: header only
     kestrel_test(air_lsq_test)         # display/air_lsq.hpp: header only
     kestrel_test(uplink_power_test)   # system/gnd/uplink_power.hpp: header only

@@ -1,8 +1,8 @@
 #pragma once
 // Span-derived beam target + degraded trip criterion
 // (display/ar9311_screen.cpp), as pure logic so the maths is tested
-// without a display (tools/test/span_target_test.cpp), like
-// display/slack_floor.hpp.
+// without a display (tools/test/tear_fallback_test.cpp), like
+// display/slack_level.hpp.
 //
 // Why: at 1080p the measured strip span (strip 0 decoded to last
 // strip decoded) is 10.1-11.6 ms, not the 6.8 ms the beam target was
@@ -112,7 +112,7 @@ inline constexpr double kSevereTearMarginUs = -8000;
 // span, same family as deleted Phase AUTO); trip criterion and
 // span distribution (measurement) remain.
 // Samples before the p95 means anything (~2 s at 60 fps).
-inline constexpr size_t kSpanTargetMinSamples = 120;
+inline constexpr size_t kSpanMinSamples = 120;  // measurement only
 
 // One picture's adopt margin, classified. Clean: the last strip
 // beat the beam. Structural: negative but shallow - bookkeeping
@@ -265,7 +265,7 @@ class SpanDistribution {
     // Any percentile, same convention/gate as p95 (run 84 shadow
     // log reads p50/p90/p99; read-only, no control path).
     double percentile_us(double q) const {
-        if (samples_.size() < kSpanTargetMinSamples) return -1;
+        if (samples_.size() < kSpanMinSamples) return -1;
         std::vector<double> sorted(samples_.begin(), samples_.end());
         const size_t i = size_t(q * double(sorted.size() - 1));
         std::nth_element(sorted.begin(), sorted.begin() + i, sorted.end());

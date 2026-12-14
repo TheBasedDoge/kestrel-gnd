@@ -59,7 +59,7 @@ void Ar8030Link::clear_air_info() {
     // Run93 relink resend: clear every capability bool + UnitState
     // flag so relink info false->true transitions resend saved
     // Early/Codec/Ring/etc (battery swap silently reverted air).
-    air_takes_early_frac_ = air_takes_genlock_ = air_takes_tdd_phase_ =
+    air_takes_early_frac_ =
     air_takes_ring_cap_ = air_takes_bitrate_share_ =
     air_takes_binning_filter_ = air_takes_codec_clock_ =
     air_takes_rdo_skip_ = air_takes_strip_shape_ =
@@ -68,7 +68,7 @@ void Ar8030Link::clear_air_info() {
     air_takes_chroma_qp_ = air_takes_queue_reorder_ =
     air_takes_predict_ = air_takes_byte_cap_ = air_takes_hts_poke_ =
     air_takes_binned544_ = air_takes_debug540_ =
-    air_takes_retx_cap_ = air_takes_cam_lock_ = air_takes_race_ = false;
+    air_takes_retx_cap_ = air_takes_race_ = false;
     model_.update_unit([](air::UnitState &a) {
         a.early_frac = a.ring_cap = a.bitrate_share = a.binning_filter =
         a.codec_clock = a.rdo_skip = a.strip_shape = a.loop_filter =
@@ -361,7 +361,6 @@ void Ar8030Link::send_air_handshake(bool link_up) {
         if (max_kbps > 0) ka.push_back(sky_proto.build_u32(sky::CMD_KA_MAX_BITRATE, (uint32_t)max_kbps));
         if (feat & kAirFeatMaxBw)
             ka.push_back(sky_proto.build_u8(sky::CMD_KA_MAX_BW, (uint8_t)(race_eff_max_bw() == 0 ? 40 : race_eff_max_bw())));
-        ka.push_back(sky_proto.build_u8(sky::CMD_KA_LOGS, air_logs ? 1 : 0));
         for (const auto& f : ka) {
             const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
             printf("ar8030: handshake[+] seq=0x%02X cmd 0x%02X len=%zu -> %d   (kestrel-air setting, %s)\n",
@@ -812,13 +811,10 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_BW:        cmd = sky::CMD_SET_BB_BANDWIDTH; name = "air bandwidth";break;
             case CAM_MAX_KBPS:  cmd = sky::CMD_KA_MAX_BITRATE; name = "video bitrate cap"; break;
             case CAM_MAX_BW:    cmd = sky::CMD_KA_MAX_BW;      name = "video link bandwidth cap MHz"; break;
-            case CAM_AIR_LOGS:  cmd = sky::CMD_KA_LOGS;        name = "air flight logs"; break;
             case CAM_MAX_EXP_US: cmd = sky::CMD_KA_MAX_EXP;    name = "exposure cap us"; break;
             case CAM_STRIPS:    cmd = sky::CMD_KA_STRIPS;      name = "strips a picture"; break;
             case CAM_ANTIFLICKER: cmd = sky::CMD_KA_ANTIFLICKER; name = "anti-flicker Hz"; break;
             case CAM_EARLY_STRIP_FRAC: cmd = sky::CMD_KA_EARLY_STRIP_FRAC; name = "early strip frac per mille"; break;
-            case CAM_GENLOCK:   cmd = sky::CMD_KA_GENLOCK;     name = "genlock phase error us"; break;
-            case CAM_TDD_PHASE: cmd = sky::CMD_KA_TDD_PHASE;  name = "tdd phase on/off"; break;
             case CAM_RING_CAP:  cmd = sky::CMD_KA_RING_CAP;   name = "ring cap ms"; break;
             case CAM_BITRATE_SHARE: cmd = sky::CMD_KA_BITRATE_SHARE; name = "bitrate share permille"; break;
             case CAM_BINNING_FILTER: cmd = sky::CMD_KA_BINNING_FILTER; name = "binning filter on/off"; break;
@@ -837,7 +833,6 @@ void Ar8030Link::apply_pending_settings() {
             case CAM_BINNED544: cmd = sky::CMD_KA_BINNED544; name = "binned 544 on/off"; break;
             case CAM_DEBUG540: cmd = sky::CMD_KA_DEBUG540; name = "debug540 variant+pokes"; break;  // TEMPORARY
             case CAM_LINK_PROFILE: cmd = sky::CMD_KA_LINK_PROFILE; name = "link profile (air radio)"; break;
-            case CAM_CAM_LOCK:  cmd = sky::CMD_KA_CAM_LOCK;   name = "camera lock grid"; break;
             case CAM_WORK_LIST: cmd = sky::CMD_SET_WORK_CHAN_LIST; name = "work channels"; break;
             case CAM_HOP_ON:    cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping on, from kHz"; break;
             case CAM_HOP_OFF:   cmd = sky::CMD_SET_BB_FREQ;    name = "own hopping off, at kHz"; break;
@@ -847,7 +842,7 @@ void Ar8030Link::apply_pending_settings() {
         }
         // kestrel-air's own commands: kept for when a kestrel-air announces
         // itself (note_air_announce sends them then), never to the stock app.
-        if ((item.first == CAM_MAX_KBPS || item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS) && !air_kestrel_) {
+        if ((item.first == CAM_MAX_KBPS || item.first == CAM_MAX_BW) && !air_kestrel_) {
             printf("ar8030: %s = %d kept for a kestrel-air (this air unit %s)\n", name, item.second,
                    air_ver_seen_ ? "is the stock app" : "has not said what it is yet");
             continue;
@@ -869,20 +864,6 @@ void Ar8030Link::apply_pending_settings() {
         // says it takes it. The value is per mille, sent as the default u32
         // payload below (the air reads it signed, LE).
         if (item.first == CAM_EARLY_STRIP_FRAC && !air_takes_early_frac_) {
-            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
-            continue;
-        }
-        // Genlock likewise (genlock=1): only to an air unit whose info says
-        // it takes it. The value is the phase error in us, s32, sent as the
-        // default u32 payload below (the air reads it signed, LE).
-        if (item.first == CAM_GENLOCK && !air_takes_genlock_) {
-            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
-            continue;
-        }
-        // TDD Phase likewise (tddphase=1): only to an air unit whose info
-        // says it takes it. One byte, with those below (the air reads its
-        // first byte as on/off).
-        if (item.first == CAM_TDD_PHASE && !air_takes_tdd_phase_) {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
@@ -1006,14 +987,6 @@ void Ar8030Link::apply_pending_settings() {
             printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
             continue;
         }
-        // Camera Lock likewise (camlock=1): only to an air unit whose
-        // info says it takes it. The grid is read from the atomics at
-        // send time (request_cam_lock), so this send carries the
-        // latest anchor even if it shifted while queued.
-        if (item.first == CAM_CAM_LOCK && !air_takes_cam_lock_) {
-            printf("ar8030: %s = %d kept for an air unit that takes it\n", name, item.second);
-            continue;
-        }
         // ar_ldy_gnd 0x89060 builds this one as {cmd 0x23, len 1}: a single
         // byte, unlike most camera settings, which are a u32.
         // Payload width differs per command: ar_ldy_gnd 0x88fd8 writes cmd 0x22
@@ -1027,14 +1000,6 @@ void Ar8030Link::apply_pending_settings() {
             f = sky_proto.set_work_chan_list(list.data(), list.size());
         } else if (item.first == CAM_HOP_ON || item.first == CAM_HOP_OFF) {
             f = sky_proto.set_bb_freq(item.first == CAM_HOP_ON, (uint8_t)slot, (uint32_t)item.second);
-        } else if (item.first == CAM_CAM_LOCK) {
-            uint8_t v[9];
-            v[0] = (uint8_t)item.second;
-            const uint32_t pq = cam_lock_period_q8_.load();
-            const uint32_t al = cam_lock_anchor_low_.load();
-            memcpy(v + 1, &pq, 4);
-            memcpy(v + 5, &al, 4);
-            f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_PWR) {
             uint8_t v[2] = { (uint8_t)(item.second & 0xFF),
                              (uint8_t)((item.second >> 8) & 0xFF) };
@@ -1053,9 +1018,7 @@ void Ar8030Link::apply_pending_settings() {
             uint8_t v[2] = { 0, (uint8_t)item.second };
             f = sky_proto.build(cmd, v, sizeof(v));
         } else if (item.first == CAM_STANDBY || item.first == CAM_BW ||
-                   item.first == CAM_MAX_BW || item.first == CAM_AIR_LOGS || item.first == CAM_STRIPS ||
-                   item.first == CAM_ANTIFLICKER || item.first == CAM_TDD_PHASE ||
-                   item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
+                   item.first == CAM_ANTIFLICKER || item.first == CAM_LINK_PROFILE || item.first == CAM_BINNING_FILTER ||
                    item.first == CAM_RDO_SKIP || item.first == CAM_STRIP_SHAPE ||
                    item.first == CAM_LOOP_FILTER || item.first == CAM_STRIP_GEOM ||
                    item.first == CAM_SEARCH_PRUNE || item.first == CAM_STRIP_OVERLAP ||
@@ -1237,28 +1200,6 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (new_antiflicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
         } else if (modes_changed) {
             check_air_modes();
-        }
-    }
-    // Genlock (genlock=1): a bool of its own, as Early Strip's is — no bit
-    // is free in the 16-bit info space, and 0x8000 is upstream's
-    // Anti-Flicker now. Recomputed on every info, so absence clears it.
-    {
-        bool gl = false;
-        for (const auto &e : kv)
-            if (e.first == "genlock" && e.second == "1") gl = true;
-        if (gl != air_takes_genlock_) air_takes_genlock_ = gl;
-    }
-    // TDD Phase (tddphase=1): likewise a bool of its own. The saved value
-    // is sent when its info first says it takes it, so a relink restores
-    // it without the menu being touched; the menu row is gated on it
-    // (air_info["tddphase"], as Genlock's is on ["genlock"]).
-    {
-        bool tp = false;
-        for (const auto &e : kv)
-            if (e.first == "tddphase" && e.second == "1") tp = true;
-        if (tp != air_takes_tdd_phase_) {
-            air_takes_tdd_phase_ = tp;
-            if (tp) request_setting(CAM_TDD_PHASE, tdd_phase.load());
         }
     }
     // Early Strip (earlyfrac=1): no free bit is left in the 16-bit info
@@ -1503,17 +1444,6 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (d5) request_setting(CAM_DEBUG540, debug540.load());
         }
     }
-    // Camera Lock (camlock=1): likewise a bool of its own. No saved
-    // value is sent from here: the screen owns the grid and re-sends
-    // it every 2.5 s while engaged, so a relink or an air restart is
-    // covered by the next re-send; the menu row is gated on it
-    // (air_info["camlock"], as Genlock's is on ["genlock"]).
-    {
-        bool cl = false;
-        for (const auto &e : kv)
-            if (e.first == "camlock" && e.second == "1") cl = true;
-        if (cl != air_takes_cam_lock_) air_takes_cam_lock_ = cl;
-    }
     // Race Mode (race=1): likewise a bool of its own. On first sight
     // the current rung is parked for the radio thread and the caps
     // re-sent, so a relink/air restart actuates without the menu.
@@ -1574,7 +1504,6 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
                 if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
-                if (air_takes_tdd_phase_) request_setting(CAM_TDD_PHASE, tdd_phase.load());
                 if (air_takes_ring_cap_) request_setting(CAM_RING_CAP, ring_cap_ms.load());
                 if (air_takes_bitrate_share_) request_setting(CAM_BITRATE_SHARE, bitrate_share.load());
                 if (air_takes_binning_filter_) request_setting(CAM_BINNING_FILTER, binning_filter.load());
@@ -1599,7 +1528,6 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
                 if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
                 request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 ? 40 : race_eff_max_bw());
-                request_setting(CAM_AIR_LOGS, air_logs ? 1 : 0);
                 if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
                     race_send_ = race_rung_.load();
             }
@@ -1734,7 +1662,6 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
             if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
             if (feat & kAirFeatMaxBw) request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 ? 40 : race_eff_max_bw());
             // Off too: an air unit that kept running since an on is still logging.
-            request_setting(CAM_AIR_LOGS, air_logs ? 1 : 0);
         }
     } else {
         printf("ar8030: the air unit is the stock air app (no kestrel-air announcement in its "

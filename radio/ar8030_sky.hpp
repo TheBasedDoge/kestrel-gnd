@@ -84,7 +84,7 @@ enum Cmd : uint8_t {
     CMD_SET_CONTRAST      = 0x27,  // u32 contrast
     CMD_KA_MAX_BITRATE    = 0x40,  // u32 kbps, 0 = none - kestrel-air only (stock logs and ignores it)
     CMD_KA_MAX_BW         = 0x41,  // u8 MHz, 20 or 40 (0 = none) - kestrel-air only
-    CMD_KA_LOGS           = 0x42,  // u8 1/0: the air unit keeps flight logs on its flash - kestrel-air only
+    // 0x42 air-logs: deleted run96 ground (air handler no-op), wire code reserved.
     CMD_KA_MAX_EXP        = 0x43,  // u32 us, the auto exposure's longest exposure, 0 = none - kestrel-air
                                    // that says maxexp=1 in its info
     CMD_KA_STRIPS         = 0x44,  // u8: strips a picture is encoded in (1: whole) - kestrel-air that says
@@ -94,15 +94,7 @@ enum Cmd : uint8_t {
     CMD_KA_EARLY_STRIP_FRAC = 0x46, // u32 per mille: how far into each strip the encoder starts on it
                                   // (0: off, else 550..850) - kestrel-air that says earlyfrac=1
                                   // in its info; a change recreates the encoder channel
-    CMD_KA_GENLOCK        = 0x47,  // s32 LE us: genlock phase error, + = the air camera's frame starts
-                                  // late relative to the ground panel's vblank - kestrel-air that says
-                                  // genlock=1 in its info; sent at most once a second. 0x47, not
-                                  // 0x45: upstream's Anti-Flicker took 0x45, and ours was there first
-                                  // only in our fork - see the renumber note in ar8030_link.hpp.
-    CMD_KA_TDD_PHASE      = 0x48,  // u8: N3 on (1) or off (0) - trim the camera's VBLANK so the last
-                                  // strip of a picture leaves the encoder just before a TDD video
-                                  // slot opens - kestrel-air that says tddphase=1 in its info.
-                                  // 0x48 is the next free command (0x40..0x47 are taken).
+    // 0x47 genlock, 0x48 tdd-phase: deleted run96, wire codes reserved.
     CMD_KA_RING_CAP       = 0x49,  // u32 ms: the age cap on the air unit's packet ring (0: off,
                                   // else 8 or 4) - kestrel-air that says ringcap=1 in its info;
                                   // live, no channel recreate. 0x49 is the next free command
@@ -112,12 +104,7 @@ enum Cmd : uint8_t {
                                   // differ only in the resend cap - kestrel-air that says
                                   // retxcap=1 in its info. 0x4a is the next free command
                                   // (0x40..0x49 are taken).
-    CMD_KA_CAM_LOCK       = 0x4b,  // u8 enable, u32 LE period_q8 (us x 256), u32 LE
-                                  // anchor_low: camera lock's capture-time grid on the
-                                  // air clock - kestrel-air that says camlock=1 in its
-                                  // info (SC231AI only). Re-sent every 2.5 s while on.
-                                  // 0x4b is the next free command (0x40..0x4a taken;
-                                  // upstream's camera lock is 0x46, our Early Strip).
+    // 0x4b cam-lock: deleted run96 ground, wire code reserved.
     CMD_KA_RACE           = 0x4c,  // u8 rung 0/1/2, 0xff off: Race Mode's ladder
                                   // (radio/race_mode.hpp) - kestrel-air that says
                                   // race=1 in its info. Fire-and-forget, refreshed

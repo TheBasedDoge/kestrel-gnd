@@ -2,7 +2,7 @@
 // predicted ticks never measure refresh, extrapolation accuracy,
 // UI-commit phantom removal. Synthetic logic only - bench proof
 // (flip-measured agreement <20 ppm) gates flight.
-#include "display/commit_lead.hpp"
+#include "display/commit_timing.hpp"
 #include "display/panel_period.hpp"
 
 #include <cmath>

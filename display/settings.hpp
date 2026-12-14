@@ -62,17 +62,6 @@ inline constexpr Setting<int> beam_race{"beam_race", 0};
 // 4000 already); the value is
 // remembered while racing and applied when it stops.
 inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
-// Genlock RETIRED (run 25, screen branch deleted run 40): never
-// actuated (VBLANK write path),
-// superseded by Camera Lock; menu row and handler removed, startup
-// forces it off and ignores any stored value. The key stays defined
-// so old settings files load unchanged.
-inline constexpr Setting<int> genlock{"genlock", 0};
-// TDD Phase (N3) RETIRED (run 25, screen branch deleted run 40):
-// measured null; menu row and
-// handler removed, startup forces it off and ignores any stored
-// value. The key stays defined so old settings files load unchanged.
-inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // Fast Settle (DISPLAY > ADVANCED): the clock lock's settle cell
 // (display/clock_lock.hpp). 0 Standard (today's values, the default),
 // 1 Fast (gain 0.02 -> 0.06/s, slew 4/1 -> 40/2 ppm/s, drift cap
@@ -84,7 +73,7 @@ inline constexpr Setting<int> tdd_phase{"tdd_phase", 0};
 // update, no link-up needed.
 inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2};  // run93 SCHED pinned default
 // Commit Lead (DISPLAY > ADVANCED): how long before the vblank the
-// AR9311 screen commits the newest picture, us (display/commit_lead.hpp).
+// AR9311 screen commits the newest picture, us (display/commit_timing.hpp).
 // 2000 is today's lead and the default; 1200 commits 0.8 ms later, and
 // the clock lock - which measures slack to the deadline, vblank less
 // lead - re-centres the phase 0.8 ms later, so pictures wait 0.8 ms
@@ -94,7 +83,7 @@ inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2
 // commit deadline and the next slack sample use the new lead.
 inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // Slack Floor (DISPLAY > ADVANCED): the lowest beam-racing slack target
-// the adaptive walk may step down to, us (display/slack_floor.hpp).
+// the adaptive walk may step down to, us (display/slack_level.hpp).
 // 4000 is today's behaviour and the default - the beam target is 4 ms,
 // loosening to 6 ms on a late flip and tightening back after 60 net
 // clean seconds. A lower floor (3000/2500/2000) permits earned steps
@@ -105,11 +94,11 @@ inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // 540 picture runs). Applies live: raising the
 // floor above the current target raises the target at once; lowering
 // it only permits future step-downs.
-inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
+inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 6000};
 // Span Target (DISPLAY > ADVANCED): derive the beam-racing slack
 // target from the measured strip-span distribution,
 // clamp(span_p95 - 4 ms, 4, 8) ms, raising the adaptive walk's level
-// when the span demands it (display/span_target.hpp). 0 is today's
+// when the span demands it (display/tear_fallback.hpp). 0 is today's
 // behaviour and the default - the walk's 4/6 ms levels exactly. At
 // 1080p span 10-11.6 ms the derived target is ~7.5-8 ms: up to
 // +2 ms over the loosened 6 ms, bought back by not alternating into
@@ -119,7 +108,7 @@ inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 4000};
 inline constexpr Setting<int> span_target{"span_target", 0};
 // Phase Target (DISPLAY > ADVANCED, run 29): TEAR front-buffer
 // mode only - a dial on the beam target, -6..+8 ms in 1 ms
-// steps (display/span_target.hpp point 3). 0 is today's
+// steps (display/tear_fallback.hpp point 3). 0 is today's
 // behaviour and the default; positive phases strip 0 earlier
 // (pic margin up ~1 ms/step, latency up with it), negative
 // later (latency down, margin down). Aim: margin p50 +3..+5 ms.
@@ -152,7 +141,7 @@ inline constexpr Setting<int> estimator_mode{"estimator_mode", 0};
 // Tear Fallback (DISPLAY > ADVANCED, run 32): the degraded
 // fallback that suspends beam racing into whole-picture timing
 // for the hold after 2 consecutive bad seconds (severe tears
-// over budget, display/span_target.hpp point 4). 1 ON is
+// over budget, display/tear_fallback.hpp point 4). 1 ON is
 // today's behaviour and the default. 0 OFF never suspends -
 // TEAR stays front-buffer however deep the severe tears run,
 // and switching OFF mid-hold restores racing within a second;
@@ -169,15 +158,6 @@ inline constexpr Setting<int> tear_fallback{"tear_fallback", 1};
 // while up, so OFF is always recoverable and never a flight
 // mode. Applies live.
 inline constexpr Setting<int> osd_overlay{"osd_overlay", 1};
-// Camera Lock (DISPLAY > ADVANCED): the air unit's camera held on a
-// capture-time grid this screen sends (display/cam_lock.hpp), trimming
-// its frame length instead of the panel chasing it. Off by default -
-// today's behaviour exactly. Needs a kestrel-air air unit that says
-// camlock=1 (SC231AI only). While it holds, the panel trim freezes,
-// genlock/N3 stand down (exactly one VTS owner), and Slack Floor
-// steps shift the grid anchor; if the median slack is not in band by
-// 15 s the panel lock resumes on its own.
-inline constexpr Setting<int> cam_lock{"cam_lock", 0};
 // VSync (atomic commits) or not; no display at all (benchmarks).
 inline constexpr Setting<bool> vsync{"vsync", false};
 inline constexpr Setting<bool> no_display{"no_display", false};

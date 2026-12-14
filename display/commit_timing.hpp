@@ -1,7 +1,7 @@
 #pragma once
 // The AR9311 screen's commit timing (display/ar9311_screen.cpp), as pure
 // functions so the deadline/slack arithmetic is tested without a display
-// (tools/test/commit_lead_test.cpp).
+// (tools/test/commit_timing_test.cpp).
 //
 // One commit a frame, commit_lead_us before the vblank it is for, with
 // the newest picture and UI: a commit is applied at the next vblank (one
@@ -39,14 +39,10 @@ namespace display {
 // value must not run the commit at an unadvertised lead, least of all
 // one at or under the cliff.
 inline constexpr uint64_t kCommitLeadDefaultUs = 2000;
-inline constexpr uint64_t kCommitLeadShortUs = 1200;
 // A commit made less than this long before the vblank lands on the one
 // after (measured on this screen: 0.8 ms before still landed on it).
 inline constexpr uint64_t kCommitCliffUs = 800;
 
-inline bool valid_commit_lead_us(uint64_t lead_us) {
-    return lead_us == kCommitLeadDefaultUs || lead_us == kCommitLeadShortUs;
-}
 
 // When the next commit goes: the coming vblank less the lead. 0 (now)
 // without a vblank to go by.

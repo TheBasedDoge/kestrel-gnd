@@ -11,7 +11,7 @@
 #include "display/osd_overlay.hpp"
 #include "dvr/format_card.hpp"
 #include "display/settings.hpp"
-#include "display/span_target.hpp"
+#include "display/tear_fallback.hpp"
 #include "base/prune88.hpp"
 #include "base/codec_clock_split.hpp"
 #include "hal/decode_defer.hpp"
@@ -310,7 +310,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
           settings.set(display::setting::slack_floor_us, 6000);
           const bool flushed=settings.flush();
           bool gone=true; for(const char* k:kScrub) gone=gone&&!settings.has_key(k);
-          printf("run93 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit rollback-safe%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
+          printf("run96 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit (pre-run95 rollback validator ignores 6000, walk resurrects - stated, old binary cannot be fixed)%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
         }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
@@ -343,7 +343,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
                settings.get(hud::setting::hud_debug)?"ON":"OFF",
                settings.get(hud::setting::hud_debug)?"enabled":"disabled");
-        o.link.tdd_phase=0;  // TDD Phase retired (run 25): stored value ignored
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
         o.link.tx_power_mw=o.link.tx_power_want_mw=settings.get(radio::setting::tx_power_mw);
@@ -393,18 +392,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Slack target (saved setting; /tmp/kestrel-screenlock-target-us
         // overrides it while present, display/ar9311_screen.cpp).
         receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
-        // Genlock and TDD Phase/N3 retired (run 25, menu pruned;
-        // screen branches deleted run 40): genlock never actuated
-        // (VBLANK write path), TDD Phase measured null, Camera Lock
-        // supersedes both. Stored values are ignored, not migrated.
-        // The setting keys and radio commands stay for mixed-version
-        // rollback - the link still commands TDD Phase off (o.link
-        // .tdd_phase = 0 above) when an air unit says it takes it.
-        // Camera Lock (saved setting, default off): the camera held on
-        // this screen's grid. Its sender is wired once the link exists,
-        // below; the screen sends the grid from its per-second tick.
-        if(settings.get(display::setting::cam_lock)!=0){settings.set(display::setting::cam_lock,0);settings.flush();printf("display: camera lock pruned - stored ON ignored/rewritten OFF (run 83)\n");}
-        receiver.screen->set_cam_lock(false);
+        // Genlock/TDD/Camera Lock deleted run96 (keys scrubbed above).
         // Fast Settle (saved setting): the clock lock's trim-step retune.
         // Applies live - the running lock picks it up at its next
         // one-second update - and a fresh lock keeps it (the screen
@@ -508,9 +496,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Camera Lock's grid goes from the screen thread to the air
         // unit; request_setting only queues it for the radio thread:
         // engage, target shifts, the 2.5 s re-send, and disable.
-        receiver.screen->set_cam_lock_sender([&link](bool en, uint32_t pq, uint32_t al) {
-            link.request_cam_lock(en, pq, al);
-        });
         link.add_video_sink(&recording_sink);
         for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
@@ -611,10 +596,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         model.backend.service.hardware_delegated = false;
         model.backend.vrx.freshness_us = 6000000; // native full radio poll is every three seconds
         try { model.set_preferences(kestrel_ui::load_preferences(o.preferences)); }
-        model.set_setting("debug", settings.get(hud::setting::hud_debug) ? 1 : 0);  // one store
         catch(const std::exception& error) {
             fprintf(stderr,"preferences: %s; starting with defaults\n",error.what());
         }
+        { auto prefs = model.preferences(); prefs.debug = settings.get(hud::setting::hud_debug); model.set_preferences(prefs); }  // one store
         kestrel_ui::Controller controller(model);
         ascent::RegionMenu region_menu;
         ascent::ChannelMenu channel_menu(radio_model.radio());
@@ -723,9 +708,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string(us == 4000 ? "Slack target 4 ms" : "Slack target 7 ms");
             }
             if(id=="cam_lock") {
-                settings.set(display::setting::cam_lock,0); settings.flush();
-                receiver.screen->set_cam_lock(false);
-                return std::string("Camera Lock pruned/off - CURRENT+SCHED is the one phase owner");
+                return std::string("Camera Lock deleted run96 - CURRENT+SCHED is the one phase owner");
             }
             if(id=="fast_settle") {
                 // Run96 pinned SCHED: STANDARD/FAST live flip
@@ -1183,9 +1166,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             cam_lock_control.enabled=false;
             cam_lock_control.value=0;
             // Truthful ON: a tripped fallback guard shows FALLBACK, not ON.
-            cam_lock_control.text="PRUNED";
-            cam_lock_control.choices={{0,"PRUNED"}};
-            cam_lock_control.reason="Pruned run 83: CURRENT+SCHED one phase owner.";
+            cam_lock_control.text="DELETED";
+            cam_lock_control.choices={{0,"DELETED"}};
+            cam_lock_control.reason="Deleted run96: ground sender removed, CURRENT+SCHED one phase owner.";
             auto& fast_settle_control=model.backend.controls["fast_settle"];
             fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
             { const int v=settings.get(display::setting::clock_lock_fast_settle);

@@ -1,6 +1,6 @@
 // Run 92: slack tightening walk deleted. Constant 6 ms level,
 // safety loosening only, clean seconds earn nothing.
-#include "display/slack_floor.hpp"
+#include "display/slack_level.hpp"
 #include <cstdio>
 namespace { int failures=0;
 #define CHECK(c,...) do{if(!(c)){++failures;std::printf("FAIL %d: ",__LINE__);std::printf(__VA_ARGS__);std::printf("\n");}}while(0)
@@ -15,6 +15,6 @@ int main(){
  sf.suspended(2000); CHECK(sf.level_us()==6000,"suspended level %.0f",sf.level_us());
  sf.fresh_start(); CHECK(sf.level_us()==6000,"fresh level %.0f",sf.level_us());
  sf.raise_to(6000); CHECK(sf.level_us()==6000,"raise level %.0f",sf.level_us());
- std::printf(failures?"slack_floor_test FAILED %d\n":"slack_floor_test ok\n",failures);
+ std::printf(failures?"slack_level_test FAILED %d\n":"slack_level_test ok\n",failures);
  return failures?1:0;
 }

@@ -45,16 +45,16 @@ class PlaneScreen : public hal::FrameSink {
     virtual void set_settle_mode(int) {}
     // Commit Lead (Ar9311Screen only): how long before the vblank the
     // screen commits, us - 2000 (the default) or 1200
-    // (display/commit_lead.hpp). Applies live; other screens ignore it.
+    // (display/commit_timing.hpp). Applies live; other screens ignore it.
     virtual void set_commit_lead_us(int) {}
     // Slack Floor (Ar9311Screen only): the lowest adaptive beam slack
     // target, us - 4000 (the default, today's behaviour), 3000, 2500
-    // or 2000 (display/slack_floor.hpp). Applies live; other screens
+    // or 2000 (display/slack_level.hpp). Applies live; other screens
     // ignore it.
     virtual void set_slack_floor_us(int) {}
     // Phase Target (Ar9311Screen only): TEAR front-buffer mode
     // only, beam target dial -6..+8 ms in 1 ms steps
-    // (display/span_target.hpp). 0 is today's target, +3 the
+    // (display/tear_fallback.hpp). 0 is today's target, +3 the
     // old Front Phase toggle ON. Applies live; other screens
     // ignore it.
     virtual void set_phase_target_ms(int) {}
@@ -95,15 +95,6 @@ class PlaneScreen : public hal::FrameSink {
     // earned step-downs. Other screens ignore both.
     virtual void set_race_slack_raise_us(int) {}
     virtual void set_degraded_hold_s(int) {}
-    // Camera Lock (Ar9311Screen only): the air unit's camera held on a
-    // capture-time grid this screen sends (display/cam_lock.hpp). The
-    // sender carries the grid (enable, period us x 256, anchor low 32
-    // bits on the air clock) to the air unit; the screen calls it on
-    // its own thread. cam_lock_fallback: the guard tripped and the
-    // panel lock resumed - the menu shows it, so ON never lies.
-    virtual void set_cam_lock(bool) {}
-    virtual void set_cam_lock_sender(std::function<void(bool, uint32_t, uint32_t)>) {}
-    virtual bool cam_lock_fallback() const { return false; }
     virtual std::string phase_status() const { return ""; } // run83 AUTO block/banding, loud
     struct VideoStats {
         uint64_t stamp_us = 0;
