@@ -74,6 +74,9 @@ struct StripPhaseStats {
         double worst_us = 0;
         int worst_strip = -1;
         bool boundary = false;
+        double phase_us[kStrips] = {};
+        bool have[kStrips] = {};
+        int expected = 0;
     };
     // One picture: rows/done per strip (done 0 = missing), expected
     // = strips the picture had (2..4 judged; anything else counted
@@ -83,7 +86,7 @@ struct StripPhaseStats {
                         uint32_t source_height, uint32_t panel_height,
                         double row_time_us, double refresh_us = 16667.0,
                         bool front_mode = true) {
-        Picture pic;
+        Picture pic; pic.expected = expected;
         ++pictures;
         if (expected < 1 || expected > kStrips) { ++invalid; return pic; }
         double ph[kStrips];
@@ -113,6 +116,7 @@ struct StripPhaseStats {
             if (have[i]) {
                 const double v = ph[i] - unwrap;
                 phase[i].push_back(v);
+                pic.phase_us[i] = v; pic.have[i] = true;
                 if (!pic.judged || v < pic.worst_us) {
                     pic.worst_us = v;
                     pic.worst_strip = i;

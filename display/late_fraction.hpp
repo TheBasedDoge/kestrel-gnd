@@ -65,6 +65,8 @@ struct LateFraction {
         int64_t sec = -1;
         uint16_t hist[kBins] = {};
         unsigned adopted = 0, superseded = 0, boundary = 0, missing = 0;
+        uint16_t strip_hist[kBins] = {};
+        unsigned strip_n = 0, strip_missing = 0;
         unsigned late_adopted = 0;
         double depth_sum_us = 0;  // sum of -worst over late adopted
     };
@@ -85,6 +87,16 @@ struct LateFraction {
     }
     // Early shown, whole never adopted before the next picture:
     // counted late (see header).
+    // Per-strip phase (capture-row beam reach - decode done):
+    // population all strips, missing strip counts late floor.
+    void add_strip(double t_s, double phase_us, bool have) {
+        Bucket& b = bucket_for(t_s);
+        if (!have) { ++b.strip_missing; return; }
+        int bin = int((phase_us - kBinLoUs) / kBinWidthUs);
+        if (bin < 0) bin = 0;
+        if (bin >= kBins) bin = kBins - 1;
+        ++b.strip_hist[bin]; ++b.strip_n;
+    }
     void add_superseded(double t_s) { ++bucket_for(t_s).superseded; }
     // Run93 denominator reconciliation: unjudged/boundary-invalid/
     // stranded pictures count missing AND late (conservative),
@@ -115,6 +127,9 @@ struct LateFraction {
         // Would-be offset per candidate (+ = capture earlier /
         // more slack, us relative to today's operating point).
         double raw_offset_us[4] = {};
+        unsigned strip_total = 0, strip_n = 0, strip_missing = 0;
+        double strip_raw_offset_us[4] = {};
+        double strip_quantile_us[4] = {};
         bool raw_clamped[4] = {};
         bool raw_valid[4] = {};
     };
@@ -122,13 +137,15 @@ struct LateFraction {
     Window window(double now_s, int window_s) const {
         Window w;
         uint32_t hist[kBins] = {};
+        uint32_t strip_hist[kBins] = {};
         double depth_sum = 0;
         unsigned late_adopted = 0;
         for (const auto& b : buckets_) {
             if (b.sec < 0) continue;
             const double age = now_s - double(b.sec);
             if (age < 0 || age >= window_s) continue;
-            for (int i = 0; i < kBins; ++i) hist[i] += b.hist[i];
+            for (int i = 0; i < kBins; ++i) { hist[i] += b.hist[i]; strip_hist[i] += b.strip_hist[i]; }
+            w.strip_n += b.strip_n; w.strip_missing += b.strip_missing;
             w.adopted += b.adopted;
             w.superseded += b.superseded;
             w.missing += b.missing;
@@ -137,6 +154,17 @@ struct LateFraction {
             depth_sum += b.depth_sum_us;
         }
         w.total = w.adopted + w.superseded + w.missing;
+        w.strip_total = w.strip_n + w.strip_missing;
+        for (int c = 0; c < 4; ++c) {
+            if (!w.strip_n) continue;
+            const double p = (kCandidates[c] * double(w.strip_total) -
+                              double(w.strip_missing)) / double(w.strip_n);
+            if (p <= 0) { w.strip_raw_offset_us[c] = kOffsetClampHiUs; continue; }
+            if (p >= 1) { w.strip_raw_offset_us[c] = kOffsetClampLoUs; continue; }
+            w.strip_quantile_us[c] = phase_quantile(strip_hist, w.strip_n, p);
+            w.strip_raw_offset_us[c] = std::clamp(-w.strip_quantile_us[c],
+                                                  kOffsetClampLoUs, kOffsetClampHiUs);
+        }
         w.late = late_adopted + w.superseded + w.missing;
         w.fill = window_s > 0 ? double(w.total) / (60.0 * window_s) : 0;
         // Invalid when the window is mostly degraded/link-down

@@ -66,6 +66,12 @@ struct LateTarget {
         unsigned severe_win = 0;
         double repeat_pct = 0;
         double pacing_sd_us = 0;
+        // Run95 quantile fit (10s window, update tick 5s):
+        // raw shift needed from current offset, all strips.
+        bool fit_valid = false;
+        double fit_raw_offset_us = 0;
+        double fit_quantile_us = 0;
+        unsigned fit_n = 0;
     };
     struct Output {
         State state = State::Off;
@@ -114,7 +120,7 @@ struct LateTarget {
         if (disarm_ramp_) return disarm("watchdog-ramp");
         // Watchdog: late far above target while offset went
         // toward less slack = sign/fighting failure.
-        if (in.window_valid && in.fill >= kMinFill &&
+        if (!in.fit_valid && in.window_valid && in.fill >= kMinFill &&
             in.late_frac > target + 0.02 && offset_us_ < 0)
             return disarm("late>+2pp-with-negative-offset");
         // Severe/repeat log-only: no target kickback.
@@ -136,6 +142,31 @@ struct LateTarget {
         if (!in.window_valid) return hold("window-invalid");
         if (in.fill < kMinFill) return hold("window-filling");
         was_holding_ = false;
+        if (in.fit_valid && in.fit_n >= 600) {
+            // Direct quantile setpoint: desired total offset =
+            // current + raw shift - in-flight already applied
+            // inside fit window (anti-windup accounting).
+            if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
+                in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 10.0);
+            last_tick_s_ = in.now_s;
+            const double desired = std::clamp(
+                offset_us_ + in.fit_raw_offset_us - in_flight_us_,
+                -kOffsetClampUs, kOffsetClampUs);
+            const double want_delta = desired - offset_us_;
+            if (std::fabs(want_delta) <= 100.0) {
+                out.state = State::Deadband; out.offset_us = offset_us_;
+                return out;
+            }
+            // Asymmetric: raise delay 1000/5s, tighten 500/5s.
+            const double delta = std::clamp(want_delta, -500.0, 1000.0);
+            offset_us_ += delta;
+            in_flight_us_ += delta;
+            out.delta_us = delta; out.offset_us = offset_us_;
+            out.state = std::fabs(offset_us_) >= kOffsetClampUs
+                ? State::Clamped : State::Slewing;
+            if (out.state == State::Clamped) ++clamp_hits_;
+            return out;
+        }
         if (std::fabs(out.error_pp) <= out.deadband_pp) {
             out.state = State::Deadband; clamp_ticks_ = 0;
             return out;

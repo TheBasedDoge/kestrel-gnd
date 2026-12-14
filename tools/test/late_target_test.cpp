@@ -108,6 +108,18 @@ int main() {
             in.inner_settled=true; lf.tick(in);}
         CHECK(lf.mode_pct()==2, "disturbance freeze disarmed");
     }
+    {   // Run95 quantile direct: fit10s raw -2600, update5s
+        // asymmetric tighten 500/tick, in-flight accounting.
+        LateTarget lt; lt.set_mode(1);
+        double t=0;
+        for(int i=0;i<8;++i){auto in=good();in.now_s=t;t+=5;
+            in.fit_valid=true;in.fit_n=2400;in.fit_quantile_us=2600;
+            in.fit_raw_offset_us = in.now_s<10?-2600:in.now_s<20?-1100:-100;
+            auto o=lt.tick(in);
+            std::printf("quantile t%.0f offset %.0f delta %.0f\n",in.now_s,o.offset_us,o.delta_us);}
+        CHECK(lt.offset_us() < -2000, "quantile travel pack seconds");
+    }
+
     if (fails) { std::printf("%d fails\n", fails); return 1; }
     std::printf("late_target_test PASS\n");
     return 0;

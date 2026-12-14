@@ -1662,6 +1662,23 @@ class Ar9311Screen final : public PlaneScreen {
                     lin.severe_win = severe_win_;
                     lin.repeat_pct = repeat_pct;
                     lin.pacing_sd_us = pacing.sd_us;
+                    {   // Fit 10s quantile, update tick 5s (Alex).
+                        const auto lw10 = late_.window(now_s, 10);
+                        const int ci = display::late_target_candidate_index(
+                            late_target_.mode_pct());
+                        if (ci >= 0 && lw10.strip_n >= 600) {
+                            lin.fit_valid = true;
+                            lin.fit_raw_offset_us = lw10.strip_raw_offset_us[ci];
+                            lin.fit_quantile_us = lw10.strip_quantile_us[ci];
+                            lin.fit_n = lw10.strip_total;
+                            lin.window_valid = true;
+                            lin.fill = std::max(lin.fill, 0.5);
+                        }
+                        printf("late fit: mode %d%% quantile %+.0f us raw %+.0f us n %u strips %u missing %u update5s fit10s\n",
+                               late_target_.mode_pct(), lin.fit_quantile_us,
+                               lin.fit_raw_offset_us, lin.fit_n,
+                               lw10.strip_n, lw10.strip_missing);
+                    }
                     lout = late_target_.tick(lin);
                     // Freeze discards window (run92): entering
                     // holding from actuating segments samples so
@@ -2673,6 +2690,10 @@ class Ar9311Screen final : public PlaneScreen {
                                 late_.add_adopted(
                                     double(frame->dec_end_ts) / 1e6,
                                     pic.worst_us, pic.boundary);
+                                for (int si = 0; si < pic.expected; ++si)
+                                    late_.add_strip(
+                                        double(frame->dec_end_ts) / 1e6,
+                                        pic.phase_us[si], pic.have[si]);
                                 if (last_vblank_us_ &&
                                     frame->dec_end_ts > last_vblank_us_ &&
                                     frame->dec_end_ts - last_vblank_us_ >
