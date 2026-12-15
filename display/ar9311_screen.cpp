@@ -788,7 +788,9 @@ class Ar9311Screen final : public PlaneScreen {
         if (!clock_lock_on_ || now < lock_next_us_) return;
         lock_next_us_ = now + 1000000;
         apply_late_pending(now, true);
+        bool late_segment_reset_this_second = false;
         if (late_segment_pending_.exchange(false)) {
+            late_segment_reset_this_second = true;
             late_.segment_reset(display::LateFraction::ResetReason::Config);
             if (pending_early_pts_)
                 late_.add_missing(double(now) / 1e6, late_.expected_strips());
@@ -878,7 +880,9 @@ class Ar9311Screen final : public PlaneScreen {
         // history, late-fraction buckets) and re-acquire SCHED,
         // or old geometry state holds the new one at the wrong
         // phase indefinitely (run 82 MILD switch).
+        bool config_reset_this_second = false;
         if (const int cfgmask = config_pending_.exchange(0)) {
+            config_reset_this_second = true;
             const int cfg = __builtin_ctz(unsigned(cfgmask)) + 1;
             clock_lock_.note_config_change();
             capture_fit_.segment();  // config: populations clear
@@ -942,6 +946,27 @@ class Ar9311Screen final : public PlaneScreen {
         }
         const double median = display::circular_median_slack_us(
             slacks, P, clock_lock_.target_us());  // target+-P/2, wrap-split safe
+        // Run100 lock-offset sample (Alex): median slack minus
+        // the commanded target live during this judged second
+        // (read before the composition below moves it), fed
+        // only on seconds matching the strip population's
+        // conditions - TEAR racing, not degraded. Transition
+        // seconds feed too: their strip pictures are in the
+        // buckets, and pairing beats qualification here or
+        // the priced level biases one way after every
+        // degraded restore (adversarial review). Skipped only
+        // on segment/config-reset seconds, where the median
+        // describes the pre-reset regime the buckets just
+        // discarded. Timestamped at the judged second's
+        // midpoint so the bucket aligns with the strip
+        // pictures judged in it. The Late residual subtracts
+        // the window average, making Late independent of
+        // lock parking offset.
+        if (beam_tear_.load() && racing_live() &&
+            !config_reset_this_second &&
+            !late_segment_reset_this_second)
+            late_.add_lock_offset(double(now) / 1e6 - 0.5,
+                                  median - clock_lock_.target_us());
         // Slack percentiles (p01/p05/p95 in the log line) are
         // margin/distribution logging only (Alex: percentiles
         // for margin, not SCHED) - never fed to the lock.
@@ -1501,16 +1526,31 @@ class Ar9311Screen final : public PlaneScreen {
                             lin.fit_quantile_us =
                                 lw10.residual_quantile_us[ci];
                             lin.fit_n = lw10.strip_n;
+                            lin.fit_lock_offset_n = lw10.lock_offset_n;
                             lin.fit_missing_frac = lw10.strip_missing_frac;
                             lin.fit_fill = lw10.strip_fill;
                         }
-                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-err %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d update5s fit10s residual fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
+                        // Run100: the old lock error field (just
+                        // -worst-median, misleading) replaced by
+                        // lock-offset (avg median slack -
+                        // commanded target), its second count,
+                        // and priced-level = worst-median -
+                        // lock-offset. NaN when undefined, never
+                        // a faked zero.
+                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-offset %+.0f lock-n %u priced-level %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d update5s fit10s residual fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
                                late_target_.mode_pct(),
-                               have_fit ? lw10.residual_quantile_us[shadow_ci] : 0.0,
-                               lw10.lock_worst_median_us,
-                               -lw10.lock_worst_median_us,
-                               have_fit ? lw10.residual_raw_offset_us[shadow_ci] : 0.0,
-                               have_fit ? lw10.strip_quantile_us[shadow_ci] : 0.0,
+                               have_fit ? lw10.residual_quantile_us[shadow_ci] : std::nan(""),
+                               have_fit ? lw10.lock_worst_median_us
+                                        : std::nan(""),
+                               lw10.lock_offset_valid ? lw10.lock_offset_us
+                                                      : std::nan(""),
+                               lw10.lock_offset_n,
+                               have_fit && lw10.lock_offset_valid
+                                   ? lw10.priced_level_us : std::nan(""),
+                               have_fit && lw10.lock_offset_valid
+                                   ? lw10.residual_raw_offset_us[shadow_ci]
+                                   : std::nan(""),
+                               have_fit ? lw10.strip_quantile_us[shadow_ci] : std::nan(""),
                                lw10.strip_n, lw10.strip_total,
                                lw10.strip_missing, lw10.strip_missing_frac,
                                lw10.strip_fill,

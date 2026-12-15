@@ -69,6 +69,13 @@ struct LateFraction {
         uint16_t strip_hist_by[4][kBins] = {};  // run96 per-strip
         unsigned strip_n_by[4] = {};
         unsigned strip_n = 0, strip_missing = 0;
+        // Run100 lock offset: per-judged-second samples of
+        // (median slack - commanded target), stored in the
+        // same buckets as the strip population so window()
+        // averages exactly the seconds it already sums and
+        // segment_reset clears both together.
+        double lock_offset_sum_us = 0;
+        unsigned lock_offset_n = 0;
         unsigned late_adopted = 0;
         double depth_sum_us = 0;  // sum of -worst over late adopted
     };
@@ -105,6 +112,20 @@ struct LateFraction {
     // Run96 denominator: EVERY source picture contributes strip
     // slots. Superseded/missing/slices-missing/stranded pictures
     // add missing strips (=late floor), never vanish.
+    // Run100 (Alex): lock offset sample for one judged
+    // second, median slack minus the commanded target live
+    // that second. The residual fit subtracts the window
+    // average of these from the worst-strip median, so Late
+    // prices the jitter tail relative to the commanded
+    // target, independent of where the lock actually parked:
+    // a lock shift of +delta moves the worst median and this
+    // offset by the same +delta and cancels. One sample per
+    // judged second, equal weight per second.
+    void add_lock_offset(double t_s, double offset_us) {
+        Bucket& b = bucket_for(t_s);
+        b.lock_offset_sum_us += offset_us;
+        ++b.lock_offset_n;
+    }
     void add_missing_strips(double t_s, int strips) {
         if (strips > 0) bucket_for(t_s).strip_missing += unsigned(strips);
     }
@@ -154,12 +175,28 @@ struct LateFraction {
         double strip_median_us = 0;
         // Run96 capture-residual decomposition: per-strip
         // median-subtracted jitter quantile + worst-strip
-        // median (lock/geometry level) separately.
+        // median (lock/geometry level) separately. Run100:
+        // the worst-strip median enters net of the lock
+        // offset (avg median slack - commanded target over
+        // the window), so the fit is independent of lock
+        // parking error.
         double strip_median_by_us[4] = {};
         unsigned strip_n_by[4] = {};
         double residual_quantile_us[4] = {};
         double residual_raw_offset_us[4] = {};
         double lock_worst_median_us = 0;
+        // Run100: window average of per-judged-second
+        // (median slack - commanded target), equal weight
+        // per second-bucket. lock_offset_n counts seconds
+        // with a sample; valid=false (n=0) means the offset
+        // is undefined, never a faked zero - the fit holds
+        // loud instead of pricing on the old definition.
+        // priced_level_us = worst median - lock offset, the
+        // level Late actually prices.
+        double lock_offset_us = 0;
+        unsigned lock_offset_n = 0;
+        bool lock_offset_valid = false;
+        double priced_level_us = 0;
         int worst_strip = -1;  // run99 log identity
         double strip_missing_frac = 0;
         double strip_fill = 0;  // strip_total / expected slots
@@ -175,6 +212,7 @@ struct LateFraction {
         uint32_t strip_hist_by[4][kBins] = {};
         double depth_sum = 0;
         unsigned late_adopted = 0;
+        double lock_offset_bucket_mean_sum = 0;
         for (const auto& b : buckets_) {
             if (b.sec < 0) continue;
             const double age = now_s - double(b.sec);
@@ -190,6 +228,13 @@ struct LateFraction {
             w.superseded += b.superseded;
             w.missing += b.missing;
             w.boundary += b.boundary;
+            if (b.lock_offset_n) {
+                // Equal weight per second, even if a bucket
+                // somehow took two samples.
+                lock_offset_bucket_mean_sum +=
+                    b.lock_offset_sum_us / b.lock_offset_n;
+                ++w.lock_offset_n;
+            }
             late_adopted += b.late_adopted;
             depth_sum += b.depth_sum_us;
         }
@@ -200,6 +245,11 @@ struct LateFraction {
         w.strip_fill = window_s > 0
             ? double(w.strip_total) /
                   (60.0 * window_s * expected_strips_) : 0;
+        if (w.lock_offset_n) {
+            w.lock_offset_us = lock_offset_bucket_mean_sum /
+                               double(w.lock_offset_n);
+            w.lock_offset_valid = true;
+        }
         if (w.strip_n) w.strip_median_us = phase_quantile(strip_hist, w.strip_n, 0.5);
         {
             bool have_worst = false;
@@ -223,6 +273,14 @@ struct LateFraction {
                     }
                 }
             }
+            // Run100: price the worst-strip level net of the
+            // lock's parking offset. Sign: lock parks +delta
+            // high => worst median +delta and lock offset
+            // +delta, difference unchanged, raw invariant.
+            // The opposite sign would double-count (-2delta).
+            if (have_worst)
+                w.priced_level_us = w.lock_worst_median_us -
+                                    w.lock_offset_us;
             for (int c = 0; c < 4; ++c) {
                 if (!resid_n || !have_worst) continue;
                 const double pp = (kCandidates[c] * double(w.strip_total) -
@@ -241,7 +299,7 @@ struct LateFraction {
                 w.residual_quantile_us[c] =
                     phase_quantile(resid_hist, resid_n, pp);
                 w.residual_raw_offset_us[c] = std::clamp(
-                    -(w.lock_worst_median_us + w.residual_quantile_us[c]),
+                    -(w.priced_level_us + w.residual_quantile_us[c]),
                     kOffsetClampLoUs, kOffsetClampHiUs);
             }
         }

@@ -37,6 +37,11 @@ struct LateTarget {
     static constexpr double kGainLowerUsPerPpTick = 200.0;
     static constexpr double kGainRaiseUsPerPpTick = 400.0;
     static constexpr double kMinFill = 0.5;  // 30s evidence, travel in pack
+    // Run100: lock-offset samples must cover at least half
+    // the 10 s fit window (mirrors the fill gate), or one
+    // judged second's L prices ten seconds of strip median
+    // after unjudged-but-feeding seconds.
+    static constexpr unsigned kMinLockOffsetSeconds = 5;
 
     enum class State { Off, Holding, Slewing, Deadband,
                        Clamped, WatchdogDisarm };
@@ -70,6 +75,11 @@ struct LateTarget {
         double fit_raw_offset_us = 0;
         double fit_quantile_us = 0;
         unsigned fit_n = 0;
+        // Run100: judged seconds with a lock-offset sample
+        // in the fit window. Zero means the residual's lock
+        // offset is undefined; the fit holds loud rather
+        // than silently pricing on the pre-run100 definition.
+        unsigned fit_lock_offset_n = 0;
         double fit_missing_frac = 0;  // missing strips / all slots
         double fit_fill = 0;          // slots / expected slots
         const char* inner_hold_reason = "inner-not-settled";
@@ -159,6 +169,8 @@ struct LateTarget {
             if (in.fit_fill < 0.5) return hold("fit-fill-low");
             if (in.fit_missing_frac > 0.10)
                 return hold("fit-missing-heavy");
+            if (in.fit_lock_offset_n < kMinLockOffsetSeconds)
+                return hold("lock-offset-low");
         } else {
             if (!in.window_valid) return hold("window-invalid");
             if (in.fill < kMinFill) return hold("window-filling");

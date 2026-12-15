@@ -16,6 +16,7 @@ static LateTarget::Input good() {
     in.now_s = 100; in.tear_racing = true;
     in.window_valid = true; in.fill = 1.0;
     in.inner_settled=true; in.late_frac=0.05; in.total=3600;
+    in.fit_lock_offset_n=10;  // run100 lock-offset sample present
     return in;
 }
 

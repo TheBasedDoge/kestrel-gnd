@@ -44,6 +44,7 @@ static LateTarget::Input settled_fit(double raw_us) {
     in.fit_valid = true;
     in.fit_raw_offset_us = raw_us;
     in.fit_n = 14400;
+    in.fit_lock_offset_n = 10;  // run100
     in.fit_missing_frac = 0.0;
     in.fit_fill = 1.0;
     return in;
