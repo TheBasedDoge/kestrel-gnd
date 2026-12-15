@@ -72,16 +72,6 @@ inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
 // outside 0..2 clamp to Standard. Applies live at the next one-second
 // update, no link-up needed.
 inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2};  // run93 SCHED pinned default
-// Commit Lead (DISPLAY > ADVANCED): how long before the vblank the
-// AR9311 screen commits the newest picture, us (display/commit_timing.hpp).
-// 2000 is today's lead and the default; 1200 commits 0.8 ms later, and
-// the clock lock - which measures slack to the deadline, vblank less
-// lead - re-centres the phase 0.8 ms later, so pictures wait 0.8 ms
-// less once it has. The margin above the ~0.8 ms cliff (a commit inside
-// it lands on the next vblank) drops from 1.2 ms to 0.4 ms, so a late
-// wake can miss the vblank and repeat a refresh. Applies live: the next
-// commit deadline and the next slack sample use the new lead.
-inline constexpr Setting<int> commit_lead_us{"commit_lead_us", 2000};
 // slack_floor_us: ROLLBACK TOMBSTONE ONLY (run98). The Slack
 // Floor walk/tick is deleted; base beam target is the constant
 // 6 ms (display/tear_fallback.hpp). This key stays explicitly

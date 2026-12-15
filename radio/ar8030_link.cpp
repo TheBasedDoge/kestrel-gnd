@@ -26,7 +26,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_floor_us(cfg.air_floor_us), uplink_(cfg.uplink), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
-      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(codec_clock_split::migrate(cfg.codec_clock).state), codec_clock_air(codec_clock_split::air_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), codec_clock_goggle(codec_clock_split::goggle_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0), air_logs(cfg.air_logs),
+      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(codec_clock_split::migrate(cfg.codec_clock).state), codec_clock_air(codec_clock_split::air_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), codec_clock_goggle(codec_clock_split::goggle_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -112,7 +112,6 @@ void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
     static_assert(std::variant_size_v<Command> == 40, "a new command: carry it out here (and save it in Model::save if it is a setting)");
     if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
-        air_logs = false;  // run96: air logs deleted, never commanded
         (void)a;
     } else if (const auto* a = std::get_if<cmd::CameraSetting>(&c)) {
         request_setting(a->field, a->value);

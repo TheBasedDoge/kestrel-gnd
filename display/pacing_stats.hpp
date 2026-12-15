@@ -44,6 +44,7 @@ class PacingStats {
         double p50_us = -1;
         double p95_us = -1;
         double sd_us = -1;       // population standard deviation
+        double mean_us = -1, max_us = -1;
         unsigned late = 0;       // interval > 1.5 periods
         unsigned burst = 0;      // interval < 0.5 periods
         unsigned gaps = 0;       // discontinuities excluded
@@ -94,6 +95,8 @@ class PacingStats {
             double var = 0;
             for (const double x : intervals_) var += (x - mean) * (x - mean);
             w.sd_us = std::sqrt(var / double(intervals_.size()));
+            w.mean_us = mean;
+            w.max_us = sorted.back();
         }
         intervals_.clear();
         late_ = burst_ = gaps_ = 0;
@@ -116,23 +119,49 @@ class PresentedStats {
   public:
     struct Window {
         unsigned burst = 0, one = 0, two = 0, many = 0, gaps = 0;
+        // Run99 measurement only: presented-interval SD/mean/max.
+        // Buckets alone hide sub-1.5-period judder and phase
+        // sweep; the eye reads this cadence, so log its spread.
+        unsigned n = 0;
+        double mean_us = -1, sd_us = -1, max_us = -1;
     };
     void add_flip(uint64_t stamp_us, double period_us) {
         if (period_us <= 0) { have_prev_ = false; return; }
         if (have_prev_ && stamp_us > prev_us_) {
-            const double k = double(stamp_us - prev_us_) / period_us;
+            const double interval = double(stamp_us - prev_us_);
+            const double k = interval / period_us;
             if (k > 4) ++gaps_;
-            else if (k < 0.5) ++burst_;
-            else if (k < 1.5) ++one_;
-            else if (k < 2.5) ++two_;
-            else ++many_;
+            else {
+                intervals_.push_back(interval);
+                if (k < 0.5) ++burst_;
+                else if (k < 1.5) ++one_;
+                else if (k < 2.5) ++two_;
+                else ++many_;
+            }
         }
         prev_us_ = stamp_us;
         have_prev_ = true;
     }
     void discontinuity() { have_prev_ = false; }
     Window finalize() {
-        Window w{burst_, one_, two_, many_, gaps_};
+        Window w;
+        w.burst = burst_; w.one = one_; w.two = two_;
+        w.many = many_; w.gaps = gaps_;
+        w.n = unsigned(intervals_.size());
+        if (!intervals_.empty()) {
+            double mean = 0, mx = 0;
+            for (const double x : intervals_) {
+                mean += x; mx = std::max(mx, x);
+            }
+            mean /= double(intervals_.size());
+            double var = 0;
+            for (const double x : intervals_)
+                var += (x - mean) * (x - mean);
+            w.mean_us = mean;
+            w.sd_us = std::sqrt(var / double(intervals_.size()));
+            w.max_us = mx;
+        }
+        intervals_.clear();
         burst_ = one_ = two_ = many_ = gaps_ = 0;
         return w;
     }
@@ -140,6 +169,7 @@ class PresentedStats {
   private:
     uint64_t prev_us_ = 0;
     bool have_prev_ = false;
+    std::vector<double> intervals_;
     unsigned burst_ = 0, one_ = 0, two_ = 0, many_ = 0, gaps_ = 0;
 };
 

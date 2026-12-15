@@ -337,7 +337,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
-        o.link.air_logs=false;  // run96: air discards KA_CMD_LOGS, stop claiming/sending
         sd_log::init(settings.get(dvr::setting::dvr_dir));
         sd_log::set_enabled(settings.get(hud::setting::hud_debug));
         printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
@@ -385,12 +384,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             std::weak_ptr<void> front_owner() const override {return screen->front_owner();}
         };
         auto receiver = platform::make_software_receiver(o.platform, codec, &stop);
-        // Beam racing (saved setting: 0 off, 1 gated, 2 tear;
-        // /tmp/kestrel-beamrace overrides it while present,
-        // display/ar9311_screen.cpp).
+        // Beam racing (saved setting: 0 off, 1 gated, 2 tear).
+        // Run99: /tmp override hooks deleted.
         receiver.screen->set_beam_race_mode(settings.get(display::setting::beam_race));
-        // Slack target (saved setting; /tmp/kestrel-screenlock-target-us
-        // overrides it while present, display/ar9311_screen.cpp).
+        // Slack target (saved setting).
         receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
         // Genlock/TDD/Camera Lock deleted run96 (keys scrubbed above).
         // Fast Settle (saved setting): the clock lock's trim-step retune.
@@ -411,8 +408,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // deadline (cliff 0.8 ms). Persisted 1.2 loudly
         // rewritten; lead leaves TEAR slack only when the
         // late-fraction target lands with proven equivalence.
-        {const int stored=settings.get(display::setting::commit_lead_us);if(stored!=2000){settings.set(display::setting::commit_lead_us,2000);settings.flush();printf("display: commit lead stored %d - pruned, rewritten fixed 2000 us (run 87)\n",stored);}}
-        receiver.screen->set_commit_lead_us(2000);
+        // Run99: commit_lead_us key scrubbed above; lead is the fixed internal constant.
         // slack_floor_us: rollback tombstone only (scrub above
         // writes explicit 6000); no consumer, constant 6 ms base.
         // Phase Target: session-only bench override (run 88),
@@ -686,6 +682,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 settings.set(hud::setting::hud_debug,on);
                 const bool flushed=settings.flush();
                 sd_log::set_enabled(on);
+                // Run99: model.debug follows live, not boot-latched.
+                { auto prefs = model.preferences(); prefs.debug = on; model.set_preferences(prefs); }
                 printf("debug info %s: SD log %s flush=%d (air logs not commanded)\n",on?"ON":"OFF",on?"started":"closed",flushed);
                 return std::string(on?"Debug Info ON - SD log started":"Debug Info OFF - SD log closed");
             }
@@ -704,9 +702,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_slack_target_us(double(us));
                 return std::string(us == 4000 ? "Slack target 4 ms" : "Slack target 7 ms");
             }
-            if(id=="cam_lock") {
-                return std::string("Camera Lock deleted run96 - CURRENT+SCHED is the one phase owner");
-            }
             if(id=="fast_settle") {
                 // Run96 pinned SCHED: STANDARD/FAST live flip
                 // froze Late and drifted; refuse loudly.
@@ -716,12 +711,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string(value == 2
                     ? "Fast settle SCHED pinned - scheduled acquisition, 45 s long-fit TRACK update 5 s"
                     : "Fast settle SCHED pinned - STANDARD/FAST deleted as live choices (run96), stored SCHED");
-            }
-            if(id=="commit_lead") {
-                settings.set(display::setting::commit_lead_us, 2000);
-                settings.flush();
-                receiver.screen->set_commit_lead_us(2000);
-                return std::string("Commit lead fixed 2.0 ms internal (run 87 prune; TEAR phase geometry, gated/UI deadline)");
             }
             if(id=="slack_floor" || id=="span_target" || id=="phase_auto") {
                 return std::string("Deleted: Slack Floor walk/tick gone run98, constant 6.0 ms base, Span/AUTO pricing gone");
@@ -736,7 +725,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     printf("display: late target armed %d%% - manual Phase forced 0 loud, mutually exclusive (run 90)\n", value);
                 }
                 receiver.screen->set_late_target_pct(value);
-                return std::string(value == 0 ? "Late target OFF RUNNING - offset step noted to lock model"
+                // Run99: toast claims RUNNING only after verifying
+                // the controller actually consumed the command.
+                const int running = receiver.screen->late_target_pct();
+                if (running != value)
+                    return std::string("Late target COMMANDED ") +
+                        std::to_string(value) + "% != RUNNING " +
+                        std::to_string(running) +
+                        "% - WIRING FAULT, check log";
+                return std::string(value == 0 ? "Late target OFF RUNNING - offset step noted at composition"
                     : "Late target " + std::to_string(value) + "% ARMED RUNNING session-only residual-quantile, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
             }
             if(id=="phase_target") {
@@ -879,7 +876,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             const std::string applied =
                 controls.apply(id,value,kestrel_ui::monotonic_us());
             if (id=="Video Mode") receiver.screen->note_pipeline_config_change(1);
-            else if (id=="Codec Clock") receiver.screen->note_pipeline_config_change(2);
+            else if (id=="Codec Clock") {
+                codec_clock_split::thermal_reverted().store(false);
+                receiver.screen->note_pipeline_config_change(2);
+            }
             else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
             else if (id=="Early Strip") receiver.screen->note_pipeline_config_change(4);
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
@@ -1044,7 +1044,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 // its encoder; base/thermal_soak.hpp, run 45).
                 {
                     static ThermalSoak soak;
-                    const int cc_cmd=codec_clock_split::goggle_mhz(codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                    // Run99: goggle-600 is session-only, so the
+                    // thermal watch reads the commanded session
+                    // MHz, not only the persisted downgrade.
+                    const int cc_cmd=std::max(
+                        codec_clock_split::goggle_mhz(codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state),
+                        decode_defer::codec_clock_mhz().load());
                     const int cc_actual=decode_defer::codec_clock_actual_mhz().load();
                     const int cc_retained=decode_defer::codec_clock_retained().load();
                     const int cc=std::max({cc_cmd,cc_actual>300?cc_actual:0,cc_retained});  // DEFAULT retained raised still thermal-watched
@@ -1057,6 +1062,27 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                           if(ok) if(FILE *rf=fopen("/sys/module/wave5/parameters/codec_clock_mhz","r")) { if(fscanf(rf,"%d",&rb)!=1) rb=-1; fclose(rf); }
                           decode_defer::codec_clock_actual_mhz().store(ok?rb:-1,std::memory_order_relaxed);
                           if(!ok||rb!=300) soak.retry_revert();  // refused: retry next tick, never latch silent
+                          if(ok&&rb==300) {
+                              // Run99: thermal revert persists
+                              // (downgraded state) + menu REVERTED,
+                              // so next boot does not re-raise.
+                              // Session state, not persisted:
+                              // goggle-600 persists downgraded,
+                              // so settings alone would lose the
+                              // air half of state 5 here.
+                              const int persisted_state=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
+                              const int goggle_session=decode_defer::codec_clock_mhz().load();
+                              const bool air_raised=codec_clock_split::air_mhz(persisted_state)==500;
+                              const int cur=goggle_session==600 ? (air_raised?5:4)
+                                  : goggle_session==500 ? (air_raised?3:1)
+                                  : persisted_state;
+                              const int down=codec_clock_split::thermal_downgraded_state(cur);
+                              settings.set(radio::setting::ar8030_codec_clock, codec_clock_split::persisted(down));
+                              const bool flushed=settings.flush();
+                              codec_clock_split::thermal_reverted().store(true);
+                              printf("codec clock thermal revert persisted: state %s -> %s flush=%d (re-pick to re-apply)\n",
+                                     codec_clock_split::name(cur), codec_clock_split::name(down), flushed);
+                          }
                           receiver.screen->note_pipeline_config_change(2);
                           printf("codec clock goggle %d MHz at %d.%02d C: thermal revert write %s readback %d MHz (re-pick setting to re-apply, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,ok?"ok":"REFUSED actual-unknown",rb,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s()); }
                         break;
@@ -1082,11 +1108,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=%d slack-constant=6000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=6000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
-                  settings.get(display::setting::commit_lead_us),
                   settings.get(display::setting::slack_target_us),
                   settings.get(radio::setting::ar8030_strips),
                   settings.get(radio::setting::ar8030_early_strip_frac),
@@ -1158,19 +1183,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             slack_control.value=settings.get(display::setting::slack_target_us);
             slack_control.text=slack_control.value == 4000 ? "4 ms" : "7 ms";
             slack_control.choices={{7000,"7 ms"},{4000,"4 ms"}};
-            auto& cam_lock_control=model.backend.controls["cam_lock"];
-            cam_lock_control={}; cam_lock_control.known=true;
-            cam_lock_control.enabled=false;
-            cam_lock_control.value=0;
-            // Truthful ON: a tripped fallback guard shows FALLBACK, not ON.
-            cam_lock_control.text="DELETED";
-            cam_lock_control.choices={{0,"DELETED"}};
-            cam_lock_control.reason="Deleted run96: ground sender removed, CURRENT+SCHED one phase owner.";
             auto& fast_settle_control=model.backend.controls["fast_settle"];
             fast_settle_control={}; fast_settle_control.known=true; fast_settle_control.enabled=true;
-            { const int v=settings.get(display::setting::clock_lock_fast_settle);
-              fast_settle_control.value=(v==1||v==2) ? v : 0; }
-            fast_settle_control.value=2;
+            fast_settle_control.value=2;  // pinned SCHED, stored value rewritten at startup
             fast_settle_control.text="SCHED";
             fast_settle_control.choices={{2,"SCHED"}};
             fast_settle_control.reason="Pinned SCHED (run96): STANDARD/FAST live choices deleted.";

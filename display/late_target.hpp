@@ -37,8 +37,6 @@ struct LateTarget {
     static constexpr double kGainLowerUsPerPpTick = 200.0;
     static constexpr double kGainRaiseUsPerPpTick = 400.0;
     static constexpr double kMinFill = 0.5;  // 30s evidence, travel in pack
-    static constexpr unsigned kMaxFreezeCycles = 3;
-    static constexpr unsigned kMaxClampTicks = 3;
 
     enum class State { Off, Holding, Slewing, Deadband,
                        Clamped, WatchdogDisarm };
@@ -79,6 +77,11 @@ struct LateTarget {
     struct Output {
         State state = State::Off;
         double offset_us = 0, delta_us = 0;
+        // Run99 logging truth: what the fit wanted, what is
+        // still in flight inside the fit window, and the
+        // pre-slew delta. Desired is post-clamp; clamp_hit
+        // says the unclamped desire was beyond +-3 ms.
+        double desired_us = 0, in_flight_us = 0, want_delta_us = 0;
         double error_pp = 0, deadband_pp = 0;
         bool clamp_hit = false, disarm = false;
         const char* hold_reason = "";
@@ -90,7 +93,6 @@ struct LateTarget {
         const double before = offset_us_;
         mode_pct_ = valid_late_target_pct(pct) ? pct : 0;
         offset_us_ = 0;
-        clamp_ticks_ = 0; freeze_cycles_ = 0; was_holding_ = false;
         disarm_ramp_ = false; in_flight_us_ = 0; last_tick_s_ = 0;
         return offset_us_ - before;
     }
@@ -99,7 +101,8 @@ struct LateTarget {
     int mode_pct() const { return mode_pct_; }
     double offset_us() const { return offset_us_; }
     unsigned clamp_hits() const { return clamp_hits_; }
-    unsigned freeze_cycles() const { return freeze_cycles_; }
+    bool disarming() const { return disarm_ramp_; }
+    double in_flight_us() const { return in_flight_us_; }
 
     Output tick(const Input& in) {
         Output out; out.offset_us = offset_us_;
@@ -132,16 +135,17 @@ struct LateTarget {
             in.late_frac > target + 0.02 && offset_us_ < 0)
             return disarm("late>+2pp-with-negative-offset");
         // Severe/repeat log-only: no target kickback.
-        auto hold = [&](const char* why, bool count_cycle = false) {
-            // Disturbance freezes (jump/degraded/inner/window)
-            // never count toward watchdog: crash x3 must not
-            // disarm. Only oscillation (safety-pause cycles).
-            if (!was_holding_ && count_cycle) ++freeze_cycles_;
-            was_holding_ = true;
-            if (freeze_cycles_ > kMaxFreezeCycles)
-                return disarm("freeze-cycles>3");
+        // Run99: the freeze-cycle watchdog is deleted, not
+        // wired. Its counter was never incremented by any
+        // caller (count_cycle never passed true), so it was
+        // dead code claiming a safety net that did not exist.
+        // Holding is loud via state + hold_reason in the log.
+        auto hold = [&](const char* why) {
             out.state = State::Holding; out.hold_reason = why;
-            out.offset_us = offset_us_; return out;
+            out.offset_us = offset_us_;
+            out.desired_us = offset_us_;
+            out.in_flight_us = in_flight_us_;
+            return out;
         };
         if (!in.tear_racing) return hold("not-tear-racing");
         if (in.degraded) return hold("degraded");
@@ -159,7 +163,6 @@ struct LateTarget {
             if (!in.window_valid) return hold("window-invalid");
             if (in.fill < kMinFill) return hold("window-filling");
         }
-        was_holding_ = false;
         if (in.fit_valid) {
             // Direct quantile setpoint: desired total offset =
             // current + raw shift - in-flight already applied
@@ -167,12 +170,26 @@ struct LateTarget {
             if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
                 in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 10.0);  // fit window length
             last_tick_s_ = in.now_s;
+            const double desired_raw =
+                offset_us_ + in.fit_raw_offset_us - in_flight_us_;
             const double desired = std::clamp(
-                offset_us_ + in.fit_raw_offset_us - in_flight_us_,
-                -kOffsetClampUs, kOffsetClampUs);
+                desired_raw, -kOffsetClampUs, kOffsetClampUs);
             const double want_delta = desired - offset_us_;
+            out.desired_us = desired;
+            out.in_flight_us = in_flight_us_;
+            out.want_delta_us = want_delta;
+            // Run99 clamp truth: saturation is CLAMPED, never
+            // masked as deadband. Missing-frac >= target makes
+            // the quantile unreachable, desired_raw pins beyond
+            // the clamp, and the offset sits at +-3 ms forever;
+            // that must read CLAMPED with clamp_hit set so the
+            // event line fires on the fit path too.
+            out.clamp_hit = std::fabs(desired_raw) > kOffsetClampUs;
             if (std::fabs(want_delta) <= 150.0) {
-                out.state = State::Deadband; out.offset_us = offset_us_;
+                out.state = out.clamp_hit ? State::Clamped
+                                          : State::Deadband;
+                if (out.clamp_hit) ++clamp_hits_;
+                out.offset_us = offset_us_;
                 return out;
             }
             // Asymmetric, inner-tau matched (run96): raise
@@ -182,13 +199,19 @@ struct LateTarget {
             offset_us_ += delta;
             in_flight_us_ += delta;
             out.delta_us = delta; out.offset_us = offset_us_;
-            out.state = std::fabs(offset_us_) >= kOffsetClampUs
+            out.in_flight_us = in_flight_us_;
+            out.state = (out.clamp_hit ||
+                         std::fabs(offset_us_) >= kOffsetClampUs)
                 ? State::Clamped : State::Slewing;
-            if (out.state == State::Clamped) ++clamp_hits_;
+            if (out.state == State::Clamped) {
+                out.clamp_hit = true; ++clamp_hits_;
+            }
             return out;
         }
+        out.desired_us = offset_us_;
+        out.in_flight_us = in_flight_us_;
         if (std::fabs(out.error_pp) <= out.deadband_pp) {
-            out.state = State::Deadband; clamp_ticks_ = 0;
+            out.state = State::Deadband;
             return out;
         }
         // Anti-windup: offset applied inside 60s window not yet
@@ -209,12 +232,16 @@ struct LateTarget {
         out.delta_us = offset_us_ - before;
         in_flight_us_ += out.delta_us;
         out.offset_us = offset_us_;
+        out.want_delta_us = delta;
+        out.desired_us = offset_us_;
+        out.in_flight_us = in_flight_us_;
         if (std::fabs(offset_us_) >= kOffsetClampUs) {
+            // Clamp-hold, never disarm-ramp (run99 deleted the
+            // dead kMaxClampTicks counter that claimed to).
             out.clamp_hit = true; ++clamp_hits_;
-            ++clamp_ticks_;  // clamp-hold, never disarm-ramp
             out.state = State::Clamped;
         } else {
-            clamp_ticks_ = 0; out.state = State::Slewing;
+            out.state = State::Slewing;
         }
         return out;
     }
@@ -222,8 +249,7 @@ struct LateTarget {
     int mode_pct_ = 0;
     double offset_us_ = 0;
     unsigned clamp_hits_ = 0;
-    unsigned clamp_ticks_ = 0, freeze_cycles_ = 0;
-    bool was_holding_ = false, disarm_ramp_ = false;
+    bool disarm_ramp_ = false;
     double in_flight_us_ = 0, last_tick_s_ = 0;
 };
 
@@ -259,9 +285,36 @@ struct LatePending {
         if (delta_us) *delta_us = d;
         return lp;
     }
-    void note_disarm() { commanded.store(0); running.store(0); }
-    bool wiring_fault(const LateTarget&) const {
-        return pending.load() < 0 && commanded.load() != running.load();
+    void note_disarm() {
+        commanded.store(0); running.store(0); mismatch_s_.store(0);
     }
+    // Re-pick during a watchdog disarm ramp: command() sees
+    // pct == running and swallows it while the ramp disarms
+    // underneath. Force the pending so the re-pick lands.
+    void force_command(int pct) {
+        if (!valid_late_target_pct(pct)) pct = 0;
+        commanded.store(pct);
+        pending.store(pct);
+    }
+    // Run99 Dec-13 gate clause: commanded != running for more
+    // than 2 judged seconds is a delivery-blocking wiring
+    // fault. Counted on judged seconds only (menu-thread
+    // synchronous consume is not a judged second); the mirror
+    // is also checked against the controller itself, not just
+    // commanded-vs-mirror.
+    bool note_judged_second(const LateTarget& lt) {
+        const bool mismatch = pending.load() < 0 &&
+            (commanded.load() != running.load() ||
+             running.load() != lt.mode_pct());
+        if (!mismatch) { mismatch_s_.store(0); return false; }
+        return mismatch_s_.fetch_add(1) + 1 > 2;
+    }
+    unsigned mismatch_s() const { return mismatch_s_.load(); }
+    bool wiring_fault(const LateTarget& lt) const {
+        return mismatch_s_.load() > 2 ||
+            (pending.load() < 0 && running.load() != lt.mode_pct());
+    }
+  private:
+    std::atomic<unsigned> mismatch_s_{0};
 };
 }  // namespace display

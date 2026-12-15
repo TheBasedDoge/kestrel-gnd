@@ -1,5 +1,56 @@
 # Native Ascent: no vendor daemon, EGL/GBM, FFmpeg or Rockchip dependencies.
 option(KESTREL_TESTS "Build unit tests" OFF)
+option(KESTREL_GATE_TESTS_ONLY "Build only the Dec-13 delivery-gate tests (host, no DRM/ar_libre)" OFF)
+
+# Run99 gate mechanism: the Dec-13 delivery-gate tests live in
+# the Ascent shipping path, not only the legacy CMake path,
+# and are host-runnable without the native SDK:
+#   cmake -DKESTREL_HAL=ar9311 -DKESTREL_TESTS=ON \
+#         -DKESTREL_GATE_TESTS_ONLY=ON ..
+#   ctest
+# commit_lead_test/cam_lock_test targets are deleted (their
+# sources were deleted with the features; referencing them
+# broke Ascent KESTREL_TESTS configure).
+function(kestrel_gate_tests)
+    foreach(gate_test tear_fallback_test prune88_test
+            late_fraction_test late_target_test run92_gate_test
+            run98_gate_test run99_gate_test strip_phase_test
+            capture_fit_test air_lsq_test thermal_soak_test
+            late_strip_test decode_defer_test panel_period_test
+            clock_lock_test pacing_stats_test)
+        if(NOT TARGET ${gate_test})
+            add_executable(${gate_test} tools/test/${gate_test}.cpp)
+            target_include_directories(${gate_test} PRIVATE ${PROJECT_SOURCE_DIR})
+            target_compile_definitions(${gate_test} PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+            target_link_libraries(${gate_test} PRIVATE pthread)
+            add_test(NAME ${gate_test} COMMAND ${gate_test})
+        endif()
+    endforeach()
+    if(NOT TARGET settings_test)
+        add_executable(settings_test tools/test/settings_test.cpp base/settings.cpp)
+        target_include_directories(settings_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(settings_test PRIVATE pthread)
+        add_test(NAME settings_test COMMAND settings_test)
+    endif()
+    add_test(NAME settings_keys COMMAND ${CMAKE_COMMAND}
+        -DSRC=${PROJECT_SOURCE_DIR}
+        -P ${PROJECT_SOURCE_DIR}/tools/check_settings.cmake)
+    add_test(NAME pruned_symbols COMMAND ${CMAKE_COMMAND}
+        -DSRC=${PROJECT_SOURCE_DIR}
+        -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
+    # The pruned check must actually fail on a planted symbol,
+    # or it is theatre.
+    add_test(NAME pruned_symbols_selftest COMMAND ${CMAKE_COMMAND}
+        -DSRC=${PROJECT_SOURCE_DIR}/tools/test/pruned_fixture
+        -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
+    set_tests_properties(pruned_symbols_selftest PROPERTIES WILL_FAIL TRUE)
+endfunction()
+
+if(KESTREL_GATE_TESTS_ONLY)
+    enable_testing()
+    kestrel_gate_tests()
+    return()
+endif()
 if(KESTREL_TESTS)
     add_executable(stream_recorder_test tools/test/stream_recorder_test.cpp)
     target_link_libraries(stream_recorder_test PRIVATE kg_dvr)
@@ -133,18 +184,13 @@ if(KESTREL_TESTS)
     add_executable(clock_lock_test tools/test/clock_lock_test.cpp)
     target_include_directories(clock_lock_test PRIVATE ${PROJECT_SOURCE_DIR})
     add_test(NAME clock_lock COMMAND clock_lock_test)
-    add_executable(commit_lead_test tools/test/commit_lead_test.cpp)
-    target_include_directories(commit_lead_test PRIVATE ${PROJECT_SOURCE_DIR})
-    add_test(NAME commit_lead COMMAND commit_lead_test)
     add_executable(race_mode_test tools/test/race_mode_test.cpp)
     target_include_directories(race_mode_test PRIVATE ${PROJECT_SOURCE_DIR})
     add_test(NAME race_mode COMMAND race_mode_test)
     add_executable(pacing_stats_test tools/test/pacing_stats_test.cpp)
     target_include_directories(pacing_stats_test PRIVATE ${PROJECT_SOURCE_DIR})
     add_test(NAME pacing_stats COMMAND pacing_stats_test)
-    add_executable(cam_lock_test tools/test/cam_lock_test.cpp)
-    target_include_directories(cam_lock_test PRIVATE ${PROJECT_SOURCE_DIR})
-    add_test(NAME cam_lock COMMAND cam_lock_test)
+    kestrel_gate_tests()
 endif()
 
 if(KESTREL_TESTS)

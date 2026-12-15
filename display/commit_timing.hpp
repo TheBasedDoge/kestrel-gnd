@@ -3,7 +3,7 @@
 // functions so the deadline/slack arithmetic is tested without a display
 // (tools/test/commit_timing_test.cpp).
 //
-// One commit a frame, commit_lead_us before the vblank it is for, with
+// One commit a frame, the fixed commit lead before the vblank it is for, with
 // the newest picture and UI: a commit is applied at the next vblank (one
 // made 0.8 ms before it still was), and only one can be pending.
 // Committed as soon as a picture came, it was pending all frame - right
@@ -12,12 +12,10 @@
 // more (measured 15.6-16.6 ms from the commit to the screen, every
 // picture).
 //
-// The lead is a HUD setting (DISPLAY > ADVANCED > Commit Lead):
-// 2000 us is today's behaviour and the default; 1200 us commits 0.8 ms
-// later. The gain is not the commit itself - the picture still lands on
-// the same vblank - it is that the clock lock measures slack to the
-// deadline (vblank less lead), so at the shorter lead it re-centres the
-// phase 0.8 ms later and pictures wait 0.8 ms less before their vblank.
+// The lead is a fixed internal 2000 us (run87 prune; handler,
+// virtual and setting deleted run99). TEAR slack is measured to
+// vblank less lead, so the lead is phase geometry: zeroing it
+// at the same target would be Phase -2, not free latency.
 // The cost is margin: a commit made less than ~0.8 ms before the vblank
 // lands on the one after (the cliff below), so the lead's margin above
 // the cliff drops from 1.2 ms to 0.4 ms, and a late wake of the commit

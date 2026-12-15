@@ -68,7 +68,7 @@ int main() {
         s.codec_clock = 500; r = resolve(s);
         CHECK(r.value.codec_clock == 13 && r.codec_loud && r.codec_migrated && r.rewrites == 1, "legacy 500 both500 loud");
         CHECK(codec_clock_split::air_mhz(r.value.codec_clock-10) == 500 && codec_clock_split::goggle_mhz(r.value.codec_clock-10) == 500, "both500 derived");
-        for (int st : {1, 2, 3, 4, 5}) {
+        for (int st : {1, 2, 3}) {
             s.codec_clock = 10 + st; r = resolve(s);
             CHECK(r.value.codec_clock == 10 + st && r.codec_loud && !r.codec_migrated && r.rewrites == 0, "enum %d honoured", st);
             s.codec_clock = st; r = resolve(s);
@@ -76,6 +76,13 @@ int main() {
         }
         CHECK(codec_clock_split::air_mhz(1) == 0 && codec_clock_split::goggle_mhz(1) == 500, "goggle only");
         CHECK(codec_clock_split::air_mhz(2) == 500 && codec_clock_split::goggle_mhz(2) == 0, "air only");
+        // Run99: goggle-600 is session-only. Stored 14/15 from an
+        // older build downgrade loud at boot (air half kept).
+        s.codec_clock = 14; r = resolve(s);
+        CHECK(r.value.codec_clock == 10 && r.codec_loud && r.codec_migrated, "stored goggle600 downgrades DEFAULT");
+        s.codec_clock = 15; r = resolve(s);
+        CHECK(r.value.codec_clock == 12 && r.codec_loud && r.codec_migrated, "stored goggle600+air500 downgrades AIR500");
+        CHECK(codec_clock_split::persisted(4) == 10 && codec_clock_split::persisted(5) == 12, "600 never persisted");
         CHECK(codec_clock_split::air_mhz(4) == 0 && codec_clock_split::goggle_mhz(4) == 600, "goggle600 bench");
         CHECK(codec_clock_split::air_mhz(5) == 500 && codec_clock_split::goggle_mhz(5) == 600, "goggle600+air500");
         for (int bad : {600, 400, 300, 999, -1, 4}) {

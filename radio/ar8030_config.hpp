@@ -83,7 +83,6 @@ struct Ar8030Config {
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1
     int debug540 = 0;                // TEMPORARY ar8030_debug540 packed variant+pokes, sent once its info says debug540=1
     int race_mode = 0;               // ar8030_race_mode: 0 OFF, 1 AUTO, 2 RACE (radio/race_mode.hpp)
-    bool air_logs = false;           // hud_debug: the air unit's flight logs, sent at link-up
     // Pictures decoded from their first slice (Vdec::stream_supported): on
     // unless KESTREL_STREAM_DECODE=0 or stream_decode 0.
     bool stream_decode = !(getenv("KESTREL_STREAM_DECODE") && atoi(getenv("KESTREL_STREAM_DECODE")) == 0);

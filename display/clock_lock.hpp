@@ -261,7 +261,7 @@ class ClockLock {
           acq_trap_count_(o.acq_trap_count_), acq_giveup_(o.acq_giveup_),
           jump_count_(o.jump_count_), target_delta_count_(o.target_delta_count_),
           last_target_delta_us_(o.last_target_delta_us_),
-          trap_grace_s_(o.trap_grace_s_), giveup_clear_streak_(o.giveup_clear_streak_),
+          giveup_clear_streak_(o.giveup_clear_streak_),
           last_jump_innov_us_(o.last_jump_innov_us_),
           jump_correction_us_(o.jump_correction_us_), slope_freeze_s_(o.slope_freeze_s_),
           relink_check_(o.relink_check_), relink_far_streak_(o.relink_far_streak_),
@@ -284,7 +284,7 @@ class ClockLock {
           level_trigger_times_(o.level_trigger_times_),
           pulse_active_(o.pulse_active_),
           pulse_cancelled_(o.pulse_cancelled_),
-          capture_base_updates_(o.capture_base_updates_),
+          capture_base_updates_(o.capture_base_updates_), median_fit_log_(o.median_fit_log_), capture_veto_(o.capture_veto_), capture_veto_count_(o.capture_veto_count_),
           pulse_reason_(o.pulse_reason_), pulse_start_t_(o.pulse_start_t_),
           pulse_peak_dev_(o.pulse_peak_dev_), pulse_excess_(o.pulse_excess_),
           pulse_correction0_(o.pulse_correction0_),
@@ -345,7 +345,7 @@ class ClockLock {
         acq_trap_count_ = o.acq_trap_count_; acq_giveup_ = o.acq_giveup_;
         jump_count_ = o.jump_count_; target_delta_count_ = o.target_delta_count_;
         last_target_delta_us_ = o.last_target_delta_us_;
-        trap_grace_s_ = o.trap_grace_s_; giveup_clear_streak_ = o.giveup_clear_streak_;
+        giveup_clear_streak_ = o.giveup_clear_streak_;
         last_jump_innov_us_ = o.last_jump_innov_us_;
         jump_correction_us_ = o.jump_correction_us_; slope_freeze_s_ = o.slope_freeze_s_;
         relink_check_ = o.relink_check_;
@@ -364,7 +364,7 @@ class ClockLock {
         level_trigger_times_ = o.level_trigger_times_;
         pulse_active_ = o.pulse_active_;
         pulse_cancelled_ = o.pulse_cancelled_;
-        capture_base_updates_ = o.capture_base_updates_;
+        capture_base_updates_ = o.capture_base_updates_; median_fit_log_ = o.median_fit_log_; capture_veto_ = o.capture_veto_; capture_veto_count_ = o.capture_veto_count_;
         pulse_reason_ = o.pulse_reason_; pulse_start_t_ = o.pulse_start_t_;
         pulse_peak_dev_ = o.pulse_peak_dev_; pulse_excess_ = o.pulse_excess_;
         pulse_correction0_ = o.pulse_correction0_;
@@ -935,15 +935,19 @@ class ClockLock {
         const double keep_s = sched() ? 60.0 : c_.window_s;  // TRACK long fit SCHED; STANDARD pinned out run93
         while (!history_.empty() && t - history_.front().t > keep_s) history_.pop_front();
         base_move_ppm_ = 0;
-        if (slope_freeze_s_ > 0) --slope_freeze_s_;  // gap-resume hold only
+        median_fit_log_.valid = false;
+        median_fit_log_.move_ppm = 0;
+        if (slope_freeze_s_ > 0) { --slope_freeze_s_; median_fit_log_.gate = "freeze"; }  // gap-resume hold only
         else if (pulse_active_ || jump_correction_us_ != 0 ||
                  (cand_.state == CandidateState::Armed &&
                   (cand_.evidence & kEvLatched))) {
+            median_fit_log_.gate = pulse_active_ ? "pulse" : "latched";
             // Run98: base held during pulse / unresolved latched
             // candidate, history retained;
             // step-aware fit resumes after with the full window.
             base_move_ppm_ = 0;
         } else if (sched() && settle_state_ == AcqState::Acquire) {
+            median_fit_log_.gate = "acquire";
             // Precision-weighted base (run 74): prior and fit
             // combined by 1/sigma^2, recomputed from the prior
             // each second (sliding windows are correlated;
@@ -1053,12 +1057,24 @@ class ClockLock {
             // gate rescaled for it (Sxx~7600, sigma=rms/87:
             // sigma>20 or rms>2500 holds), blend 0.08/5 s
             // (tau ~60 s, was 0.02 tau ~250 s) cap 3 ppm.
+            median_fit_log_.valid = sched();
+            median_fit_log_.fit_ppm = std::clamp(raw_fit, -300.0, 300.0);
+            median_fit_log_.raw_fit_ppm = raw_fit;
+            median_fit_log_.n = track_n;
+            median_fit_log_.rms_us = track_rms;
+            median_fit_log_.sigma_ppm = track_sigma;
+            median_fit_log_.base_updates = base_updates_;
             if ((track_n < 3 || track_sxx <= 0) ||
                 (sched() && estimated_ &&
                  (track_n < 20 || track_sigma > 20.0 || track_rms > 2500.0 ||
                   t - last_track_update_t_ < kTrackUpdateS))) {
+                median_fit_log_.gate = !sched() ? "not-sched" :
+                    track_n < 20 ? "n" :
+                    track_sigma > 20.0 ? "sigma" :
+                    track_rms > 2500.0 ? "rms" : "cadence";
                 base_move_ppm_ = 0;  // dispersion/cadence gate: hold base
             } else {
+            median_fit_log_.gate = sched() ? "ok" : "not-sched";
             if (raw_fit > 300.0 || raw_fit < -300.0) ++fit_clamp_hits_;
             const double fit = std::clamp(raw_fit, -300.0, 300.0);
             if (!estimated_) {
@@ -1074,6 +1090,8 @@ class ClockLock {
             if (base_ > 300.0 || base_ < -300.0) ++base_clamp_hits_;
             base_ = std::clamp(base_, -300.0, 300.0);
             base_move_ppm_ = std::fabs(base_ - before);
+            median_fit_log_.move_ppm = base_ - before;
+            median_fit_log_.base_updates = base_updates_;
             estimated_ = true;
         }
         // Toward the target without crossing the deadline: the error is taken
@@ -1126,13 +1144,11 @@ class ClockLock {
                 // that cannot see phase. A later far-err
                 // re-acquire starts the count over only via
                 // reset/seed; settle to TRACK clears it.
-                if (trap_grace_s_ > 0) --trap_grace_s_;
                 // Run 90 bound: ACQUIRE never exceeds 35
                 // qualified s (run89: 160 s, tearing start).
                 // Exit criteria jointly unmet by then = give
                 // up to Standard tracking, loud via trap log.
-                if (acq_qualified_s_ > 35 && trap_grace_s_ == 0 &&
-                    true) {  // any err: bound, no restart
+                if (acq_qualified_s_ > 35) {  // any err: bound, no restart
                     ++acq_trap_count_;
                     last_acq_s_ = int(acq_qualified_s_);
                     settle_state_ = AcqState::Track; ever_track_ = true;
@@ -1296,6 +1312,27 @@ class ClockLock {
     double jump_correction_us() const { return jump_correction_us_; }
     unsigned slope_freeze_s() const { return slope_freeze_s_; }
     unsigned base_updates() const { return base_updates_; }
+    // Run99 logging truth: the median SCHED TRACK fit, so the
+    // dual-owner disagreement D = median-fit - capture-candidate
+    // is observable on device. Measurement only; actuation is
+    // unchanged (consolidation waits for D data).
+    struct MedianFitLog {
+        bool valid = false;          // computed this update
+        double fit_ppm = 0;          // clamped fit the blend uses
+        double raw_fit_ppm = 0;
+        unsigned n = 0;
+        double rms_us = 0, sigma_ppm = 0;
+        const char* gate = "none";   // ok/cadence/n/sigma/rms/pulse/freeze/latched/acquire/not-sched/history
+        double move_ppm = 0;         // signed median base move
+        unsigned base_updates = 0;
+    };
+    MedianFitLog median_fit_log() const { return median_fit_log_; }
+    const char* capture_veto_reason() const { return capture_veto_; }
+    unsigned capture_veto_count() const { return capture_veto_count_; }
+    unsigned level_streak() const { return level_streak_; }
+    double level_inhibit_left_s(double t) const {
+        return level_inhibit_until_t_ > t ? level_inhibit_until_t_ - t : 0;
+    }
     unsigned pulse_cleared_count() const { return pulse_cleared_count_; }
     bool acq_giveup() const { return acq_giveup_; }
     double pending_jump_us() const {
@@ -1508,8 +1545,8 @@ class ClockLock {
         slope_freeze_s_ = kSlopeFreezeS;
         cancel_pulse(PulseCancel::Reset, last_t_, true); clear_applied_integral(); cand_ = OffsetCandidate{}; level_streak_ = 0;
     }
-    // The /tmp/kestrel-screenlock-target-us hook sets whichever target is
-    // live: the beam one while racing, the whole-picture one otherwise.
+    // Set whichever target is live: beam while racing,
+    // whole-picture otherwise.
     void set_target_us(double us) {
         if (beam_race_.load()) c_.beam_slack_us.store(us);
         else c_.target_slack_us.store(us);
@@ -1535,13 +1572,23 @@ class ClockLock {
     // blend 0.08 cap 3 ppm like median TRACK update. Returns
     // applied move ppm (0 = held, loud via caller log).
     double apply_capture_base(double candidate_ppm) {
-        if (!sched() || settle_state_ != AcqState::Track || !estimated_ ||
-            slope_freeze_s_ > 0 || jump_correction_us_ != 0 || pulse_active_ ||
+        // Run99: veto reason is logged, not collapsed into
+        // applied-move 0.00. Same gates, same order, same move.
+        const char* veto =
+            !sched() ? "not-sched" :
+            settle_state_ != AcqState::Track ? "not-track" :
+            !estimated_ ? "not-estimated" :
+            slope_freeze_s_ > 0 ? "freeze" :
+            jump_correction_us_ != 0 ? "jump-correction" :
+            pulse_active_ ? "pulse" :
             (cand_.state == CandidateState::Armed &&
-             (cand_.evidence & kEvLatched)) ||
-            std::fabs(candidate_ppm) > 300.0 ||
-            std::fabs(candidate_ppm - base_) > 80.0)
-            return 0;
+             (cand_.evidence & kEvLatched)) ? "latched" :
+            std::fabs(candidate_ppm) > 300.0 ? "candidate>300" :
+            std::fabs(candidate_ppm - base_) > 80.0 ? "disagree>80" :
+            "none";
+        capture_veto_ = veto;
+        const bool vetoed = veto[0] != 'n' || veto[1] != 'o' || veto[2] != 'n' || veto[3] != 'e' || veto[4] != 0;
+        if (vetoed) { ++capture_veto_count_; return 0; }
         const double move = std::clamp(0.08 * (candidate_ppm - base_), -3.0, 3.0);
         base_ = std::clamp(base_ + move, -300.0, 300.0);
         ++capture_base_updates_;
@@ -1800,13 +1847,15 @@ class ClockLock {
     bool prior_valid_ = false, prior_released_ = false;
     unsigned prior_released_count_ = 0, stale_prior_streak_ = 0;
     unsigned acq_trap_count_ = 0; bool acq_giveup_ = false;
-    unsigned trap_grace_s_ = 0;  // target-step trap exemption
     unsigned jump_count_ = 0, target_delta_count_ = 0;
     double last_target_delta_us_ = 0;
     double last_jump_innov_us_ = 0, jump_correction_us_ = 0;
     bool relink_check_ = false; unsigned relink_far_streak_ = 0;
     double last_track_update_t_ = -1e18; unsigned base_updates_ = 0;
     unsigned capture_base_updates_ = 0;
+    MedianFitLog median_fit_log_{};
+    const char* capture_veto_ = "none";
+    unsigned capture_veto_count_ = 0;
     bool pulse_active_ = false;  // fast slew until deviation near target
     bool pulse_cancelled_ = false;
     double prev_trim_ppm_ = 0, prev_drift_ppm_ = 0;

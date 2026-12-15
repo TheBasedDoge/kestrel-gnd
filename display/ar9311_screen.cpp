@@ -315,7 +315,7 @@ class Ar9311Screen final : public PlaneScreen {
     // pictures come (queue_frame), the refresh from the flips' vblanks; once
     // a second the trim is moved. The camera's rate (the trim that holds the
     // slack) is kept for the next start, where the DSI comes up with it before
-    // the LT9611 locks. /tmp/kestrel-screenlock-off holds the trim where it is.
+    // the LT9611 locks.
     static constexpr const char *kTrimParam = "/sys/module/artosyn_dsi/parameters/clock_trim_ppb";
     // One line per air unit ("<MAC hex> <ppb>") and "default <ppb>", the rate
     // a start begins with; a file of one number is that default.
@@ -424,7 +424,12 @@ class Ar9311Screen final : public PlaneScreen {
     StripTiming strip_timing_[4];
     display::SpanDistribution span_dist_;
     std::mutex span_dist_mu_;
+    // Run99 rejected-by-reason: span samples censored split by
+    // sentinel / eta-not-after-decode / eta-beyond-refresh.
+    std::atomic<unsigned> span_cens_sentinel_{0}, span_cens_order_{0},
+        span_cens_range_{0};
     double beam_target_applied_ = -1;  // run thread: last effective target logged
+    double live_target_applied_ = -1;  // run99 choke point: last live target noted to lock
     // Pacing/span/duty measurement (display/pacing_stats.hpp), printed
     // on the screen-lock line. LOGGING ONLY - no control loop reads
     // these. pacing_/duty_ are run-thread only; span_ is written by
@@ -548,15 +553,9 @@ class Ar9311Screen final : public PlaneScreen {
     unsigned seg_logged_ = 0, pulse_done_logged_ = 0, pulse_cancel_logged_ = 0;  // run98
     int late_prev_state_ = -1;
     unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0, target_delta_logged_ = 0;
-    // Commit Lead (HUD: DISPLAY > ADVANCED > Commit Lead): how long
-    // before the vblank the commit goes, us (display/commit_timing.hpp) -
-    // 2000 (today's lead, the default) or 1200. Atomic: set_commit_lead_us
-    // (menu thread) writes it, the commit loop's deadline and the lock's
-    // slack samples (screen thread) read it, so a toggle applies live:
-    // the next deadline and the next slack second use the new lead, and
-    // the lock re-centres the phase on it. No fresh-lock re-apply is
-    // needed (unlike Fast Settle): the lead lives here, not in the lock.
-    std::atomic<uint64_t> commit_lead_us_{display::kCommitLeadDefaultUs};
+    // Commit lead: fixed internal 2.0 ms (run87 prune, run99
+    // handler/virtual/setting deleted). TEAR slack is measured
+    // to vblank-lead, so this is phase geometry, not a dial.
     std::atomic<bool> clock_lock_on_{false};
     // Timing source (run 87, display/panel_period.hpp): refresh
     // measured from real flips only; predicted TEAR ticks are
@@ -672,6 +671,7 @@ class Ar9311Screen final : public PlaneScreen {
         // Fresh lock beam target: constant 6 ms base, recomposed
         // with Late/Phase at the next tick.
         clock_lock_.set_beam_target_us(display::kBaseBeamTargetUs);
+        live_target_applied_ = -1;  // fresh lock: no phantom target step
         seg_logged_ = clock_lock_.segment_id();
         pulse_done_logged_ = clock_lock_.pulse_done_count();
         pulse_cancel_logged_ = clock_lock_.pulse_cancel_count();
@@ -695,29 +695,38 @@ class Ar9311Screen final : public PlaneScreen {
     // Run96: consumer runs synchronously on arm (menu thread,
     // unlinked included) and every tick; disarm offset step is
     // noted to the lock model, never unmodelled.
-    void apply_late_pending(uint64_t now) {
+    // judged=true only from the judged-second tick: the
+    // commanded!=running >2 judged-seconds fault counts those,
+    // not menu-thread synchronous consumes or bad seconds.
+    void apply_late_pending(uint64_t now, bool judged = false) {
         std::lock_guard<std::mutex> lock(late_mu_);
         if (late_last_judged_us_ && now > late_last_judged_us_ &&
             now - late_last_judged_us_ > 10000000 &&
-            late_target_.mode_pct() != 0) {
+            (late_target_.mode_pct() != 0 || phase_target_ms_.load() != 0)) {
             const double delta = late_target_.link_loss();
-            if (delta != 0) clock_lock_.note_target_step(delta);
             late_pending_.note_disarm();
             late_offset_us_.store(0);
-            printf("display: late target DISARMED link-loss gap - offset step %+.0f us noted, re-arm required\n", delta);
+            // Run99: manual Phase auto-zeroes on the same
+            // link-loss gap that disarms Late; a dormant bench
+            // dial must not resurrect on the next pack.
+            const int phase_was = phase_target_ms_.exchange(0);
+            printf("display: late target DISARMED link-loss gap - offset step %+.0f us, manual Phase %+d ms auto-zeroed, re-arm required (target step noted at composition)\n",
+                   delta, phase_was);
         }
         double delta = 0;
         if (const int lp = late_pending_.consume(late_target_, &delta); lp >= 0) {
-            if (delta != 0) clock_lock_.note_target_step(delta);
             late_offset_us_.store(late_target_.offset_us());
             late_segment_pending_.store(true);
-            printf("display: late target %s RUNNING (controller mode %d%%, session-only, offset step %+.0f us noted, window discard pending tick)\n",
+            printf("display: late target %s RUNNING (controller mode %d%%, session-only, offset step %+.0f us noted at composition, window discard pending tick)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
                    late_target_.mode_pct(), delta);
         }
-        if (late_pending_.wiring_fault(late_target_))
-            printf("display: late target COMMANDED %d%% != RUNNING %d%% - wiring fault\n",
-                   late_mode_pct_.load(), late_pending_.running.load());
+        const bool judged_fault = judged &&
+            late_pending_.note_judged_second(late_target_);
+        if (judged_fault || late_pending_.wiring_fault(late_target_))
+            printf("display: late target COMMANDED %d%% != RUNNING %d%% controller %d%% mismatch %u judged s - WIRING FAULT delivery-blocking\n",
+                   late_mode_pct_.load(), late_pending_.running.load(),
+                   late_target_.mode_pct(), late_pending_.mismatch_s());
     }
     void bad_second() { apply_late_pending(clock_us()); }
     // Once a second the lock. Two tick purposes, split (run 87):
@@ -753,7 +762,8 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_.pulse_done_count() != pulse_done_logged_) {
                 pulse_done_logged_ = clock_lock_.pulse_done_count();
                 const auto& ps = clock_lock_.last_pulse();
-                printf("screen lock: PULSE done reason %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u trim-written %.1f ppm commanded %.1f ppm\n",
+                printf("screen lock: t=%.1f PULSE done reason %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u trim-written %.1f ppm commanded %.1f ppm\n",
+                       double(now) / 1e6,
                        display::ClockLock::pulse_reason_name(ps.reason),
                        ps.excess_us, ps.correction0_us, ps.peak_dev_ppm,
                        ps.duration_s, ps.residual_err_us,
@@ -765,7 +775,8 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_.pulse_cancel_count() != pulse_cancel_logged_) {
                 pulse_cancel_logged_ = clock_lock_.pulse_cancel_count();
                 const auto& ps = clock_lock_.last_cancel();
-                printf("screen lock: PULSE cancel reason %s cancel %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u\n",
+                printf("screen lock: t=%.1f PULSE cancel reason %s cancel %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u\n",
+                       double(now) / 1e6,
                        display::ClockLock::pulse_reason_name(ps.reason),
                        display::ClockLock::pulse_cancel_name(ps.cancel),
                        ps.excess_us, ps.correction0_us, ps.peak_dev_ppm,
@@ -776,24 +787,16 @@ class Ar9311Screen final : public PlaneScreen {
         }
         if (!clock_lock_on_ || now < lock_next_us_) return;
         lock_next_us_ = now + 1000000;
-        apply_late_pending(now);
+        apply_late_pending(now, true);
         if (late_segment_pending_.exchange(false)) {
             late_.segment_reset(display::LateFraction::ResetReason::Config);
             if (pending_early_pts_)
                 late_.add_missing(double(now) / 1e6, late_.expected_strips());
             pending_early_pts_ = 0;
         }
-        // Test hook: beam racing without the saved setting (the file's
-        // contents, 0/1/2, win while it exists; remove it to go back to the
-        // setting). Read here, before the returns below, so it works with
-        // too few ready samples to judge by yet, and before the
-        // screenlock-off check, so racing can be tried with the trim held
-        // where it is.
-        if (FILE *f = std::fopen("/tmp/kestrel-beamrace", "r")) {
-            int v = 0;
-            if (std::fscanf(f, "%d", &v) == 1) set_beam_race_mode(v);
-            std::fclose(f);
-        }
+        // Run99: /tmp/kestrel-beamrace hook deleted. It silently
+        // overrode the saved Beam Racing setting with no menu or
+        // log indication (Alex: real HUD toggles, never /tmp).
         // Another air unit (told at link-up, before its pictures): the lock
         // aims at its own camera rate, slewing there (a step would be a PCR
         // re-lock, seen as a black screen: six of six on the SteadyDigital).
@@ -929,7 +932,7 @@ class Ar9311Screen final : public PlaneScreen {
         // The lead the commit deadline uses, read once for the whole
         // second: a toggle mid-second must not split the samples (and
         // their median) across two deadlines.
-        const uint64_t lead_us = commit_lead_us_.load();
+        const uint64_t lead_us = display::kCommitLeadDefaultUs;
         for (const uint64_t r : ready) {
             // The first deadline (a vblank less the lead) not before r.
             const double slack = display::commit_slack_us(r, V, P, lead_us);
@@ -981,6 +984,23 @@ class Ar9311Screen final : public PlaneScreen {
                       display::kBaseBeamTargetUs, front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
+            // Run99 target-step choke point: note eff-prev_eff
+            // for the LIVE target (beam eff while racing, slack
+            // target otherwise) here, where it actually moves,
+            // and nowhere else. Source notes (Phase dial, Late
+            // delta/disarm, slack dial) fired when the dial
+            // moved even if gated/clamped/not live, and missed
+            // mode-exit/degrade moves entirely; both directions
+            // are fixed by noting only this composition.
+            {
+                const double live = racing_live() ? eff
+                                                  : slack_target_us_.load();
+                if (live_target_applied_ >= 0 &&
+                    live != live_target_applied_)
+                    clock_lock_.note_target_step(
+                        live - live_target_applied_);
+                live_target_applied_ = live;
+            }
             if (eff != beam_target_applied_) {
                 if (phase_ms != 0)
                     printf("display: beam target %.1f ms (span-target deleted, phase target %+d ms%s bench-session, phase-auto deleted, span p95[ewma,censored] %.1f ms, constant level %.1f ms)\n",
@@ -991,15 +1011,9 @@ class Ar9311Screen final : public PlaneScreen {
                 beam_target_applied_ = eff;
             }
         }
-        // The lock is held off by the test hook: no judgement this second
-        // either (see above - the degrade counters reset with the return).
-        if (access("/tmp/kestrel-screenlock-off", F_OK) == 0) { degrade_torn_ = degrade_torn_all_ = degrade_refused_ = 0; return; }
-        // Test hook: another target slack.
-        if (FILE *f = std::fopen("/tmp/kestrel-screenlock-target-us", "r")) {
-            double us = 0;
-            if (std::fscanf(f, "%lf", &us) == 1 && us >= 500 && us <= 14000) clock_lock_.set_target_us(us);
-            std::fclose(f);
-        }
+        // Run99: /tmp/kestrel-screenlock-off and
+        // /tmp/kestrel-screenlock-target-us hooks deleted, same
+        // silent-override class as beamrace above.
         double ppm;
         {
             // Sample qualification (phase-reliability design 2.3):
@@ -1062,8 +1076,8 @@ class Ar9311Screen final : public PlaneScreen {
                     late_.add_missing(double(now) / 1e6, late_.expected_strips());
                 pending_early_pts_ = 0;
                 const auto cand = clock_lock_.candidate_info();
-                printf("screen lock: JUMP #%u reason %s evidence %s%s%s%s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
-                       jump_logged_,
+                printf("screen lock: t=%.1f JUMP #%u reason %s evidence %s%s%s%s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
+                       double(now) / 1e6, jump_logged_,
                        display::ClockLock::pulse_reason_name(
                            clock_lock_.pulse_reason()),
                        cand.evidence & display::ClockLock::kEvMedian ? "median " : "",
@@ -1100,8 +1114,8 @@ class Ar9311Screen final : public PlaneScreen {
             }
             if (clock_lock_.reacquire_count() != reacquire_logged_) {
                 reacquire_logged_ = clock_lock_.reacquire_count();
-                printf("screen lock: settle re-ACQUIRE #%u reason=%s (median slack %.0f us, target %.0f us)\n",
-                       reacquire_logged_, display::ClockLock::acq_reason_name(clock_lock_.acq_reason()), median, clock_lock_.target_us());
+                printf("screen lock: t=%.1f settle re-ACQUIRE #%u reason=%s (median slack %.0f us, target %.0f us)\n",
+                       double(now) / 1e6, reacquire_logged_, display::ClockLock::acq_reason_name(clock_lock_.acq_reason()), median, clock_lock_.target_us());
             }
             if (clock_lock_.target_delta_count() != target_delta_logged_) {
                 target_delta_logged_ = clock_lock_.target_delta_count();
@@ -1198,7 +1212,8 @@ class Ar9311Screen final : public PlaneScreen {
                 if(banding_.on) st += (st.empty()?"":" ")+std::string("BANDING ")+bb;
                 std::lock_guard<std::mutex> lk(phase_status_mu_); phase_status_=st;
             }
-            printf("screen lock: slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (strip0 gauge, excl scanout; centre +8.3 bottom +16.7), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95[ewma,censored] %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator current, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s, phase-auto %s banding %s\n",
+            printf("screen lock: t=%.1f slack min %.0f p01 %.0f p05 %.0f p50 %.0f p95 %.0f us (target %.0f), trim %+.1f ppm, camera %+.1f ppm%s, refresh %.2f us, off-median %u, late flips %u, replaced whole %u early-next %u early-whole %u, in order %us (held dropped %u), beam %s shown %llu adopted %llu late %llu refused %llu, latency %.0f ms (strip0 gauge, excl scanout; centre +8.3 bottom +16.7), genlock off, n3 off, camlock %s, pacing n %u int p50 %.0f p95 %.0f sd %.0f us late %u burst %u gaps %u, span %.1f ms, degraded duty %.1f%% (%llu/%llu s, %u trips), presented 1x %u 2x %u 3x+ %u burst %u, pic margin p50 %.0f min %.0f us n %u, r0->commit %.0f commit->flip %.0f us, torn-all %u severe %u, span p95[ewma,censored] %.1f ms span-target %s phase-target %+d ms%s, drift %+.0f ppm clamp fit/base/cap %u/%u/%u, r0 queue mean %.0f max %.0f us, estimator current, vblank age %.0f ms row %.2f us, tear-fallback %s inhibit %.0f s osd-overlay %s, settle %s acq %u last-acq %d overshoot %.0f reacq %u prior %+.0f/%.0f%s, phase-auto %s banding %s slack-n %u presented-gaps %u presented-sd %.0f presented-mean %.0f presented-max %.0f pacing-mean %.0f pacing-max %.0f span-n %u span-censored %u span-cens-by %u/%u/%u cand %d/%u/%+.0f level-streak %u inhibit-left %.1f err-ema %+.0f\n",
+                   double(now) / 1e6,
                    lock_slacks_.front(), at(0.01), at(0.05), at(0.5), at(0.95), shown_target_us, ppm,
                    clock_lock_.base_ppm(), clock_lock_.estimated() ? "" : " (not yet)", P, lock_late_,
                    lock_missed_vblanks_, lock_replaced_.exchange(0),
@@ -1248,7 +1263,23 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.prior_valid() ? clock_lock_.prior_ppm() : -999.0,
                    clock_lock_.prior_sigma_ppm(),
                    clock_lock_.prior_released() ? " released" : "",
-                   phase_auto_state, banding_state_.c_str());
+                   phase_auto_state, banding_state_.c_str(),
+                   unsigned(lock_slacks_.size()),
+                   presented_win.gaps, presented_win.sd_us,
+                   presented_win.mean_us, presented_win.max_us,
+                   pacing.mean_us, pacing.max_us,
+                   [&] { std::lock_guard<std::mutex> lock(span_dist_mu_);
+                         return unsigned(span_dist_.size()); }(),
+                   [&] { std::lock_guard<std::mutex> lock(span_dist_mu_);
+                         return span_dist_.censored(); }(),
+                   span_cens_sentinel_.load(), span_cens_order_.load(),
+                   span_cens_range_.load(),
+                   int(clock_lock_.candidate_info().state),
+                   clock_lock_.candidate_info().evidence,
+                   clock_lock_.candidate_info().offset_us,
+                   clock_lock_.level_streak(),
+                   clock_lock_.level_inhibit_left_s(double(now) / 1e6),
+                   clock_lock_.err_ema_us());
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -1341,7 +1372,11 @@ class Ar9311Screen final : public PlaneScreen {
                     const auto cf = capture_fit_.result(a.valid ? a.period_us : 0.0);
                     const double moved = cf.base_valid
                         ? clock_lock_.apply_capture_base(cf.base_candidate_ppm) : 0.0;
-                    printf("capture fit: valid %d n %u used %u outliers %u span %.1f s slope %+.1f ppm resid rms %.0f p95 %.0f q99 %.0f us base-candidate %+.1f ppm base-valid %d applied-move %+.2f ppm base %+.1f capture-updates %u resets %u segments %u steps %u step-retained %u step-excluded %u fit10s update5s\n",
+                    // Run99 D logging: median SCHED fit M beside
+                    // capture candidate C, D=M-C, median move,
+                    // capture veto reason. Measurement only.
+                    const auto mf = clock_lock_.median_fit_log();
+                    printf("capture fit: valid %d n %u used %u outliers %u span %.1f s slope %+.1f ppm resid rms %.0f p95 %.0f q99 %.0f us base-candidate %+.1f ppm base-valid %d applied-move %+.2f ppm base %+.1f capture-updates %u resets %u segments %u steps %u step-retained %u step-excluded %u fit10s update5s median-fit %+.1f ppm track-n %u rms %.0f sigma %.1f gate %s median-move %+.2f ppm D %+.1f ppm capture-veto %s veto-count %u base-updates %u\n",
                            cf.valid ? 1 : 0, cf.n, cf.used, cf.outliers,
                            cf.span_s, cf.slope_ppm, cf.resid_rms_us,
                            cf.resid_p95_us, cf.resid_q99_us,
@@ -1351,7 +1386,15 @@ class Ar9311Screen final : public PlaneScreen {
                            capture_fit_.resets(), cf.segments,
                            capture_fit_.steps(),
                            capture_fit_.last_step_retained(),
-                           capture_fit_.last_step_excluded());
+                           capture_fit_.last_step_excluded(),
+                           mf.fit_ppm, mf.n, mf.rms_us, mf.sigma_ppm,
+                           mf.gate, mf.move_ppm,
+                           mf.valid && cf.base_valid
+                               ? mf.fit_ppm - cf.base_candidate_ppm : -999.0,
+                           cf.base_valid ? clock_lock_.capture_veto_reason()
+                                         : "capture-invalid",
+                           clock_lock_.capture_veto_count(),
+                           clock_lock_.base_updates());
                 }
                 // Timing source dual-log (run 87): old nominal
                 // grid vs new trim-period grid, refresh source
@@ -1441,8 +1484,16 @@ class Ar9311Screen final : public PlaneScreen {
                         const auto lw10 = late_.window(now_s, 10);
                         const int ci = display::late_target_candidate_index(
                             late_target_.mode_pct());
-                        if (ci >= 0 && lw10.strip_n_by[0] + lw10.strip_n_by[1] +
-                                lw10.strip_n_by[2] + lw10.strip_n_by[3] > 0) {
+                        // Run99: OFF pack computes the 1% fit in
+                        // shadow (log-only, lin stays invalid so
+                        // nothing actuates) so OFF and armed packs
+                        // share one estimator; pre-arm gate reads
+                        // settled missing-frac + shadow raw.
+                        const int shadow_ci = ci >= 0 ? ci : 0;
+                        const bool have_fit = lw10.strip_n_by[0] +
+                            lw10.strip_n_by[1] + lw10.strip_n_by[2] +
+                            lw10.strip_n_by[3] > 0;
+                        if (ci >= 0 && have_fit) {
                             lin.fit_valid = true;
                             lin.fit_raw_offset_us =
                                 lw10.residual_raw_offset_us[ci];
@@ -1452,16 +1503,25 @@ class Ar9311Screen final : public PlaneScreen {
                             lin.fit_missing_frac = lw10.strip_missing_frac;
                             lin.fit_fill = lw10.strip_fill;
                         }
-                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-err %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d update5s fit10s residual\n",
-                               late_target_.mode_pct(), lin.fit_quantile_us,
+                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-err %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d update5s fit10s residual fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
+                               late_target_.mode_pct(),
+                               have_fit ? lw10.residual_quantile_us[shadow_ci] : 0.0,
                                lw10.lock_worst_median_us,
                                -lw10.lock_worst_median_us,
-                               lin.fit_raw_offset_us,
-                               ci >= 0 ? lw10.strip_quantile_us[ci] : 0.0,
-                               lin.fit_n, lw10.strip_total,
+                               have_fit ? lw10.residual_raw_offset_us[shadow_ci] : 0.0,
+                               have_fit ? lw10.strip_quantile_us[shadow_ci] : 0.0,
+                               lw10.strip_n, lw10.strip_total,
                                lw10.strip_missing, lw10.strip_missing_frac,
                                lw10.strip_fill,
-                               ci >= 0 && lw10.strip_raw_clamped[ci] ? 1 : 0);
+                               have_fit && lw10.strip_raw_clamped[shadow_ci] ? 1 : 0,
+                               lin.fit_valid ? 1 : 0, ci < 0 ? 1 : 0,
+                               lw10.strip_n_by[0], lw10.strip_n_by[1],
+                               lw10.strip_n_by[2], lw10.strip_n_by[3],
+                               lw10.worst_strip,
+                               lw10.strip_median_by_us[0],
+                               lw10.strip_median_by_us[1],
+                               lw10.strip_median_by_us[2],
+                               lw10.strip_median_by_us[3]);
                     }
                     { std::lock_guard<std::mutex> lk(late_mu_);
                       lout = late_target_.tick(lin); }
@@ -1471,7 +1531,7 @@ class Ar9311Screen final : public PlaneScreen {
                     // Holding freezes/ages window, never segments:
                     // disturbance refill cost deleted (open audit).
                     late_prev_state_ = int(lout.state);
-                    if (lout.delta_us != 0) clock_lock_.note_target_step(lout.delta_us);  // known delta, no reacquire
+                    // Target step noted at composition next judged second (run99 choke point).
                     late_offset_us_.store(late_target_.offset_us());
                     if (lout.disarm) {
                         late_pending_.note_disarm();
@@ -1482,14 +1542,23 @@ class Ar9311Screen final : public PlaneScreen {
                         printf("display: late target CLAMP hit offset %+.0f us hits %u (run 90)\n",
                                lout.offset_us, late_target_.clamp_hits());
                     }
-                    if (late_target_.mode_pct() != 0) {
+                    if (late_target_.mode_pct() != 0 ||
+                        phase_target_ms_.load() != 0) {
+                        // Run99 loud in-flight indication: a
+                        // nonzero manual Phase bench dial is
+                        // always visible, never dormant-silent.
                         std::lock_guard<std::mutex> lk(phase_status_mu_);
-                        char lb[96];
-                        std::snprintf(lb, sizeof(lb),
-                            "LATE %d%% off %+.1fms %s",
-                            late_target_.mode_pct(),
-                            late_target_.offset_us() / 1000.0,
-                            display::LateTarget::state_name(lout.state));
+                        char lb[128];
+                        if (late_target_.mode_pct() != 0)
+                            std::snprintf(lb, sizeof(lb),
+                                "LATE %d%% off %+.1fms %s",
+                                late_target_.mode_pct(),
+                                late_target_.offset_us() / 1000.0,
+                                display::LateTarget::state_name(lout.state));
+                        else
+                            std::snprintf(lb, sizeof(lb),
+                                "PHASE %+dms BENCH session-only",
+                                phase_target_ms_.load());
                         phase_status_ = std::string(lb) +
                             (phase_status_.empty() ? "" : " " + phase_status_);
                     }
@@ -1500,7 +1569,7 @@ class Ar9311Screen final : public PlaneScreen {
                            display::LateTarget::state_name(lout.state),
                            lout.offset_us, lw60.total, lw60.superseded,
                            lw60.fill, late_.resets());
-                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u safety %u freeze-cycles %u depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us\n",
+                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u\n",
                        late_target_.mode_pct() ? "target" : "shadow",
                        late_target_.mode_pct(),
                        display::LateTarget::state_name(lout.state),
@@ -1509,34 +1578,42 @@ class Ar9311Screen final : public PlaneScreen {
                        lout.hold_reason[0] ? ")" : "",
                        lout.offset_us, lout.delta_us, lout.error_pp,
                        lout.deadband_pp, late_target_.clamp_hits(),
-                       0,  // safety kickback deleted
-                       late_target_.freeze_cycles(),
+                       lout.desired_us, lout.in_flight_us,
+                       lout.want_delta_us,
                        lw60.depth_mean_us, lw60.depth_p90_us,
                        lw60.valid ? 1 : 0, lw60.total, lw60.adopted,
                        lw60.superseded, lw60.missing, pending_early_pts_ ? 1 : 0,
                        lw60.boundary,
                        lw60.adopted + lw60.superseded + lw60.missing, lw60.total,
                        lw60.late,
-                       lw60.late_frac * 100.0, lw60.fill,
+                       lw60.valid ? lw60.late_frac * 100.0 : -1.0,
+                       lw60.fill,
                        lw60.depth_mean_us, lw60.depth_p90_us,
                        lw60.median_worst_us,
-                       lw60.raw_offset_us[0] / 1000.0,
+                       lw60.valid ? lw60.raw_offset_us[0] / 1000.0 : 0.0,
                        late_.applied_us(0) / 1000.0,
-                       lw60.raw_offset_us[1] / 1000.0,
+                       lw60.valid ? lw60.raw_offset_us[1] / 1000.0 : 0.0,
                        late_.applied_us(1) / 1000.0,
-                       lw60.raw_offset_us[2] / 1000.0,
+                       lw60.valid ? lw60.raw_offset_us[2] / 1000.0 : 0.0,
                        late_.applied_us(2) / 1000.0,
-                       lw60.raw_offset_us[3] / 1000.0,
+                       lw60.valid ? lw60.raw_offset_us[3] / 1000.0 : 0.0,
                        late_.applied_us(3) / 1000.0,
                        late_.clamp_hits(0), late_.clamp_hits(1),
                        late_.clamp_hits(2), late_.clamp_hits(3),
                        late_.deadband_us(1),
-                       lw30.valid ? 1 : 0, lw30.late_frac * 100.0,
-                       lw30.raw_offset_us[1] / 1000.0,
-                       lw15.valid ? 1 : 0, lw15.late_frac * 100.0,
-                       lw15.raw_offset_us[1] / 1000.0,
+                       lw30.valid ? 1 : 0,
+                       lw30.valid ? lw30.late_frac * 100.0 : -1.0,
+                       lw30.valid ? lw30.raw_offset_us[1] / 1000.0 : 0.0,
+                       lw15.valid ? 1 : 0,
+                       lw15.valid ? lw15.late_frac * 100.0 : -1.0,
+                       lw15.valid ? lw15.raw_offset_us[1] / 1000.0 : 0.0,
                        late_.resets(), repeat_pct, pacing.sd_us,
-                       r0_commit_mean);
+                       r0_commit_mean,
+                       lw60.strip_total
+                           ? double(lw60.strip_missing) / lw60.strip_total
+                           : 0.0,
+                       lw60.valid ? 1 : 0,
+                       late_.clamp_lo(), late_.clamp_hi());
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
@@ -1692,7 +1769,7 @@ class Ar9311Screen final : public PlaneScreen {
     uint64_t last_vblank_us_ = 0, frame_us_ = 16667;
     // How long a start waits for the HDMI bridge to report the screen.
     static constexpr int kConnectWaitMs = 3000, kConnectPollMs = 50;
-    // One commit a frame, commit_lead_us_ before the vblank, with the
+    // One commit a frame, fixed commit lead before the vblank, with the
     // newest picture and UI (display/commit_timing.hpp, where the lead's
     // values and the 0.8 ms cliff are defined).
     // Beam racing: the vblank a commit made now would land on, by the
@@ -1748,7 +1825,7 @@ class Ar9311Screen final : public PlaneScreen {
     double ui_deadline(uint64_t now) const {
         return display::commit_deadline_period_us(
             last_vblank_us_, panel_period_now(now), now,
-            commit_lead_us_.load());
+            display::kCommitLeadDefaultUs);
     }
     void wait_flip(uint64_t cookie, uint32_t fb) {
         // One 3 s budget for the whole wait, however it is spent: a poll
@@ -2019,6 +2096,14 @@ class Ar9311Screen final : public PlaneScreen {
                     span_last_us_.store(clock_us());
                     { std::lock_guard<std::mutex> lock(span_dist_mu_);
                       span_dist_.add(sample); }
+                } else {
+                    // Run99: rejected span samples count as
+                    // censored in the log denominator, by reason.
+                    if (eta == ~uint64_t(0)) ++span_cens_sentinel_;
+                    else if (eta <= frame->dec_end_ts) ++span_cens_order_;
+                    else ++span_cens_range_;
+                    std::lock_guard<std::mutex> lock(span_dist_mu_);
+                    span_dist_.note_censored();
                 }
             }
             // Per-strip stage timing from the whole picture's
@@ -2106,8 +2191,7 @@ class Ar9311Screen final : public PlaneScreen {
         // anything else, so a hand-edited settings value cannot run the
         // lock at an unadvertised target.
         if (us != 4000 && us != 7000) return;
-        clock_lock_.note_target_step(us - slack_target_us_.load());
-        slack_target_us_.store(us);
+        slack_target_us_.store(us);  // step noted at composition (run99)
         if (!beam_race_) clock_lock_.set_target_us(us);
         printf("display: slack target %.0f us\n", us);
     }
@@ -2127,29 +2211,6 @@ class Ar9311Screen final : public PlaneScreen {
                    mode ? "FAST" : "STANDARD", mode ? 0.06 : 0.02,
                    mode ? 40.0 : 4.0, mode ? 2.0 : 1.0, mode ? 500.0 : 200.0);
     }
-    // Commit Lead: the next commit deadline and the next slack second
-    // read the new lead from the atomic; waking the commit loop makes
-    // even a wait already in progress re-aim at the new deadline (at
-    // the short lead it waits the extra 0.8 ms and picks up whatever
-    // came meanwhile; back at 2.0 ms it commits at once if the new
-    // deadline has passed, still clear of the 0.8 ms cliff). The lock
-    // then re-centres the phase over the following seconds - that
-    // re-centring, not the commit itself, is the 0.8 ms.
-    void set_commit_lead_us(int us) override {
-        // Only 2000/1200 are valid (the change handler enforces it);
-        // ignore anything else, so a hand-edited settings value cannot
-        // run the commit at an unadvertised lead.
-        // Run 87: fixed internal 2.0 ms; any stored/other
-        // value is forced, never run (see ascent prune note).
-        if (us != 2000) {
-            printf("display: commit lead %d ignored - fixed 2000 us (run 87)\n", us);
-            us = 2000;
-        }
-        if (uint64_t(us) == commit_lead_us_.exchange(uint64_t(us))) return;
-        wake_.notify_all();
-        printf("display: commit lead %.1f ms (margin above the 0.8 ms cliff %.1f ms)\n",
-               us / 1000.0, (us - int(display::kCommitCliffUs)) / 1000.0);
-    }
     // Phase Target: the tick shifts the beam target by the dial
     // in TEAR front mode and applies it within a second either
     // way (0 returns the target to the constant 6 ms base at
@@ -2160,7 +2221,7 @@ class Ar9311Screen final : public PlaneScreen {
         ms = display::clamp_phase_target_ms(ms);
         const int prev_ms = phase_target_ms_.exchange(ms);
         if (ms == prev_ms) return;
-        clock_lock_.note_target_step(double(ms - prev_ms) * 1000);
+        // Step noted at composition when eff actually moves (run99).
         printf("display: phase target %+d ms (%s)\n", ms,
                ms == 0 ? "today's TEAR front phase, live within 1 s"
                : ms == display::kPhaseTargetLegacyOnMs
@@ -2168,7 +2229,13 @@ class Ar9311Screen final : public PlaneScreen {
                    : "TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 earlier if positive, later if negative, live within 1 s");
     }
     void set_late_target_pct(int pct) override {
-        if (!late_pending_.command(pct)) return;
+        if (!late_pending_.command(pct)) {
+            // Same-pct re-pick during a watchdog disarm ramp was
+            // swallowed while the ramp disarmed underneath.
+            std::lock_guard<std::mutex> lock(late_mu_);
+            if (!late_target_.disarming()) return;
+            late_pending_.force_command(pct);
+        }
         apply_late_pending(clock_us());  // unlinked arm lands now
         printf("display: late target commanded %d%% RUNNING %d%% (session-only, default OFF)\n",
                late_mode_pct_.load(), late_pending_.running.load());

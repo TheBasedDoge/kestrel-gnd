@@ -160,6 +160,7 @@ struct LateFraction {
         double residual_quantile_us[4] = {};
         double residual_raw_offset_us[4] = {};
         double lock_worst_median_us = 0;
+        int worst_strip = -1;  // run99 log identity
         double strip_missing_frac = 0;
         double strip_fill = 0;  // strip_total / expected slots
         bool strip_raw_clamped[4] = {};
@@ -211,6 +212,7 @@ struct LateFraction {
                 w.strip_median_by_us[si] = med;
                 if (!have_worst || med < w.lock_worst_median_us) {
                     w.lock_worst_median_us = med; have_worst = true;
+                    w.worst_strip = si;
                 }
                 const int shift = int(std::lround(med / kBinWidthUs));
                 for (int i = 0; i < kBins; ++i) {

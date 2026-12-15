@@ -252,6 +252,10 @@ class SpanDistribution {
         while (samples_.size() > 600) samples_.pop_front();
     }
     void reset() { samples_.clear(); censored_ = 0; }
+    // Run99: a sample the caller rejected before add() (invalid
+    // ETA, out of range) still counts as censored, so the log's
+    // span n/censored denominator is honest.
+    void note_censored() { ++censored_; }
     unsigned censored() const { return censored_; }
     size_t size() const { return samples_.size(); }
     // The p95, same index convention as the screen lock's log
@@ -279,8 +283,7 @@ class SpanDistribution {
 inline constexpr int kPhaseTargetMinMs = -6;
 inline constexpr int kPhaseTargetMaxMs = 8;
 inline constexpr int kPhaseTargetLegacyOnMs = 3;
-// Effective-target clamp, the screenlock test hook's range
-// (/tmp/kestrel-screenlock-target-us accepts 500..14000).
+// Effective-target clamp for the Phase dial composition.
 inline constexpr double kPhaseTargetEffMinUs = 500;
 inline constexpr double kPhaseTargetEffMaxUs = 14000;
 

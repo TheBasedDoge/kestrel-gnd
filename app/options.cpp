@@ -128,8 +128,7 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions& 
 	// as the recordings are (fpvOS_YYYYMMDD_HHMMSS.log), so it survives a
 	// power-off; and the air unit's flight logs (sent at link-up).
 	sd_log::init(settings.get(dvr::setting::dvr_dir));
-	ar_cfg.air_logs = settings.get(hud::setting::hud_debug);
-	sd_log::set_enabled(ar_cfg.air_logs);
+	sd_log::set_enabled(settings.get(hud::setting::hud_debug));
 	// The low-latency video features, each with a switch that survives a
 	// reboot (the KESTREL_* variables and the /tmp files still work too):
 	//   stream_decode: 0   pictures go to the decoder whole

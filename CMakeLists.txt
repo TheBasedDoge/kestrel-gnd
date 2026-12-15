@@ -303,6 +303,11 @@ if(KESTREL_TESTS)
     kestrel_test(late_target_test)   # display/late_target.hpp: header only
     kestrel_test(run92_gate_test)    # delivery gate: Late armed/population/constant
     kestrel_test(run98_gate_test)    # one candidate, symmetric level, frame servo, step history
+    kestrel_test(run99_gate_test)    # menu->screen->log, commanded!=running, clamp truth, session-only 600
+    target_compile_definitions(run99_gate_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    add_test(NAME pruned_symbols COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
+    add_test(NAME pruned_symbols_selftest COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR}/tools/test/pruned_fixture -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
+    set_tests_properties(pruned_symbols_selftest PROPERTIES WILL_FAIL TRUE)
     kestrel_test(clock_lock_test)    # jump offset/no automatic ACQUIRE
     kestrel_test(strip_phase_test)     # display/strip_phase.hpp: header only
     kestrel_test(capture_fit_test)  # display/capture_fit.hpp: header only

@@ -43,10 +43,6 @@ class PlaneScreen : public hal::FrameSink {
     // 2 SCHED (scheduled acquisition, Standard tracking).
     // Applies live; other screens ignore it.
     virtual void set_settle_mode(int) {}
-    // Commit Lead (Ar9311Screen only): how long before the vblank the
-    // screen commits, us - 2000 (the default) or 1200
-    // (display/commit_timing.hpp). Applies live; other screens ignore it.
-    virtual void set_commit_lead_us(int) {}
     // Phase Target (Ar9311Screen only): TEAR front-buffer mode
     // only, beam target dial -6..+8 ms in 1 ms steps
     // (display/tear_fallback.hpp). 0 is today's target, +3 the

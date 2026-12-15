@@ -1,4 +1,5 @@
 #include "receiver_controls.hpp"
+#include "base/codec_clock_split.hpp"
 #include "system/air/camera.hpp"
 #include "system/air/encoder.hpp"
 #include "system/air/power.hpp"
@@ -157,7 +158,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         const bool goggle600 = e.codec_clock == 4 || e.codec_clock == 5;
         cc.reason = std::string("States: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Defaults both DEFAULT (actual bootloader MHz unknown). Air 600 gated/refused; span win unmeasured; 100 C reverts that end to 300 actual.")
             + (air_raised ? " AIR 500: Early Strip stale-row floor rises (dial default 65%; judge forced submits/seam, 70% cell)." : "")
-            + (goggle600 ? " GOGGLE 600 BENCH ONLY: better cooling there is hypothesis; bench before flight, no BUFFER, kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + BUFFER core contention; no Early coupling." : "")
+            + (goggle600 ? " GOGGLE 600 BENCH ONLY session-only (never persisted, resets at boot): better cooling there is hypothesis; bench before flight, no BUFFER, kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + BUFFER core contention; no Early coupling." : "")
+            + (codec_clock_split::thermal_reverted().load() ? " THERMAL REVERTED: goggle codec reverted to 300 MHz actual and persisted downgraded; re-pick to re-apply." : "")
             + (air_raised && !(linked && u.codec_clock) ? " AIR HELD not-running: air capability codecclock absent/unlinked; goggle half still applies." : "");
     }
     // Queue Reorder: only where the air unit takes it (qreorder=1).

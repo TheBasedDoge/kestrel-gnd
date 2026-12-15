@@ -397,7 +397,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
             const int s = strips.load(), m = air_strips_max_.load();
             return !strips_supported() || s < 2 || m < 2 || rec_stream_ ? 1 : std::min(s, m);
         }
-        std::atomic<bool> air_logs;   // hud_debug: the air unit's flight logs, sent at link-up
         bool stream_decode;   // KESTREL_STREAM_DECODE / stream_decode: 0 (default on)
         std::atomic<int>  max_bw_mhz; // ar8030_max_bw_mhz: the video link bandwidth cap sent at link-up, 5/10/20/40, 0 AUTO (stock: 20 or 40)
         std::atomic<int>  max_mcs;    // ar8030_max_mcs: Open8030 here, the highest MCS its receive policy may use (-1: none)
