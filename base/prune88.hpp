@@ -18,8 +18,9 @@
 // bits, vendor encoder defaults. Early Strip dial restored
 // run 90 (Alex): 500..800 step 50, default 650, persisted loud.
 // Codec Clock KEPT+SPLIT (run 89): one four-state enum; legacy
-// 500 -> both-500 loud, invalid -> both-DEFAULT loud. Manual Phase is a session-only bench
-// override: persisted phase_target_ms/front_phase rewrite to 0.
+// 500 -> both-500 loud, invalid -> both-DEFAULT loud. Manual
+// Phase persisted run101 (Alex): valid -6..+8 honoured,
+// invalid rewrite 0; front_phase tombstone stays 0.
 // Strips count is NOT forced (default 2 vs frozen 4-strip geometry
 // is stated policy: honoured, loud in link-up/record, geometry
 // claims void unless strips=4).
@@ -77,7 +78,9 @@ inline Resolved resolve(const Stored& s) {
     count(s.phase_auto, 0);
     count(s.span_target, 0);
     count(s.slack_floor_us, 6000);
-    count(s.phase_target_ms, 0);
+    if (s.phase_target_ms >= -6 && s.phase_target_ms <= 8)
+        r.value.phase_target_ms = s.phase_target_ms;
+    else if (s.phase_target_ms != 0) ++r.rewrites;
     count(s.front_phase, 0);
     // Codec Clock split (run 89): one enum, legacy migration.
     const auto cm = codec_clock_split::migrate(s.codec_clock);

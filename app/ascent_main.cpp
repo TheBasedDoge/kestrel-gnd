@@ -251,7 +251,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // link-up (88a) so an air unit holding MILD/STRONG/Fast is
         // driven standard. Codec Clock kept: 500 honoured loud,
         // 600/300/400 -> DEFAULT loud. Phase dial session-only.
-        int session_phase_ms = 0;
+        int session_phase_ms = 0;  // run101: persisted, restored
         int session_late_pct = 0;  // run101: persisted, restored at startup
         {
             prune88::Stored s;
@@ -428,14 +428,20 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Phase Target: session-only bench override (run 88),
         // default 0 every power cycle; persisted dial tombstone-
         // rewritten above. Escape-zone extremes labelled in menu.
+        session_phase_ms=settings.get(display::setting::phase_target_ms);
         receiver.screen->set_phase_target_ms(session_phase_ms);
+        printf("display: phase target restored %+d ms persisted (run101)\n",session_phase_ms);
         {int stored=settings.get(display::setting::late_target_pct);
          if(stored!=0 && stored!=1 && stored!=2 && stored!=5){
            printf("display: late target stored %d%% invalid - rewritten OFF loud\n",stored);
            stored=0; settings.set(display::setting::late_target_pct,0); settings.flush();}
          session_late_pct=stored;
          receiver.screen->set_late_target_pct(stored);
-         printf("display: late target restored %d%% persisted (run101, HUD row shows armed)\n",stored);}
+         printf("display: late target restored %d%% persisted (run101, HUD row shows armed)\n",stored);
+         if(stored!=0 && session_phase_ms!=0){
+           printf("display: late armed + phase %+d both persisted - late wins, phase forced 0 loud\n",session_phase_ms);
+           session_phase_ms=0; receiver.screen->set_phase_target_ms(0);
+           settings.set(display::setting::phase_target_ms,0); settings.flush();}}
         // Estimator: CURRENT only (LSQ deleted run 87).
         // estimator_mode key scrubbed above; CURRENT is the only estimator.
         // Tear Fallback (saved setting, default ON = today):
@@ -735,6 +741,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 if(value != 0 && session_phase_ms != 0) {
                     session_phase_ms = 0;
                     receiver.screen->set_phase_target_ms(0);
+                    settings.set(display::setting::phase_target_ms,0);
+                    settings.flush();
                     printf("display: late target armed %d%% - manual Phase forced 0 loud, mutually exclusive (run 90)\n", value);
                 }
                 receiver.screen->set_late_target_pct(value);
@@ -762,11 +770,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     settings.flush();
                     printf("display: manual Phase touched - late target DISARMED loud, offset step noted (run96)\n");
                 }
-                session_phase_ms = value;  // session-only, never persisted (run 88)
+                session_phase_ms = value;
+                settings.set(display::setting::phase_target_ms,value);
+                settings.flush();
                 receiver.screen->set_phase_target_ms(value);
-                return std::string("Phase target (bench, session-only) ") +
+                return std::string("Phase target (persisted) ") +
                     (value > 0 ? "+" : "") + std::to_string(value) +
-                    " ms - resets to 0 at power cycle; extremes are escape-zone/non-settling";
+                    " ms - persisted across power cycles; extremes are escape-zone/non-settling";
             }
             if(id=="tear_fallback") {
                 const bool on = value != 0;
@@ -1131,7 +1141,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(persisted) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
