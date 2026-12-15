@@ -277,7 +277,7 @@ void run_combine(int argc, char **argv) {
     const uint64_t cma_free = meminfo_kb("CmaFree:") * 1024;
     fprintf(stderr,
             "combine budget: tracks=%u pics~%zu max_sample=%u packet=%u input=%zu capture_est=%zu "
-            "output=%zu model=%zu cma_free=%llu cma_total=%llu rss_kb=%llu\n",
+            "output=%zu model=%zu cma_free_info=%llu cma_total=%llu rss_kb=%llu\n",
             n, total_est, max_sample, packet_bytes, size_t(n) * packet_bytes, capture_est,
             output_est, model, (unsigned long long)cma_free,
             (unsigned long long)(meminfo_kb("CmaTotal:") * 1024),
@@ -290,112 +290,7 @@ void run_combine(int argc, char **argv) {
     const auto started = std::chrono::steady_clock::now();
     size_t emitted = 0, skipped = 0;
     uint64_t queue_drops = 0;
-    bool sequential = !cma_free || cma_free < model;  // run97: CmaFree=0 exhausted/parse-miss, never parallel
-    if (sequential) {
-        // Sequential fallback: one decoder at a time into a joined-raw
-        // temp file, then encode. Bounded by one capture pool; slower
-        // and needs SD space, but combine existence does not depend on
-        // fitting 4 decoder pools + encoder in CMA at once.
-        fprintf(stderr, "combine: CMA free below model, sequential-strip fallback\n");
-        size_t total = 0;
-        { auto pl = make_planner(); dvr::CombinePicture pic; while (pl.next(pic)) ++total; }
-        const size_t frame_bytes = size_t(width) * coded * 3 / 2;
-        const std::string raw_path = std::string(argv[3]) + ".rawtmp";
-        struct RawGuard { std::string p; ~RawGuard() { unlink(p.c_str()); } } guard{raw_path};
-        struct statvfs vfs{};
-        require(!statvfs(std::filesystem::path(raw_path).parent_path().c_str(), &vfs) &&
-                    uint64_t(vfs.f_bavail) * vfs.f_frsize > uint64_t(total) * frame_bytes,
-                "Combine needs more free space for sequential fallback (or combine on PC)");
-        FILE *raw = fopen(raw_path.c_str(), "w+b");
-        require(raw, "Combine cannot create sequential temp file");
-        std::vector<uint8_t> ready(total, 0);
-        std::vector<uint8_t> strip_ready(total, 0);
-        dvr::ExportSource::Sample sample;
-        for (unsigned s2 = 0; s2 < n; ++s2) {
-            const unsigned k = file_of_strip[s2];
-            std::fill(strip_ready.begin(), strip_ready.end(), 0);
-            auto dec = std::make_unique<CombineDecode>(argv[4], packet_bytes);
-            for (auto &par : source.track(k).parameters)
-                dec->decoder.feed_packet_to_decoder(const_cast<uint8_t*>(par.data()), par.size(), 0, 0, (par[4] >> 1) & 63, 0, 0);
-            std::shared_ptr<DecodedUnit> held;
-            unsigned stalls = 0;
-            auto pl = make_planner();
-            dvr::CombinePicture pic;
-            size_t pi = 0;
-            for (; pl.next(pic); ++pi) {
-                require(!canceled, "Combine canceled");
-                const int idx = pic.sample[k];
-                if (idx >= 0) {
-                    source.track_sample_into(k, unsigned(idx), sample);
-                    const uint64_t qb = dec->sink->queued.load();
-                    dec->decoder.feed_packet_to_decoder(sample.bytes.data(), sample.bytes.size(),
-                                                        sample.us, 0, sample.nal, 0, 0, sample.key);
-                    if (dec->decoder.keyframe_in()) {
-                        auto f = dec->sink->take_at(dec->decoder, sample.us, std::chrono::seconds(1));
-                        if (f) { held = f; stalls = 0; }
-                        else if (dec->sink->queued.load() > qb) stalls = 0;
-                        else if (++stalls >= 30)
-                            throw std::runtime_error("Combine decoder stalled on strip " + std::to_string(k));
-                    }
-                }
-                if (!held) continue;
-                strip_ready[pi] = 1;
-                const unsigned origin = layout.origin[s2], h = coded_by_strip[s2];
-                for (unsigned r = 0; r < h; ++r) {
-                    fseeko(raw, off_t(pi * frame_bytes + size_t(origin + r) * width), SEEK_SET);
-                    require(fwrite(held->data[0] + size_t(r) * held->linesize[0], 1, width, raw) == width,
-                            "Combine sequential temp write failed");
-                }
-                for (unsigned plane = 1; plane < 3; ++plane) {
-                    const size_t base = plane == 1 ? size_t(width) * coded : size_t(width) * coded * 5 / 4;
-                    for (unsigned r = 0; r < h / 2; ++r) {
-                        fseeko(raw, off_t(pi * frame_bytes + base + size_t(origin / 2 + r) * (width / 2)), SEEK_SET);
-                        require(fwrite(held->data[plane] + size_t(r) * held->linesize[plane], 1, width / 2, raw) == width / 2,
-                                "Combine sequential temp write failed");
-                    }
-                }
-                if (pi % 60 == 0)
-                    printf("EXPORT PROGRESS %d\n", int(std::min<size_t>(99, (s2 * total + pi) * 80 / (size_t(n) * total))));
-            }
-            queue_drops += dec->sink->dropped_queue.load();
-            dec.reset();
-            for (size_t i = 0; i < total; ++i) ready[i] = (s2 == 0 ? strip_ready[i] : (ready[i] && strip_ready[i]));
-        }
-        hal::DmaSurface output(width, coded * 3 / 2, 8);
-        auto destination = output.yuv(width, height, coded);
-        dvr::AscentExportWriter encoder;
-        encoder.init(argv[5], argv[3], width, height, fps);
-        std::vector<uint8_t> frame(frame_bytes);
-        auto pl = make_planner();
-        dvr::CombinePicture pic;
-        size_t pi = 0;
-        uint64_t base_us = 0;
-        for (; pl.next(pic); ++pi) {
-            require(!canceled, "Combine canceled");
-            if (!ready[pi]) { ++skipped; continue; }
-            if (!emitted) base_us = pic.us;
-            fseeko(raw, off_t(pi * frame_bytes), SEEK_SET);
-            require(fread(frame.data(), 1, frame_bytes, raw) == frame_bytes, "Combine sequential temp read failed");
-            output.sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
-            for (unsigned r = 0; r < coded; ++r)
-                memcpy(output.data + size_t(r) * output.stride, frame.data() + size_t(r) * width, width);
-            for (unsigned plane = 1; plane < 3; ++plane) {
-                const size_t src = plane == 1 ? size_t(width) * coded : size_t(width) * coded * 5 / 4;
-                const size_t dst = plane == 1 ? size_t(output.stride) * coded : size_t(output.stride) * coded * 5 / 4;
-                for (unsigned r = 0; r < coded / 2; ++r)
-                    memcpy(output.data + dst + size_t(r) * (output.stride / 2),
-                           frame.data() + src + size_t(r) * (width / 2), width / 2);
-            }
-            output.sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
-            encoder.frame(destination, output.bytes, pic.us - base_us, pic.ticks);
-            ++emitted;
-            if (pi % 60 == 0)
-                printf("EXPORT PROGRESS %d\n", int(80 + std::min<size_t>(19, pi * 20 / total)));
-        }
-        fclose(raw);
-        require(emitted > 0, "Strip recording produced no whole picture");
-        encoder.finish();
-    } else {
+    { // run102: seq fallback deleted; codec-pool parallel combine, allocate-or-fail-loud (no CmaFree gate)
         hal::DmaSurface output(width, coded * 3 / 2, 8);
         auto destination = output.yuv(width, height, coded);
         output.sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
@@ -467,14 +362,14 @@ void run_combine(int argc, char **argv) {
                 printf("EXPORT PROGRESS %d\n", percent);
             }
         }
-        for (unsigned k = 0; k < n; ++k) queue_drops += decoders[k]->sink->dropped_queue.load();
+        for (unsigned k = 0; k < n; ++k) { queue_drops += decoders[k]->sink->dropped_queue.load(); decoders[k].reset(); } // explicit joiner/decoder release before encoder finish; output surface is codec-pool DMA
         require(emitted > 0, "Strip recording produced no whole picture");
         require(!canceled, "Combine canceled");
         encoder.finish();
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    fprintf(stderr, "combine: %zu frames (%zu skipped, held strip, queue_drops=%llu, sequential=%d) %.3fs %.2ffps rss_kb=%llu cma_free=%llu\n",
-            emitted, skipped, (unsigned long long)queue_drops, int(sequential), seconds,
+    fprintf(stderr, "combine: %zu frames (%zu skipped, held strip, queue_drops=%llu) %.3fs %.2ffps rss_kb=%llu cma_free_info=%llu\n",
+            emitted, skipped, (unsigned long long)queue_drops, seconds,
             emitted / seconds, (unsigned long long)rss_kb(),
             (unsigned long long)(meminfo_kb("CmaFree:") * 1024));
     puts("EXPORT DONE");

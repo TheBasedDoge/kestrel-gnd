@@ -29,18 +29,13 @@ inline constexpr Setting<bool> dvr_strip_tracks{"dvr_strip_tracks", true};  // s
 // is unchanged when this is off. Both true (a hand-edited file): BUFFER
 // wins, and the menu writes both keys back to the one mode picked.
 inline constexpr Setting<bool> dvr_buffer{"dvr_buffer", false};
-// BUFFER's HUD composite: off (the default) records video only. On is
-// refused cleanly at REC start until the UI plane's DMA-BUF is exposed
-// to the recorder - compositing it would read ~498 MB/s more, so it is
-// its own bench cell, never silently video-only.
-inline constexpr Setting<bool> dvr_buffer_hud{"dvr_buffer_hud", false};
 
 // The three Stream Modes as the menu values them. Resolved from the two
 // bools above so an old settings file (strip tracks only) reads exactly
 // as before.
-enum class StreamMode : int { Whole = 0, Strip = 1, Buffer = 2 };
+enum class StreamMode : int { Whole = 0, Strip = 1 }; // BUFFER deleted run102
 inline StreamMode resolve_stream_mode(bool strip_tracks, bool buffer) {
-    if (buffer) return StreamMode::Buffer;
+    (void)buffer; // stored BUFFER migrates to Strip in ascent_main
     if (strip_tracks) return StreamMode::Strip;
     return StreamMode::Whole;
 }

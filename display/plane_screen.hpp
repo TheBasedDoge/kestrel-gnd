@@ -65,6 +65,9 @@ class PlaneScreen : public hal::FrameSink {
     // its next tick instead of reading the step as a rate.
     // Other screens ignore it.
     virtual void note_pipeline_config_change(int) {}
+    // Link Fallback tier step (run102): known disturbance -
+    // label + segment Late once + hold, never correction/reset.
+    virtual void note_link_fallback_step(int) {}
     // Tear Fallback (Ar9311Screen only): ON (default) is today's
     // degraded trip - 2 bad seconds suspend racing into
     // whole-picture timing for the hold. OFF never suspends;

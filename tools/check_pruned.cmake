@@ -32,7 +32,13 @@ set(forbidden
     "set_span_target"
     "set_cam_lock"
     "safety_latch"
-    "kSafetyLatch")
+    "kSafetyLatch"
+    "BufferRecorder"
+    "buffer_recorder"
+    "buffer_stats"
+    "sequential-strip"
+    "sequential fallback"
+    "dvr_buffer_hud")
 
 # Explicit allowlist: rollback tombstones and reserved wire
 # codes. Anything else matching a forbidden pattern fails.
@@ -64,7 +70,8 @@ file(GLOB_RECURSE sources RELATIVE "${SRC}"
     "${SRC}/hud/*.cpp" "${SRC}/hud/*.hpp"
     "${SRC}/radio/*.cpp" "${SRC}/radio/*.hpp"
     "${SRC}/system/*.cpp" "${SRC}/system/*.hpp"
-    "${SRC}/platform/*.cpp" "${SRC}/platform/*.hpp")
+    "${SRC}/platform/*.cpp" "${SRC}/platform/*.hpp"
+    "${SRC}/dvr/*.cpp" "${SRC}/dvr/*.hpp")
 
 set(hits 0)
 foreach(f IN LISTS sources)

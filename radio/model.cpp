@@ -233,7 +233,7 @@ void Model::save(Settings& s, const Command& c) {
     } else if (const auto* a = std::get_if<cmd::SearchPrune>(&c)) {
         s.set(setting::ar8030_search_prune, a->profile);  // sent when its info says searchprune=1
     } else if (const auto* a = std::get_if<cmd::StripOverlap>(&c)) {
-        s.set(setting::ar8030_strip_overlap, a->profile); // sent when its info says stripoverlap=1
+        s.set(setting::ar8030_strip_overlap, a->profile<0?0:a->profile>2?2:a->profile); // sent when its info says stripoverlap=1
     } else if (const auto* a = std::get_if<cmd::ChromaQp>(&c)) {
         s.set(setting::ar8030_chroma_qp, a->profile);     // sent when its info says chromaqp=1
     } else if (const auto* a = std::get_if<cmd::QueueReorder>(&c)) {

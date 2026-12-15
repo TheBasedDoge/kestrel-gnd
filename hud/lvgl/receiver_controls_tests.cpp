@@ -271,7 +271,7 @@ int main() {
                   "HTS Poke offers 2240..1960 with the Camera Lock warning");
             check(!state.controls.count("Strip Geom"),"Strip Geom absent (deleted run 88)");
             check(!state.controls.count("Search Prune"),"Search Prune absent (deleted run 88)");
-            check(!state.controls.count("Strip Overlap"),"Strip Overlap absent (deleted run 88)");
+            check(state.controls.count("Strip Overlap") && state.controls.at("Strip Overlap").choices.size()==3,"Strip Overlap 16/8/0 present run102");
             check(!state.controls.count("Chroma QP"),"Chroma QP absent (deleted run 88)");
             const auto& qr=state.controls.at("Queue Reorder");
             check(qr.enabled && qr.choices.size()==2 && qr.choices[0].value==0 &&

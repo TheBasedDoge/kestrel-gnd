@@ -175,7 +175,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "How far into each strip the air encoder starts, % of strip rows. 65% default. Always listed: editable and persisted unlinked, held loud until the air unit advertises earlyfrac, then sent. Lower = earlier strips, stale-row seam risk; higher = later, span/banding risk. Air Codec 500 raises the floor."));
         if (backend.controls.count("Codec Clock"))
             result.insert(result.begin() + at++, unavailable("Codec Clock", "Codec Clock",
-                "One six-state row: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Goggle half applies unlinked, no Early coupling, thermal/BUFFER core cost. Air half held loud without codecclock capability, Early stale-row floor rises. air 600 gated/refused, goggle 600 bench-only loud no BUFFER; legacy 500 migrates both-500 loud, invalid both-DEFAULT loud; rollback loses raised state to DEFAULT loud."));
+                "One six-state row: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Goggle half applies unlinked, no Early coupling, thermal/core cost. Air half held loud without codecclock capability, Early stale-row floor rises. air 600 gated/refused, goggle 600 bench-only loud ; legacy 500 migrates both-500 loud, invalid both-DEFAULT loud; rollback loses raised state to DEFAULT loud."));
         // Grouped experiment profiles (run 71) head the experiment
         // block, above the individual rows they set: one flip for
         // the grouped bench cell, the rows below for the fallback
@@ -253,7 +253,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "only ever lowers the bitrate; Race Mode wins while active and Max Bitrate still "
                 "binds. Judge it on the air log's ring verdict line plus span and glass, A/B/A "
                 "in one session. CURRENT is the rollback."));
-        result.insert(result.begin() + at++, unavailable("Race Mode", "Race Mode",
+        result.insert(result.begin() + at++, unavailable("Race Mode", "Link Fallback",
             "Signal-score ladder: AUTO steps share, resend cap, Ring Cap and focus QP between R0 Race (50% share, cap 2), R1 Cruise (42%, cap 3) and R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades and recovers; RACE locks R0. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says race=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings still bind; beam slack base is constant 4.0 ms at every rung."));
         if (backend.controls.count("Max Exposure"))
             result.insert(result.begin() + at++, unavailable("Max Exposure", "Max Exposure",

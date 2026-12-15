@@ -185,9 +185,9 @@ static const int kArPredictMcsCount = 2;
 // Byte Cap (run 68, shadow): OFF is today exactly, SHADOW logs
 // the would-be scale grid air-side, no scale applied. No
 // actuation cell exists in this build. Only bytecap=1.
-static const int kArByteCapVals[]     = { 0, 1 };
-static const char* kArByteCapLabels[] = { "OFF", "SHADOW" };
-static const int kArByteCapCount = 2;
+static const int kArByteCapVals[]     = { 0, 1, 2 };
+static const char* kArByteCapLabels[] = { "OFF", "SOFT", "HARD" };
+static const int kArByteCapCount = 3;
 // Decode Defer (run 68, shadow): ground-only gate
 // (ar8030_decode_defer; OFF: today's behaviour exactly,
 // SHADOW: deferrable-bottom + centre-reap overlap line in the
@@ -250,9 +250,10 @@ static const int kArDiagnosticsCount = 3;
 static inline int diagnostics_profile(int queue_reorder, int predict_mcs, int byte_cap,
                                       int decode_defer, int e2e_ts) {
     const int shadows = (queue_reorder == 1) + (predict_mcs == 1) +
-                        (byte_cap == 1) + (decode_defer == 1);
-    if (shadows == 4 && e2e_ts >= 1) return 1;  // SHADOW (E2E LOG or OSD)
-    if (shadows == 0 && e2e_ts == 0) return 0;  // OFF
+                        (decode_defer == 1);  // byte cap actuating run102, never diagnostics
+    if (byte_cap != 0) return 2;
+    if (shadows == 3 && e2e_ts >= 1) return 1;
+    if (shadows == 0 && e2e_ts == 0) return 0;
     return 2;  // CUSTOM
 }
 // Settings-record names for the derived profile state.

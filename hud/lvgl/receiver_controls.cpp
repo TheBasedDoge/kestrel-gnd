@@ -158,7 +158,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         const bool goggle600 = e.codec_clock == 4 || e.codec_clock == 5;
         cc.reason = std::string("States: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Defaults both DEFAULT (actual bootloader MHz unknown). Air 600 gated/refused; span win unmeasured; 100 C reverts that end to 300 actual.")
             + (air_raised ? " AIR 500: Early Strip stale-row floor rises (dial default 65%; judge forced submits/seam, 70% cell)." : "")
-            + (goggle600 ? " GOGGLE 600 BENCH ONLY session-only (never persisted, resets at boot): better cooling there is hypothesis; bench before flight, no BUFFER, kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + BUFFER core contention; no Early coupling." : "")
+            + (goggle600 ? " GOGGLE 600 BENCH ONLY session-only (never persisted, resets at boot): better cooling there is hypothesis; bench before flight, , kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + core contention; no Early coupling." : "")
             + (codec_clock_split::thermal_reverted().load() ? " THERMAL REVERTED: goggle codec reverted to 300 MHz actual and persisted downgraded; re-pick to re-apply." : "")
             + (air_raised && !(linked && u.codec_clock) ? " AIR HELD not-running: air capability codecclock absent/unlinked; goggle half still applies." : "");
     }
@@ -168,6 +168,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Predictive MCS: only where the air unit takes it (predict=1).
     if(linked && u.predict_mcs)
         choice("Predictive MCS",e.predict_mcs,true,true,table(air::kArPredictMcsVals,air::kArPredictMcsLabels,air::kArPredictMcsCount));
+    if(linked && u.strip_overlap)
+        choice("Strip Overlap",e.strip_overlap,true,true,{{0,"16"},{1,"8"},{2,"0"}});
     // Byte Cap: only where the air unit takes it (bytecap=1).
     if(linked && u.byte_cap)
         choice("Byte Cap",e.byte_cap,true,true,table(air::kArByteCapVals,air::kArByteCapLabels,air::kArByteCapCount));
@@ -199,7 +201,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
                true,true,table(air::kArDiagnosticsVals,air::kArDiagnosticsLabels,air::kArDiagnosticsCount));
         if(controls_["Diagnostics"].enabled)
             controls_["Diagnostics"].reason=
-                "SHADOW sets Queue Reorder, Predictive MCS, Byte Cap and Decode Defer to "
+                SHADOW sets Queue Reorder, Predictive MCS and Decode Defer to "
                 "SHADOW and E2E Timestamps to LOG (OSD kept); OFF turns all five off. "
                 "Log-only either way. CUSTOM: set individually.";
     }
@@ -214,7 +216,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Race Mode: always listed and editable (OFF must be reachable
     // before/without a link); actuation needs race=1, and the reason
     // says truthfully when it cannot actuate.
-    choice("Race Mode",e.race_mode,true,true,{{0,"OFF"},{1,"AUTO"},{2,"RACE"}});
+    choice("Race Mode",e.race_mode,true,true,{{0,"OFF"},{1,"AUTO"},{2,"LOCK R0"}});
     { auto& rc = controls_["Race Mode"];
       rc.known = true; rc.enabled = true;
       rc.reason = e.race_mode == 0 ? "Off is today's behaviour exactly."
@@ -292,6 +294,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
     else if(id=="Codec Clock") encoder_.set_codec_clock_split(value);
     else if(id=="Queue Reorder") encoder_.set_queue_reorder(value);
     else if(id=="Predictive MCS") encoder_.set_predict_mcs(value);
+    else if(id=="Strip Overlap") encoder_.set_strip_overlap(value);
     else if(id=="Byte Cap") encoder_.set_byte_cap(value);
     else if(id=="Decode Defer") encoder_.set_decode_defer(value);
     else if(id=="E2E Timestamps") encoder_.set_e2e_ts(value);
@@ -300,7 +303,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
             const auto e=encoder_.state();
             if(e.queue_reorder!=value) encoder_.set_queue_reorder(value);
             if(e.predict_mcs!=value) encoder_.set_predict_mcs(value);
-            if(e.byte_cap!=value) encoder_.set_byte_cap(value);
+            if(value==0 && e.byte_cap!=0) encoder_.set_byte_cap(0); // OFF clears actuating byte cap; SHADOW never arms it
             if(e.decode_defer!=value) encoder_.set_decode_defer(value);
             // SHADOW brings E2E LOG up from OFF and keeps OSD;
             // OFF turns E2E off with the shadows.

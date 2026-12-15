@@ -1310,6 +1310,9 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.level_streak(),
                    clock_lock_.level_inhibit_left_s(double(now) / 1e6),
                    clock_lock_.err_ema_us());
+            printf("pacing1s t=%.1f n %u int p50 %.0f p95 %.0f mean %.0f max %.0f sd %.0f late %u burst %u gaps %u presented 1x %u 2x %u 3x+ %u burst %u gaps %u mean %.0f sd %.0f max %.0f torn %u severe %u\n",
+                   double(now)/1e6,pacing.n,pacing.p50_us,pacing.p95_us,pacing.mean_us,pacing.max_us,pacing.sd_us,pacing.late,pacing.burst,pacing.gaps,
+                   presented_win.one,presented_win.two,presented_win.many,presented_win.burst,presented_win.gaps,presented_win.mean_us,presented_win.sd_us,presented_win.max_us,torn_all_win_,severe_win_);
             {
                 // Per-strip stage means this window (run 30):
                 // enc/rf/dec ms per strip, the profile the glass
@@ -2306,6 +2309,10 @@ class Ar9311Screen final : public PlaneScreen {
     // second's straddling samples (see lsq_config_pending_).
     void note_pipeline_config_change(int code) override {
         if (code >= 1 && code <= 12) config_pending_.fetch_or(1 << (code - 1));
+    }
+    void note_link_fallback_step(int rung) override {
+        late_segment_pending_.store(true);
+        printf("screen lock: link fallback tier R%d step informed - Late window segmented once, offset held, no correction/reset\n", rung);
     }
     // Tear Fallback: the tick reads the atomic within a second.
     // OFF never trips degraded and restores a hold in progress

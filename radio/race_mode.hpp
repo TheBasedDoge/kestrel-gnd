@@ -281,6 +281,18 @@ class Ladder {
         // (run 34). Confirmation counts during the inhibit.
         int want = fast_ >= kDownToR2 || stall_rate_ > kStallR2 ? 2
                  : fast_ >= kDownToR1 ? 1 : 0;
+        // Run102 Link Fallback (Alex): sustained low margin
+        // steps down even with clean delivery - longer range
+        // is the point. Margin <2 dB for 2 s floors want at
+        // R1, <0.5 dB for 2 s floors at R2. Aggressive test
+        // values, bench-tunable from range-walk logs.
+        if (s.valid && s.margin_valid && s.margin_db < 2.0) {
+            if (!margin_low_since_ms_) margin_low_since_ms_ = now_ms;
+            if (now_ms - margin_low_since_ms_ >= 2000) {
+                margin_floor_ = s.margin_db < 0.5 ? 2 : 1;
+                if (margin_floor_ > want) { want = margin_floor_; margin_want_ = true; }
+            }
+        } else { margin_low_since_ms_ = 0; margin_want_ = false; margin_floor_ = 0; margin_floor_ = 0; }
         // R2b evidence (run 37): continuous want==R2. A bad window
         // clears the initial-R2 flag (link formed into collapse);
         // a clean initial R2 never accumulates sustain.
@@ -306,7 +318,7 @@ class Ladder {
                 dwell_ms_ = std::min(kUpDwellMaxMs, dwell_ms_ * 2);
                 last_fail_ms_ = now_ms;
             }
-            e = {true, rung_, want, want == 2 ? "score/stall confirmed" : "score"};  // confirm count kept for the transition log; next tick resets it
+            e = {true, rung_, want, margin_want_ ? "sustained low margin" : want == 2 ? "score/stall confirmed" : "score"};  // confirm count kept for the transition log; next tick resets it
             rung_ = want;
             last_change_ms_ = now_ms;
             last_up_ms_ = 0;
@@ -319,7 +331,7 @@ class Ladder {
             const double gate = rung_ == 2 ? kUpToR1 : kUpToR0;
             const unsigned stall_max =
                 rung_ == 2 ? kUpStallMaxToR1 : kUpStallMaxToR0;
-            if (slow_ < gate && stall_count_1s() <= stall_max) {
+            if (slow_ < gate && stall_count_1s() <= stall_max && rung_ - 1 >= margin_floor_) {
                 const bool width_was = width_capped_;
                 e = {true, rung_, rung_ - 1, "recovered"};
                 e.width_changed = width_was;
@@ -346,6 +358,7 @@ class Ladder {
         width_capped_ = false;
         initial_r2_ = false;
         r2_bad_since_ms_ = 0;
+        margin_low_since_ms_ = 0; margin_want_ = false;
         last_fail_ms_ = 0;
         for (unsigned i = 0; i < kStallWindowTicks; i++) stall_ring_[i] = 0;
         stall_ring_pos_ = 0;
@@ -362,6 +375,7 @@ class Ladder {
     bool width_capped_ = false;    // R2b substate (run 37)
     bool initial_r2_ = false;      // link-up/set-mode R2, no bad window yet
     uint64_t r2_bad_since_ms_ = 0; // continuous want==R2 since
+    uint64_t margin_low_since_ms_ = 0; bool margin_want_ = false; int margin_floor_ = 0;
     uint64_t last_fail_ms_ = 0;    // last failed up-step (dwell decay)
     uint32_t stall_ring_[kStallWindowTicks] = {};
     unsigned stall_ring_pos_ = 0;

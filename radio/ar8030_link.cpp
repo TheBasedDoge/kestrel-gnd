@@ -255,7 +255,7 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::StripOverlap>(&c)) {
         // Likewise; create-time geometry, a change recreates.
         // 16 is today exactly.
-        strip_overlap = a->profile == 1 ? 1 : 0;
+        strip_overlap = a->profile<0?0:a->profile>2?2:a->profile; // 0=16 1=8 2=0
         request_setting(CAM_STRIP_OVERLAP, strip_overlap.load());
     } else if (const auto* a = std::get_if<cmd::ChromaQp>(&c)) {
         // Likewise; sequence-init PPS offsets, a change
@@ -276,7 +276,7 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::ByteCap>(&c)) {
         // Shadow only (run 68): OFF today exactly, SHADOW log-only
         // air-side. No actuation profile exists to send.
-        byte_cap = a->profile == 1 ? 1 : 0;
+        byte_cap = a->profile < 0 ? 0 : a->profile > 2 ? 2 : a->profile;
         request_setting(CAM_BYTE_CAP, byte_cap.load());
     } else if (const auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
         // Ground only: the strips thread's shadow counters. No
