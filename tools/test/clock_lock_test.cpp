@@ -1054,6 +1054,69 @@ int main() {
     }
 
 
+    {
+        // Late segmentation only on a fired candidate: latched /
+        // consumed-return steps bump jump_count (log continuity)
+        // but not late_segment_count. Innov sample every judged
+        // second, sub-threshold/unqualified included.
+        using display::ClockLock;
+        CHECK(ClockLock::kJumpInnovUs == 1200.0, "jump threshold unchanged");
+        { auto q = settled95();  // (a) latched + second-step latch
+          q.update(60, 3000, 16667, false);
+          CHECK(q.jump_count() == 1 && q.late_segment_count() == 0,
+                "latched: jump %u late-seg %u", q.jump_count(), q.late_segment_count());
+          q.update(61, 1000, 16667, false);
+          CHECK(q.jump_count() == 2 && q.late_segment_count() == 0,
+                "second-step latch: jump %u late-seg %u", q.jump_count(), q.late_segment_count());
+          q.update(62, 1000, 16667, true, 2, false);  // confirm fires
+          CHECK(q.jump_count() == 2 && q.late_segment_count() == 1,
+                "latch confirm fires once: jump %u late-seg %u", q.jump_count(), q.late_segment_count()); }
+        { auto q = settled95();  // (b) latched consumed-return
+          q.update(60, 3000, 16667, false);
+          q.update(61, 6000, 16667, true, 2, false);
+          CHECK(q.jump_count() == 2 && q.late_segment_count() == 0,
+                "consumed-return: jump %u late-seg %u", q.jump_count(), q.late_segment_count()); }
+        { auto q = settled95();  // (b) strong step back into band, consumed
+          q.update(60, 4800, 16667, false);  // innov -1200: no latch
+          q.update(61, 6300, 16667, true, 2, false);  // innov +1500, err -300
+          CHECK(q.jump_count() == 1 && q.late_segment_count() == 0,
+                "step-to-band consumed: jump %u late-seg %u", q.jump_count(), q.late_segment_count()); }
+        { auto q = settled95();  // (c) fired jump, exactly once
+          q.update(60, 3000, 16667, true, 2, false);
+          CHECK(q.jump_count() == 1 && q.late_segment_count() == 1,
+                "fired: jump %u late-seg %u", q.jump_count(), q.late_segment_count());
+          q.update(61, 3000, 16667, true, 2, false);
+          CHECK(q.jump_count() == 1 && q.late_segment_count() == 1,
+                "no re-fire: jump %u late-seg %u", q.jump_count(), q.late_segment_count());
+          ClockLock copy = q; ClockLock assigned(0); assigned = q;
+          CHECK(copy.late_segment_count() == 1 && assigned.late_segment_count() == 1 &&
+                copy.last_innov_sample().valid &&
+                copy.last_innov_sample().innov_us == q.last_innov_sample().innov_us &&
+                assigned.last_innov_sample().dt_s == q.last_innov_sample().dt_s,
+                "copy/assign late-seg + innov sample"); }
+        { auto q = settled95();  // (c) level fire also segments Late
+          for (int sec = 60; sec < 75 && !q.level_trigger_count(); ++sec)
+              q.update(sec, 5000, 16667, true, 2, false);
+          CHECK(q.level_trigger_count() >= 1 && q.late_segment_count() == 1,
+                "level fire late-seg %u", q.late_segment_count()); }
+        { auto q = settled95();  // (d) sub-threshold, unqualified sample
+          q.update(60.5, 6400, 16667, false, 2, false);
+          auto s = q.last_innov_sample();
+          CHECK(s.valid && std::fabs(s.innov_us - 400) < 50 &&
+                std::fabs(s.dt_s - 1.5) < 1e-9 && !s.qualified &&
+                std::fabs(s.err_us + 400) < 1,
+                "sub-threshold sample innov %.0f dt %.2f qual %d err %.0f",
+                s.innov_us, s.dt_s, int(s.qualified), s.err_us); }
+        { ClockLock q(-190);  // first/gap sample: innov undefined
+          CHECK(!q.last_innov_sample().valid, "no sample before update");
+          q.update(0, 6000, 16667, true, 2, false);
+          CHECK(!q.last_innov_sample().valid, "first sample invalid");
+          q.update(1, 6100, 16667, true, 2, false);
+          CHECK(q.last_innov_sample().valid, "second sample valid");
+          q.update(10, 6100, 16667, true, 2, false);  // gap resume
+          CHECK(!q.last_innov_sample().valid, "gap sample invalid"); }
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

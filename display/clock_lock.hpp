@@ -148,6 +148,16 @@ class ClockLock {
         bool segment_tagged = false;
         StepDisposition disposition = StepDisposition::None;
     };
+    // Per-judged-second innovation sample for logging: stored
+    // every update where innov is computed, sub-threshold and
+    // unqualified included. valid=false before the first such
+    // second and on a first/gap-resume sample (no predecessor,
+    // innov undefined) until the next judged second.
+    struct InnovSample {
+        bool valid = false;
+        double innov_us = 0, dt_s = 0, err_us = 0;
+        bool qualified = false;
+    };
     struct PulseStats {
         PulseReason reason = PulseReason::None;
         PulseCancel cancel = PulseCancel::None;
@@ -273,7 +283,8 @@ class ClockLock {
           prior_released_count_(o.prior_released_count_),
           stale_prior_streak_(o.stale_prior_streak_),
           acq_trap_count_(o.acq_trap_count_), acq_giveup_(o.acq_giveup_),
-          jump_count_(o.jump_count_), target_delta_count_(o.target_delta_count_),
+          jump_count_(o.jump_count_), late_segment_count_(o.late_segment_count_),
+          last_innov_(o.last_innov_), target_delta_count_(o.target_delta_count_),
           last_target_delta_us_(o.last_target_delta_us_),
           giveup_clear_streak_(o.giveup_clear_streak_),
           last_jump_innov_us_(o.last_jump_innov_us_),
@@ -360,7 +371,8 @@ class ClockLock {
         prior_released_count_ = o.prior_released_count_;
         stale_prior_streak_ = o.stale_prior_streak_;
         acq_trap_count_ = o.acq_trap_count_; acq_giveup_ = o.acq_giveup_;
-        jump_count_ = o.jump_count_; target_delta_count_ = o.target_delta_count_;
+        jump_count_ = o.jump_count_; late_segment_count_ = o.late_segment_count_;
+        last_innov_ = o.last_innov_; target_delta_count_ = o.target_delta_count_;
         last_target_delta_us_ = o.last_target_delta_us_;
         giveup_clear_streak_ = o.giveup_clear_streak_;
         last_jump_innov_us_ = o.last_jump_innov_us_;
@@ -511,6 +523,7 @@ class ClockLock {
             // intercept, only transition seconds are excluded.
             const double err_now =
                 wrap_phase_us(target_us() - slack_us, refresh_us);
+            last_innov_ = {true, innov, dt, err_now, qualified};
             const double ema_now = err_ema_valid_
                 ? wrap_phase_us(err_ema_us_ +
                       0.3 * wrap_phase_us(err_now - err_ema_us_, refresh_us),
@@ -592,6 +605,12 @@ class ClockLock {
             auto fire_candidate = [&](double offset_us, double correction_us,
                                       double evidence_us, PulseReason reason) {
                 if (cand_.state == CandidateState::Fired) return;
+                // Late window segments ONLY here: a candidate
+                // actually fired (any reason). Latched /
+                // consumed-return / merged-without-fire steps
+                // bump jump_count_ for log continuity but must
+                // not reset Late.
+                ++late_segment_count_;
                 cand_.state = CandidateState::Confirmed;
                 if (!cand_.counted) { ++jump_count_; cand_.counted = true; }
                 last_jump_innov_us_ = evidence_us;
@@ -854,6 +873,7 @@ class ClockLock {
             phase_ = slack_us;
             integral_ = 0;
             have_ = true;
+            last_innov_ = InnovSample{};  // no predecessor: innov undefined
         }
         last_t_ = t;
         last_slack_ = slack_us;
@@ -1365,6 +1385,11 @@ class ClockLock {
     unsigned acquire_entries() const { return acquire_entries_; }
     unsigned reacquire_count() const { return reacquire_count_; }
     unsigned jump_count() const { return jump_count_; }
+    // Fired-candidate count (fire_candidate only): the Late
+    // segmentation signal. Like jump_count_, monotonic across
+    // reset() so callers can delta it.
+    unsigned late_segment_count() const { return late_segment_count_; }
+    InnovSample last_innov_sample() const { return last_innov_; }
     double last_target_delta_us() const { return last_target_delta_us_; }
     unsigned target_delta_count() const { return target_delta_count_; }
     double last_jump_innov_us() const { return last_jump_innov_us_; }
@@ -1606,6 +1631,7 @@ class ClockLock {
         acq_reason_ = AcqReason::GapResumeTrack;
         slope_freeze_s_ = kSlopeFreezeS;
         cancel_pulse(PulseCancel::Reset, last_t_, true); clear_applied_integral(); cand_ = OffsetCandidate{}; level_streak_ = 0;
+        last_innov_ = InnovSample{};
     }
     // Set whichever target is live: beam while racing,
     // whole-picture otherwise.
@@ -1672,6 +1698,7 @@ class ClockLock {
         history_.clear();
         updates_ = 0;
         cancel_pulse(PulseCancel::Reset, last_t_, true); clear_applied_integral(); slope_freeze_s_ = 0; cand_ = OffsetCandidate{}; level_streak_ = 0; level_armed_ = true;
+        last_innov_ = InnovSample{};
     }
     // The camera's rate known already (an air unit seen before): the trim
     // goes there at the slew, not in a step, and the phase with it. Later
@@ -1910,7 +1937,9 @@ class ClockLock {
     bool prior_valid_ = false, prior_released_ = false;
     unsigned prior_released_count_ = 0, stale_prior_streak_ = 0;
     unsigned acq_trap_count_ = 0; bool acq_giveup_ = false;
-    unsigned jump_count_ = 0, target_delta_count_ = 0;
+    unsigned jump_count_ = 0, late_segment_count_ = 0;
+    InnovSample last_innov_{};
+    unsigned target_delta_count_ = 0;
     double last_target_delta_us_ = 0;
     double last_jump_innov_us_ = 0, jump_correction_us_ = 0;
     bool relink_check_ = false; unsigned relink_far_streak_ = 0;
