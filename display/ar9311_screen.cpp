@@ -1094,8 +1094,8 @@ class Ar9311Screen final : public PlaneScreen {
                 // the 10 s late-fit window, cap +16.7 ms.
                 const auto is = clock_lock_.last_innov_sample();
                 const auto lw = late_.window(double(now) / 1e6, 10);
-                printf("innov1s: t=%.1f valid %d innov %+.0f us dt %.2f ready %zu qualified %d err %+.0f us strip-medians %+.0f/%+.0f/%+.0f/%+.0f jump %u late-seg %u state %s\n",
-                       double(now) / 1e6, is.valid ? 1 : 0, is.innov_us,
+                printf("innov1s: t=%.1f valid %d innov %+.0f us explained %+.0f us dt %.2f ready %zu qualified %d err %+.0f us strip-medians %+.0f/%+.0f/%+.0f/%+.0f jump %u late-seg %u state %s\n",
+                       double(now) / 1e6, is.valid ? 1 : 0, is.innov_us, is.explained_us,
                        is.dt_s, ready.size(), is.qualified ? 1 : 0,
                        is.err_us, lw.strip_median_by_us[0],
                        lw.strip_median_by_us[1], lw.strip_median_by_us[2],

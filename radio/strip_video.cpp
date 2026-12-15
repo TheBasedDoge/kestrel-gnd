@@ -1,5 +1,6 @@
 #include "radio/strip_video.hpp"
 #include "radio/late_strip.hpp"
+#include "radio/overlap_echo.hpp"
 #include <cstdio>
 
 namespace radio {
@@ -94,6 +95,9 @@ bool StripVideo::nal(const uint8_t* nal, size_t len, uint64_t recv_us, VideoOut:
         s.last = hdr.last;
         s.ov = hdr.strip_ov;
     }
+    // Run104 L16: running overlap rows for the commanded-vs-
+    // running echo (radio/overlap_echo.hpp), judged in ascent.
+    overlap_observe(hdr.strip_ov, (int64_t)recv_us);
     joiner_->arriving(k, this_pic, hdr.last, hdr.strip_ov);
     // To the strip's own stream a picture is one slice, which ends it.
     VideoOut::SliceHeader h = hdr;

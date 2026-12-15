@@ -21,6 +21,7 @@
 #include "bsp/bsp.hpp"
 #include "kestrel_gnd_config.h"
 #include "radio/ar8030_link.hpp"
+#include "radio/overlap_echo.hpp"
 #include "radio/native_pairing.hpp"
 #include "radio/ar8030_policy.hpp"
 #include "system/air/power.hpp"
@@ -1239,6 +1240,27 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                   const int bv=settings.get(radio::setting::ar8030_byte_cap);
                   if(g_overlap_land.observe(oh,ov)){ receiver.screen->note_pipeline_config_change(11);
                       printf("display: strip overlap landed changed profile %d - config reset\n",ov); }
+                  { // Run104 L16: overlap running echo from strip
+                    // headers vs commanded profile; >2 s mismatch
+                    // is a loud wiring fault. Applicable only
+                    // linked+capable (not HELD) with strips>1
+                    // (air stamps 0 for one strip by construction)
+                    // and a fresh (<2 s) header observation.
+                    static radio::OverlapEcho overlap_echo;
+                    const int64_t obs_us=radio::overlap_observed_us().load();
+                    const bool fresh=obs_us>0 && (int64_t)now-obs_us<2000000;
+                    const bool applicable=!oh &&
+                        settings.get(radio::setting::ar8030_strips)>1;
+                    const auto ev=overlap_echo.check(applicable,ov,
+                        fresh?radio::overlap_observed_rows().load():-1,
+                        (int64_t)now);
+                    if(ev==radio::OverlapEcho::Event::Fault)
+                        printf("display: strip overlap COMMANDED profile %d (%d rows) != RUNNING %d rows (strip header) mismatch >2 s - WIRING FAULT delivery-blocking\n",
+                               ov,radio::overlap_rows_for_profile(ov),
+                               radio::overlap_observed_rows().load());
+                    else if(ev==radio::OverlapEcho::Event::Recovered)
+                        printf("display: strip overlap echo recovered - running %d rows matches commanded profile %d or held/no-evidence\n",
+                               radio::overlap_observed_rows().load(),ov); }
                   if(g_bytecap_land.observe(bh,bv)){ receiver.screen->note_pipeline_config_change(13);
                       printf("bytecap mode change: t=%.1f commanded %s (%d) landed - segment OFF/SOFT/HARD A/B here\n",
                              now/1e6, bv==2?"HARD":bv==1?"SOFT":"OFF", bv); } }

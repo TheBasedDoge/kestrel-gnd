@@ -30,7 +30,8 @@ function(kestrel_gate_tests)
             run98_gate_test run99_gate_test run100_gate_test run101_gate_test run102_gate_test run103_gate_test strip_phase_test
             capture_fit_test air_lsq_test thermal_soak_test
             late_strip_test decode_defer_test panel_period_test
-            clock_lock_test pacing_stats_test setting_descriptors_test)
+            clock_lock_test pacing_stats_test setting_descriptors_test
+            overlap_echo_test)
         if(NOT TARGET ${gate_test})
             # setting_descriptors_test drives Model::post/save/link,
             # so it carries model+settings sources (no kg_radio).
