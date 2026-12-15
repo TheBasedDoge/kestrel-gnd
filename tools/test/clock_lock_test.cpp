@@ -1117,6 +1117,118 @@ int main() {
           CHECK(!q.last_innov_sample().valid, "gap sample invalid"); }
     }
 
+
+    {
+        // Run104 L8 known-step credit: slack following a known
+        // Late/Phase target step is explained innov - no latch,
+        // segment, jump/Late count, or pulse for the explained
+        // part. Unexplained innov fires/segments as before.
+        { auto q = settled95();  // perfect follow after consume
+          unsigned seg0 = q.segment_id();
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 6000, 16667, true, 2, false);  // consumed, err +2000
+          q.update(61, 8000, 16667, true, 2, false);  // innov +2000, err ~0
+          CHECK(q.jump_count() == 0 && q.late_segment_count() == 0 &&
+                q.segment_id() == seg0 && !q.pulse_active() &&
+                std::fabs(q.jump_correction_us()) < 1,
+                "L8 perfect follow: jump %u late-seg %u seg %u corr %.0f",
+                q.jump_count(), q.late_segment_count(), q.segment_id(),
+                q.jump_correction_us());
+          CHECK(q.last_innov_sample().explained_us > 1900 &&
+                q.explained_total_us() > 1900,
+                "L8 explained logged %.0f total %.0f",
+                q.last_innov_sample().explained_us,
+                q.explained_total_us()); }
+        { auto q = settled95();  // follow same second as the step note
+          unsigned seg0 = q.segment_id();
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 8000, 16667, true, 2, false);  // innov +2000, pending
+          q.update(61, 8000, 16667, true, 2, false);
+          CHECK(q.jump_count() == 0 && q.late_segment_count() == 0 &&
+                q.segment_id() == seg0 && !q.pulse_active() &&
+                std::fabs(q.pending_jump_us()) < 1,
+                "L8 same-second follow no latch: jump %u pending %.0f",
+                q.jump_count(), q.pending_jump_us()); }
+        { auto q = settled95();  // partial follow +1300, err +700
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 6000, 16667, true, 2, false);
+          q.update(61, 7300, 16667, true, 2, false);
+          CHECK(!q.pulse_active() &&
+                std::fabs(q.jump_correction_us()) < 1 &&
+                q.jump_count() == 0 && q.late_segment_count() == 0,
+                "L8 partial follow no pulse: corr %.0f jump %u",
+                q.jump_correction_us(), q.jump_count());
+          CHECK(q.last_innov_sample().explained_us > 1200,
+                "L8 partial explained %.0f",
+                q.last_innov_sample().explained_us); }
+        { auto q = settled95();  // unexplained +2000: regression
+          q.update(60, 8000, 16667, true, 2, false);  // err -2000
+          CHECK(q.jump_count() == 1 && q.late_segment_count() == 1 &&
+                q.jump_correction_us() < -1500,
+                "L8 unexplained still fires: jump %u late-seg %u corr %.0f",
+                q.jump_count(), q.late_segment_count(),
+                q.jump_correction_us()); }
+        { auto q = settled95();  // innov beyond credit: excess fires
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 6000, 16667, true, 2, false);
+          q.update(61, 9500, 16667, true, 2, false);  // innov +3500 err -1500
+          CHECK(q.jump_count() == 1 && q.late_segment_count() == 1 &&
+                q.jump_correction_us() < -1000,
+                "L8 excess over credit fires: jump %u corr %.0f",
+                q.jump_count(), q.jump_correction_us()); }
+        { auto q = settled95();  // credit expiry: late follow unexplained
+          unsigned seg0 = q.segment_id();
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 6000, 16667, true, 2, false);  // credit to t=70
+          for (int sec = 61; sec <= 70; ++sec)
+              q.update(sec, 6000, 16667, true, 2, false);
+          q.update(71, 8000, 16667, true, 2, false);  // innov +2000 err ~0
+          CHECK(q.jump_count() == 1 && q.segment_id() != seg0 &&
+                q.last_innov_sample().explained_us == 0,
+                "L8 expired credit unexplained: jump %u seg %u expl %.0f",
+                q.jump_count(), q.segment_id(),
+                q.last_innov_sample().explained_us); }
+    }
+    {
+        // Run104 L24 watchdog: deadline latched at count start
+        // (monotone grow only), unqualified seconds hold counts.
+        using display::ClockLock;
+        { // Far err improving monotonically: the old per-second
+          // deadline shrank below the count mid-correction
+          // (err -3200 -> 24 s at count 25) and fired; latched
+          // 60 s (err -8000 start) must not.
+          ClockLock w(0); w.expect_rate(0);  // target 7000, cap 200
+          double slack = 15000;              // err -8000
+          for (int sec = 0; sec < 30; ++sec) {
+              w.update(sec, slack, 16667, true, 0);
+              slack -= 200;                  // err improves 200/s
+          }
+          CHECK(w.diverged() == 0,
+                "L24 improving correction no watchdog fire (%u)",
+                w.diverged()); }
+        { // Intermittent unqualified seconds hold (not reset,
+          // not increment); genuine divergence still trips at
+          // the latched deadline.
+          ClockLock w(0); w.expect_rate(0);
+          int t = 0;
+          for (int i = 0; i < 30; ++i) {     // 30 qualified far
+              w.update(t++, 12748, 16667, true, 0);   // err -5748
+              w.update(t++, 12748, 16667, false, 0);  // hold
+          }
+          CHECK(w.off_target_s() == 30 && w.diverged() == 0 &&
+                w.off_deadline_latched_s() > 40,
+                "L24 unqualified holds: count %u deadline %.0f diverged %u",
+                w.off_target_s(), w.off_deadline_latched_s(),
+                w.diverged());
+          for (int i = 0; i < 20; ++i)
+              w.update(t++, 12748, 16667, true, 0);
+          CHECK(w.diverged() >= 1 &&
+                w.last_watchdog() == ClockLock::Watchdog::OffTarget &&
+                w.last_watchdog_deadline_s() > 40,
+                "L24 genuine divergence trips: diverged %u deadline %.0f",
+                w.diverged(), w.last_watchdog_deadline_s()); }
+    }
+
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("clock_lock: all checks passed\n");
     return failures ? 1 : 0;

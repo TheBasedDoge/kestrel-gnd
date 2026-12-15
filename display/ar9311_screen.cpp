@@ -545,6 +545,7 @@ class Ar9311Screen final : public PlaneScreen {
     unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0, late_seg_logged_ = 0;
     unsigned seg_logged_ = 0, pulse_done_logged_ = 0, pulse_cancel_logged_ = 0;  // run98
     int late_prev_state_ = -1;
+    bool late_prev_unreachable_ = false;  // run104 L18 transition log
     unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0, target_delta_logged_ = 0;
     // Commit lead: fixed internal 2.0 ms (run87 prune, run99
     // handler/virtual/setting deleted). TEAR slack is measured
@@ -1597,6 +1598,18 @@ class Ar9311Screen final : public PlaneScreen {
                     // disturbance refill cost deleted (open audit).
                     const int late_prev_state = late_prev_state_;
                     late_prev_state_ = int(lout.state);
+                    // Run104 L18: entering fit-unreachable-missing
+                    // is a transition worth one loud line (like
+                    // CLAMP hit), not only a hold_reason suffix
+                    // on the periodic line. Logging only.
+                    const bool late_unreachable =
+                        std::strcmp(lout.hold_reason,
+                                    "fit-unreachable-missing") == 0;
+                    if (late_unreachable && !late_prev_unreachable_)
+                        printf("display: late target fit-unreachable-missing ENTER mode %d%% offset %+.0f us missing-frac %.3f fit-fill %.2f - target unreachable at any offset, holding (run104 L18)\n",
+                               late_target_.mode_pct(), lout.offset_us,
+                               lin.fit_missing_frac, lin.fit_fill);
+                    late_prev_unreachable_ = late_unreachable;
                     // Target step noted at composition next judged second (run99 choke point).
                     late_offset_us_.store(late_target_.offset_us());
                     if (lout.disarm) {
@@ -1644,7 +1657,11 @@ class Ar9311Screen final : public PlaneScreen {
                        lout.hold_reason[0] ? "(" : "",
                        lout.hold_reason[0] ? lout.hold_reason : "",
                        lout.hold_reason[0] ? ")" : "",
-                       lout.offset_us, lout.delta_us, lout.error_pp,
+                       lout.offset_us, lout.delta_us,
+                       // Run104 L18: err-pp is undefined when the
+                       // 60 s window is invalid (frac prints -1);
+                       // NaN, never a valid-looking number.
+                       lw60.valid ? lout.error_pp : std::nan(""),
                        lout.deadband_pp, late_target_.clamp_hits(),
                        lout.desired_us, lout.in_flight_us,
                        lout.want_delta_us,

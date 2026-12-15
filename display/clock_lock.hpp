@@ -157,6 +157,11 @@ class ClockLock {
         bool valid = false;
         double innov_us = 0, dt_s = 0, err_us = 0;
         bool qualified = false;
+        // Run104 L8: portion of innov explained by a known
+        // target step (known-step credit), signed like innov.
+        // innov_us stays raw; candidate decisions saw
+        // innov_us - explained_us.
+        double explained_us = 0;
     };
     struct PulseStats {
         PulseReason reason = PulseReason::None;
@@ -330,6 +335,11 @@ class ClockLock {
           candidate_fire_count_(o.candidate_fire_count_),
           candidate_cancel_count_(o.candidate_cancel_count_),
           level_inhibit_until_t_(o.level_inhibit_until_t_),
+          step_credit_us_(o.step_credit_us_),
+          step_credit_until_t_(o.step_credit_until_t_),
+          pending_explained_us_(o.pending_explained_us_),
+          explained_total_us_(o.explained_total_us_),
+          off_deadline_latched_s_(o.off_deadline_latched_s_),
           applied_dev_avg_last_(o.applied_dev_avg_last_) {
         beam_race_.store(o.beam_race_.load());
         settle_mode_.store(o.settle_mode_.load());
@@ -414,6 +424,11 @@ class ClockLock {
         candidate_fire_count_ = o.candidate_fire_count_;
         candidate_cancel_count_ = o.candidate_cancel_count_;
         level_inhibit_until_t_ = o.level_inhibit_until_t_;
+        step_credit_us_ = o.step_credit_us_;
+        step_credit_until_t_ = o.step_credit_until_t_;
+        pending_explained_us_ = o.pending_explained_us_;
+        explained_total_us_ = o.explained_total_us_;
+        off_deadline_latched_s_ = o.off_deadline_latched_s_;
         applied_dev_avg_last_ = o.applied_dev_avg_last_;
         return *this;
     }
@@ -522,6 +537,48 @@ class ClockLock {
             const double err_now =
                 wrap_phase_us(target_us() - slack_us, refresh_us);
             last_innov_ = {true, innov, dt, err_now, qualified};
+            // Run104 L8 known-step credit: a known Late/Phase
+            // target step, once consumed below, leaves credit
+            // = step expiring with the existing 10 s level
+            // inhibit (level_inhibit_until_t_). Slack following
+            // the step is explained innov, not a disturbance:
+            // the candidate machine below sees innov_adj, so an
+            // explained follow cannot latch/segment/count/fire
+            // (it bypassed the level inhibit before). Unexplained
+            // innov behaves exactly as before. Scope: credit
+            // applies ONLY to candidate arming/firing/
+            // segmentation decisions. Raw innov still drives
+            // pulse termination/return-cancel above, err/EMA,
+            // and pulse-spend accounting - explaining a follow
+            // must not corrupt measured-error bookkeeping.
+            // A step noted but not yet consumed (candidate runs
+            // before consumption, and unqualified seconds defer
+            // consumption) also explains: pending_explained_us_
+            // records that part so consumption credits only the
+            // unexplained remainder (invariant: credit =
+            // sum of known steps - sum of explained follows).
+            if (t >= step_credit_until_t_) step_credit_us_ = 0;
+            const double credit_avail = step_credit_us_ +
+                wrap_phase_us(pending_target_step_us_.load(),
+                              refresh_us) - pending_explained_us_;
+            double explained = 0;
+            if (credit_avail * innov > 0)
+                explained = std::copysign(
+                    std::min(std::fabs(innov),
+                             std::fabs(credit_avail)), innov);
+            const double innov_adj = innov - explained;
+            if (explained != 0) {
+                const double from_stored =
+                    step_credit_us_ * explained > 0
+                        ? std::copysign(std::min(
+                              std::fabs(explained),
+                              std::fabs(step_credit_us_)), explained)
+                        : 0;
+                step_credit_us_ -= from_stored;
+                pending_explained_us_ += explained - from_stored;
+                explained_total_us_ += std::fabs(explained);
+            }
+            last_innov_.explained_us = explained;
             const double ema_now = err_ema_valid_
                 ? wrap_phase_us(err_ema_us_ +
                       0.3 * wrap_phase_us(err_now - err_ema_us_, refresh_us),
@@ -635,7 +692,7 @@ class ClockLock {
                 std::fabs(last_err_us_) <= 1500 && err_ema_valid_ &&
                 std::fabs(err_ema_us_) <= 1500;
             bool fired_this_second = level_cancelled ||
-                (jump_returned && std::fabs(innov) <= kJumpInnovUs);
+                (jump_returned && std::fabs(innov_adj) <= kJumpInnovUs);
             if (level_cancelled) {
                 candidate_cancel();
             } else if (event_switch) {
@@ -662,21 +719,21 @@ class ClockLock {
                 // stranded +5300 err with level max-mag blocked).
                 if (cand_.state == CandidateState::Armed &&
                     (cand_.evidence & kEvLatched) && qualified &&
-                    innov * cand_.offset_us < 0 &&
-                    std::fabs(innov) > 600.0 &&
+                    innov_adj * cand_.offset_us < 0 &&
+                    std::fabs(innov_adj) > 600.0 &&
                     std::fabs(err_now) <= 500.0) {
                     last_disposition_ = StepDisposition::ConsumedReturn;
-                    last_jump_innov_us_ = innov;
+                    last_jump_innov_us_ = innov_adj;
                     ++jump_count_;  // disposition logged, Late segmented
                     candidate_cancel();  // returned: consume, no re-fire
                     slope_freeze_s_ = 5;
                     fired_this_second = true;
                 } else if (cand_.state == CandidateState::Armed &&
                     (cand_.evidence & kEvLatched) && qualified &&
-                    innov * cand_.offset_us < 0 &&
-                    std::fabs(innov) > 600.0) {
+                    innov_adj * cand_.offset_us < 0 &&
+                    std::fabs(innov_adj) > 600.0) {
                     cand_.offset_us = wrap_phase_us(
-                        cand_.offset_us + innov, refresh_us);
+                        cand_.offset_us + innov_adj, refresh_us);
                     // Consumed as candidate accumulation: must not
                     // fall through and re-arm as a fresh latch.
                     // Confirmation below may still fire it now.
@@ -694,12 +751,12 @@ class ClockLock {
                     err_now * cand_.offset_us < 0 &&
                     std::fabs(err_now) >=
                         std::min(500.0, std::fabs(cand_.offset_us) / 4)) {
-                    if (innov * cand_.offset_us < 0 &&
-                        std::fabs(innov) > 600.0 &&
+                    if (innov_adj * cand_.offset_us < 0 &&
+                        std::fabs(innov_adj) > 600.0 &&
                         std::fabs(err_now) <= 500.0) {
                         candidate_cancel();  // returned before pulse
                         slope_freeze_s_ = 5;
-                    } else if (std::fabs(innov) <= kJumpInnovUs) {
+                    } else if (std::fabs(innov_adj) <= kJumpInnovUs) {
                         fire_candidate(cand_.offset_us, err_now,
                                        cand_.offset_us, PulseReason::Jump);
                         fired_this_second = true;
@@ -707,7 +764,7 @@ class ClockLock {
                 }
                 if (!fired_this_second && !latch_partial_consumed) {
                     const bool strong_median =
-                        std::fabs(innov) > kJumpInnovUs;
+                        std::fabs(innov_adj) > kJumpInnovUs;
                     if (strong_median && (!qualified || !track ||
                         !estimated_ ||
                         pending_target_step_us_.load() != 0)) {
@@ -717,9 +774,9 @@ class ClockLock {
                         // accumulate into the one candidate.
                         if (cand_.state == CandidateState::Armed &&
                             (cand_.evidence & kEvLatched) &&
-                            cand_.offset_us * innov > 0) {
+                            cand_.offset_us * innov_adj > 0) {
                             cand_.offset_us = wrap_phase_us(
-                                cand_.offset_us + innov, refresh_us);
+                                cand_.offset_us + innov_adj, refresh_us);
                             // Second step = second level: segment
                             // again so intermediate samples keep
                             // their own intercept (one shared
@@ -731,7 +788,7 @@ class ClockLock {
                         } else {
                             candidate_idle();
                             cand_.state = CandidateState::Armed;
-                            cand_.offset_us = innov;
+                            cand_.offset_us = innov_adj;
                             cand_.since_t = t;
                             cand_.settled_prior = err_ema_valid_ &&
                                 std::fabs(err_ema_us_) <= 1500;
@@ -740,7 +797,7 @@ class ClockLock {
                             segment_step();
                         }
                         cand_.evidence |= kEvMedian | kEvLatched;
-                        last_jump_innov_us_ = innov;
+                        last_jump_innov_us_ = innov_adj;
                         last_disposition_ = StepDisposition::Latched;
                     } else if (strong_median && estimated_ && track &&
                                qualified &&
@@ -769,8 +826,8 @@ class ClockLock {
                         // (measured error); innov is evidence /
                         // segmentation only. Settled prior:
                         // err ~= -innov, behaviour unchanged.
-                        fire_candidate(innov, err_now,
-                                       innov, PulseReason::Jump);
+                        fire_candidate(innov_adj, err_now,
+                                       innov_adj, PulseReason::Jump);
                     } else if (strong_median && qualified && track &&
                                std::fabs(err_now) <= 500.0) {
                         // Step returned err to band: recorded,
@@ -780,10 +837,10 @@ class ClockLock {
                             cand_.since_t = t;
                         }
                         cand_.evidence |= kEvMedian;
-                        cand_.offset_us = innov;
+                        cand_.offset_us = innov_adj;
                         if (cand_.counted) cand_.segment_tagged = false;
                         ++jump_count_; cand_.counted = true;  // every step counted
-                        last_jump_innov_us_ = innov;
+                        last_jump_innov_us_ = innov_adj;
                         if (pulse_active_) {
                             // Merge: re-size remaining spend to
                             // measured err, never keep stale total.
@@ -795,7 +852,7 @@ class ClockLock {
                         }
                         segment_step();
                         last_candidate_ = {CandidateState::Cancelled,
-                            innov, cand_.evidence, settled_prior, true,
+                            innov_adj, cand_.evidence, settled_prior, true,
                             last_disposition_};
                         candidate_idle();
                     } else if (qualified && track) {
@@ -915,15 +972,40 @@ class ClockLock {
         // pinned slack for whole flights; after 60 suppressed
         // far-off seconds the watchdog judges again. A sane
         // second or lifting suppression re-arms the budget.
-        if (qualified && estimated_ && suppress_off_target && std::fabs(wd_err) > 3000)
-            ++suppress_s_; else suppress_s_ = 0;
+        // Run104 L24: an unqualified second holds the
+        // watchdog counts (clamp already held; off-target and
+        // suppress reset, starving the watchdog under
+        // intermittent qualification). Hold = neither
+        // increment nor reset; a qualified sane second still
+        // resets. The off-target deadline is latched when the
+        // count starts (0->1) with the existing formula and
+        // may only grow (err grows past the start / authority
+        // drops): recomputing it from current err shrank it
+        // mid-correction and fired while err was improving.
+        if (!qualified) {
+            // hold suppress_s_ / off_target_s_ / deadline
+        } else if (estimated_ && suppress_off_target && std::fabs(wd_err) > 3000)
+            ++suppress_s_;
+        else suppress_s_ = 0;
         const bool suppress_eff = suppress_off_target && suppress_s_ <= 60;
-        if (qualified && estimated_ && !suppress_eff && std::fabs(wd_err) > 3000)
+        if (!qualified) {
+            // hold
+        } else if (estimated_ && !suppress_eff && std::fabs(wd_err) > 3000) {
+            const double formula =
+                off_target_deadline_s(wd_err, c_.max_drift_ppm.load());
+            if (off_target_s_ == 0)
+                off_deadline_latched_s_ = formula;
+            else
+                off_deadline_latched_s_ =
+                    std::max(off_deadline_latched_s_, formula);
             ++off_target_s_;
-        else off_target_s_ = 0;
-        const double off_deadline =
-            off_target_deadline_s(wd_err, c_.max_drift_ppm.load());
-        if (clamp_s_ > 20 || off_target_s_ > off_deadline) {
+        } else {
+            off_target_s_ = 0;
+            off_deadline_latched_s_ = 0;
+        }
+        const double off_deadline = off_deadline_latched_s_;
+        if (clamp_s_ > 20 ||
+            (off_target_s_ > 0 && off_target_s_ > off_deadline)) {
             last_watchdog_ = clamp_s_ > 20 ? Watchdog::Clamp
                                            : Watchdog::OffTarget;
             last_watchdog_err_us_ = wd_err;
@@ -945,6 +1027,7 @@ class ClockLock {
             }
             if (sched()) { seed_prior(base_, 150); enter_acquire(AcqReason::Watchdog); }
             clamp_s_ = off_target_s_ = suppress_s_ = 0;
+            off_deadline_latched_s_ = 0;
             ++diverged_;
         }
         if (!qualified) {
@@ -996,6 +1079,15 @@ class ClockLock {
                 // catch-up: reset streak, inhibit 10 s provisional.
                 level_streak_ = 0;
                 level_inhibit_until_t_ = t + 10.0;
+                // Run104 L8: known-step credit (see candidate
+                // block). Expiry reuses this same inhibit
+                // window; only the part not already explained
+                // against the pending step is credited.
+                if (t >= step_credit_until_t_) step_credit_us_ = 0;
+                step_credit_us_ += wrap_phase_us(step, refresh_us) -
+                                   pending_explained_us_;
+                pending_explained_us_ = 0;
+                step_credit_until_t_ = level_inhibit_until_t_;
                 if (cand_.evidence & kEvLevel)
                     cand_ = OffsetCandidate{};
                 else
@@ -1571,6 +1663,7 @@ class ClockLock {
         cancel_pulse(PulseCancel::Config, last_t_, true); clear_applied_integral();
         cand_ = OffsetCandidate{};
         level_streak_ = 0;
+        step_credit_us_ = 0;
         err_ema_valid_ = false;
         if (sched()) enter_acquire(AcqReason::OperatorConfig);
     }
@@ -1613,6 +1706,9 @@ class ClockLock {
     void resume_preserve_base() {
         have_ = false;
         clamp_s_ = off_target_s_ = suppress_s_ = 0;
+        off_deadline_latched_s_ = 0;
+        step_credit_us_ = 0;  // pending_explained_ kept: it
+        // accounts against the surviving pending step atomic
         history_.clear();
         updates_ = 0;
         have_err_ = false;
@@ -1693,6 +1789,8 @@ class ClockLock {
         have_ = false;
         estimated_ = false;
         clamp_s_ = off_target_s_ = suppress_s_ = 0;
+        off_deadline_latched_s_ = 0;
+        step_credit_us_ = 0;  // pending_explained_ kept (above)
         history_.clear();
         updates_ = 0;
         cancel_pulse(PulseCancel::Reset, last_t_, true); clear_applied_integral(); slope_freeze_s_ = 0; cand_ = OffsetCandidate{}; level_streak_ = 0; level_armed_ = true;
@@ -1720,6 +1818,13 @@ class ClockLock {
     double last_watchdog_deadline_s() const { return last_watchdog_deadline_s_; }
     unsigned last_watchdog_count_s() const { return last_watchdog_count_s_; }
     unsigned off_target_s() const { return off_target_s_; }
+    // Run104 L24 latched off-target deadline (0 = no count
+    // running); L8 known-step credit + explained total.
+    double off_deadline_latched_s() const {
+        return off_deadline_latched_s_;
+    }
+    double step_credit_us() const { return step_credit_us_; }
+    double explained_total_us() const { return explained_total_us_; }
     // Trim decomposition for the log (see the fit clamp comment):
     // trim = base (crystal, +-300 clamp) + drift (phase term).
     double drift_ppm() const { return drift_ppm_; }
@@ -1974,6 +2079,12 @@ class ClockLock {
     // event cancel must not be undone by servo completion.
     bool level_rearm_pending_ = false;
     double level_inhibit_until_t_ = -1e18;
+    // Run104 L8 known-step credit + L24 latched deadline.
+    double step_credit_us_ = 0;
+    double step_credit_until_t_ = -1e18;
+    double pending_explained_us_ = 0;
+    double explained_total_us_ = 0;
+    double off_deadline_latched_s_ = 0;
     unsigned level_trigger_count_ = 0;
     std::deque<double> level_trigger_times_;
     PulseReason pulse_reason_ = PulseReason::None;
