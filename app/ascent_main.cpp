@@ -64,6 +64,7 @@ namespace {
 // Run101 landing trackers (display/config_landing.hpp):
 // menu/thermal paths note the new commanded value so the
 // landing that follows does not reset a second time.
+bool g_bytecap_rewritten=false;
 display::LandingTracker g_early_land{650}, g_codec_land{0}, g_overlap_land{0}, g_bytecap_land{0};
 volatile sig_atomic_t interrupted = 0, menu_requested = 0;
 // Copies each UI frame's damage to the overlay plane on the other core while
@@ -318,7 +319,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
           printf("run96 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit (pre-run95 rollback validator ignores 6000, walk resurrects - stated, old binary cannot be fixed)%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
         }
         { const int bc0=settings.get(radio::setting::ar8030_byte_cap);
-          if(bc0<0||bc0>2){ settings.set(radio::setting::ar8030_byte_cap,0); settings.flush();
+          if(bc0<0||bc0>2){ g_bytecap_rewritten=true; settings.set(radio::setting::ar8030_byte_cap,0); settings.flush();
               printf("byte cap: stored %d out of domain {0,1,2} rewritten OFF LOUD (never HARD)\n",bc0); } }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
@@ -353,6 +354,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             printf("sd-log: dvr_dir /media/dvr migrated to /mnt/sd/fpvos/recordings loud (run101)\n");}
         sd_log::init(settings.get(dvr::setting::dvr_dir));
         sd_log::set_enabled(settings.get(hud::setting::hud_debug));
+        if(g_bytecap_rewritten) printf("byte cap: stored out-of-domain value rewritten OFF LOUD (never HARD)\n");
         if(settings.get(radio::setting::ar8030_byte_cap)==1) printf("byte cap: stored 1 was SHADOW, now SOFT actuating run102 LOUD - set OFF if not wanted; flash new ground+new air together, never pair old ground SHADOW with new air or new SOFT/HARD with old air\n");
         printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
                settings.get(hud::setting::hud_debug)?"ON":"OFF",

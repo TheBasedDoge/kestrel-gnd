@@ -302,9 +302,9 @@ class Ladder {
         if (want == 2 && !margin_want_) {
             initial_r2_ = false;
             if (!r2_bad_since_ms_) r2_bad_since_ms_ = now_ms;
-        } else if (want == 2 && rung_ == 2 && !initial_r2_) {
-            if (!r2_bad_since_ms_) r2_bad_since_ms_ = now_ms;
         } else {
+            // Margin-only R2 never earns R2b width cap: R2b gate
+            // is delivery score still bad, width re-forms link.
             r2_bad_since_ms_ = 0;
         }
         if (rung_ == 2 && !width_capped_ && !initial_r2_ &&

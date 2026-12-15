@@ -350,6 +350,9 @@ int main() {
         for (uint64_t tt = s + 2000; tt <= s + 2200; tt += 100)
             l.tick(margin_only(0.4), true, tt);
         CHECK(l.margin_floor() == 2 && l.rung() == 2);  // confirm served
+        for (uint64_t tt = s + 2300; tt <= s + 8200; tt += 100)
+            l.tick(margin_only(0.4), true, tt);
+        CHECK(l.margin_floor() == 2 && l.rung() == 2 && !l.width_capped());
         CHECK(l.fast_score() == 0 && l.slow_score() == 0);  // no corruption
     }
     {
@@ -358,6 +361,7 @@ int main() {
         for (uint64_t tt = 100; tt <= 6100; tt += 100)
             l.tick(margin_only(0.4), true, tt);
         CHECK(l.rung() == 2 && l.margin_floor() == 2);  // no absent release
+        CHECK(!l.width_capped());  // margin-only R2 never earns R2b
         CHECK(!l.score_valid() && l.fast_score() == 0 && l.slow_score() == 0);
         l.tick(margin_only(6.0), true, 6200);   // margin recovers
         CHECK(l.margin_floor() == 0);

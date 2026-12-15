@@ -1883,19 +1883,14 @@ void Ar8030Link::race_housekeeping() {
         s.fec_valid = fec_raw >= 0 && fec_raw < 9900;  // ~100% = absent/bogus
         s.fec_error = s.fec_valid ? fec_raw / 10000.0 : 0;
     }
-    {   // Run103 adversarial fix: margin must arrive even with no
-        // resend map (margin-only floor was dead in production).
-        // SNR/label are never cleared on outage, so freshness is
-        // tracked by value change: unchanged >2 s = stale, margin
-        // invalid, ladder clears floor instead of flooring forever.
-        static int seen_snr = -1, seen_label = -99;
-        static uint64_t snr_stamp_ms = 0;
+    {   // Run103: margin arrives even with no resend map.
+        // Freshness is the producer stamp (rf stores only when
+        // frames seen): stable thin margin stays fresh, outage
+        // ages out >2 s and ladder clears floor.
         const int label = race_mcs_label_.load();
         const int snr_x10 = race_snr_x10_.load();
-        if (snr_x10 != seen_snr || label != seen_label) {
-            seen_snr = snr_x10; seen_label = label; snr_stamp_ms = t;
-        }
-        const bool fresh = snr_stamp_ms && t - snr_stamp_ms <= 2000;
+        const uint64_t stamp = race_snr_ms_.load();
+        const bool fresh = stamp && t >= stamp && t - stamp <= 2000;
         s.margin_valid = linked && radio_fw == 1 && fresh &&
                          label > -90 && snr_x10 > 0;
         s.margin_db = s.margin_valid ? race::margin_db(snr_x10 / 10.0, label) : 99;

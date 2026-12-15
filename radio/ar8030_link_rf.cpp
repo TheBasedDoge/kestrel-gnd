@@ -965,6 +965,7 @@ void Ar8030Link::poll_resends() {
         // label among known frames (margin only; loss dominates).
         if (n) {
             race_snr_x10_.store(sum * 10 / (n * 4));
+            race_snr_ms_.store(now_ms());  // freshness = producer, not value change
             for (int k = 0; k < 64; k++) {
                 const uint32_t w = si.q_word[k];
                 if (w >> 30 & 1) { race_mcs_label_.store((int)((w >> 24) & 15) - 2); break; }

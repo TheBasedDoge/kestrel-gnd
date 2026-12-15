@@ -378,6 +378,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int> race_fec_x10000_{0};   // held LDPC error ratio
         std::atomic<int> race_snr_x10_{0};      // q_words mean SNR, dB x10
         std::atomic<int> race_mcs_label_{-99};  // q_words newest MCS label
+        std::atomic<uint64_t> race_snr_ms_{0}; // producer stamp (now_ms) of last SNR/label update
         int air_link_profile() const {
             return radio_fw.load() == 1 ? link_profile.load() : 1;
         }
