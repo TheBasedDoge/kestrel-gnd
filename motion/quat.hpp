@@ -50,19 +50,4 @@ inline Quat qslerp(const Quat& a, const Quat& b, double t) {
     return qnorm(qmul(a, qexp(d)));
 }
 
-// row-major 3x3 of a rotation
-inline void qmat(const Quat& q, double m[9]) {
-    double w = q.w, x = q.x, y = q.y, z = q.z;
-    m[0] = 1 - 2 * (y * y + z * z); m[1] = 2 * (x * y - z * w);     m[2] = 2 * (x * z + y * w);
-    m[3] = 2 * (x * y + z * w);     m[4] = 1 - 2 * (x * x + z * z); m[5] = 2 * (y * z - x * w);
-    m[6] = 2 * (x * z - y * w);     m[7] = 2 * (y * z + x * w);     m[8] = 1 - 2 * (x * x + y * y);
-}
-
-// out = a^T * b (all row-major 3x3)
-inline void mat_tmul(const double a[9], const double b[9], double out[9]) {
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++)
-            out[i * 3 + j] = a[0 * 3 + i] * b[0 * 3 + j] + a[1 * 3 + i] * b[1 * 3 + j] + a[2 * 3 + i] * b[2 * 3 + j];
-}
-
 }  // namespace motion

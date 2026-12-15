@@ -24,9 +24,6 @@ public:
     // strip_tracks: whether REC records the strips as their own MP4 tracks
     // (DVR > Stream Mode STRIP TRACKS) - then the strips stay on and this
     // sink takes none either, so it must not ask for whole pictures.
-    // buffer: whether REC re-encodes the showing picture (BUFFER, run
-    // 85) - same rule, for the same reason: never ask the air unit for
-    // whole pictures, and take none of the stream.
     DvrSink(VideoCodec codec, RecordingTarget& target, std::function<bool()> screen_rec = {},
             std::function<bool()> strip_tracks = {});
     ~DvrSink() override;
@@ -46,11 +43,7 @@ public:
                !(strip_tracks_ && strip_tracks_());
     }
     // The DVR cell for the settings record (run 69): screen
-    // outranks BUFFER, which outranks strip tracks, any of them
-    // stream whole. A BUFFER recording runs on its own recorder,
-    // not this sink's target, so it counts as recording here even
-    // while the target is idle - or the log would read dvr-mode off
-    // for exactly the cell the bench is pricing.
+    // outranks strip tracks, which outrank stream whole.
     bus::DvrMode recording_mode() const override {
         return bus::resolve_dvr_mode(target_.is_recording(),
                                      screen_rec_ && screen_rec_(),

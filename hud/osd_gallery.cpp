@@ -1839,8 +1839,7 @@ bool OSD::render_gallery(int W, int H) {
     // still coming is picked up on the next ordinary refresh.
     // The stats chart moves with time: redraw at the display's rate while it is on screen.
     const bool busy = animating || stats_visible || ui_fading;
-    static const bool no_phase_lock = getenv("KESTREL_NO_PHASELOCK") != nullptr;   // for A/B tests
-    phase_lock_.store(busy && !no_phase_lock, std::memory_order_relaxed);
+    phase_lock_.store(busy, std::memory_order_relaxed);
     if (busy) signal_render(prof::kWakeAnim);
     if (prof::enabled()) stats_prof(now);
 

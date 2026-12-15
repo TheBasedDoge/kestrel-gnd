@@ -281,7 +281,6 @@ public:
     static void* drm_event_thread_func(void* arg);
     void handle_events();
 
-    int get_osd_zpos() { return osd_zpos; }
     bool is_flip_pending() { return flip_pending; }
     // VRR on: allowed by the settings and the sink is vrr_capable (FreeSync).
     // Each frame then goes out when committed, not at a fixed vblank.

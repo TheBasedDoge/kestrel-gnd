@@ -2,6 +2,7 @@
 // into slices for VideoOut, the pictures' timing and keyframes.
 #include "radio/ar8030_link_detail.hpp"
 #include "radio/late_strip.hpp"
+#include "hal/codec_clock_state.hpp"
 #include "system/air/encoder.hpp"  // grouped profile derivation (run 71)
 #include "hal/wifi_ap.hpp"
 
@@ -62,21 +63,15 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // effective profile (Race owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock-state %d codec-clock-air-cmd %d MHz codec-clock-goggle-cmd %d MHz codec-clock-goggle-actual %d MHz codec-clock-air-held %d codec-clock-goggle-retained %d "
            "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
-           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d fast-encode %s strip-profile %s geometry %s codec-scope split(air-encoder+goggle-decoder) diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
+           "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d geometry %s codec-scope split(air-encoder+goggle-decoder) diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
-           strips.load(), early_strip_frac.load(), codec_clock.load(), codec_clock_air.load(), codec_clock_goggle.load(), decode_defer::codec_clock_actual_mhz().load(), (codec_clock_air.load()==500 && !air_takes_codec_clock_.load()) ? 1 : 0, decode_defer::codec_clock_retained().load(),
+           strips.load(), early_strip_frac.load(), codec_clock.load(), codec_clock_air.load(), codec_clock_goggle.load(), codec_clock::actual_mhz().load(), (codec_clock_air.load()==500 && !air_takes_codec_clock_.load()) ? 1 : 0, codec_clock::retained().load(),
            max_exp_us.load(), antiflicker_hz.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
            race_mode_.load(), race_rung_.load(), binned544.load(),
            debug540.load(), binning_filter.load(), rdo_skip.load(), strip_shape.load(),
            loop_filter.load(), hts_poke.load(), strip_geom.load(), search_prune.load(), strip_overlap.load(), chroma_qp.load(), queue_reorder.load(), predict_mcs.load(), byte_cap.load(), decode_defer.load(), e2e_ts.load(),
-           // Run 71: grouped profile state, derived from the
-           // underlying values above (system/air/encoder.hpp) so a
-           // grouped bench window is attributable from the log
-           // alone; custom = set individually.
-           air::fast_encode_name(air::fast_encode_profile(rdo_skip.load(), search_prune.load(), loop_filter.load(), chroma_qp.load())),
-           air::strip_profile_name(air::strip_profile(strip_geom.load(), strip_shape.load(), strip_overlap.load())),
            // Run 88 transition evidence: commanded standard tuple;
            // air record is running truth (coded heights there).
            (strips.load()==4 && strip_geom.load()==0 && strip_shape.load()==0 &&

@@ -126,7 +126,6 @@ struct LateTarget {
     double offset_us() const { return offset_us_; }
     unsigned clamp_hits() const { return clamp_hits_; }
     bool disarming() const { return disarm_ramp_; }
-    double in_flight_us() const { return in_flight_us_; }
 
     Output tick(const Input& in) {
         Output out; out.offset_us = offset_us_;

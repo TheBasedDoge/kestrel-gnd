@@ -22,22 +22,13 @@ inline constexpr Setting<bool> dvr_screen{"dvr_screen", kDvrScreenDefault};
 // dvr/dvr_strip_sink.hpp and the round-3 note dvr-strip-tracks.md). Only the
 // StreamRecorder writes them; the legacy DVR class stays single-track.
 inline constexpr Setting<bool> dvr_strip_tracks{"dvr_strip_tracks", true};  // strip default: zero in-flight cost; whole kills TEAR
-// DVR > Stream Mode BUFFER (run 85, round14/dvr-buffer-direct.md): REC
-// re-encodes the showing picture on the goggle (GE2D copy + V4L2 HEVC),
-// so strips and TEAR stay on and the file plays in the gallery without a
-// combine. Gated probe, default off; the stored strip/whole choice above
-// is unchanged when this is off. Both true (a hand-edited file): BUFFER
-// wins, and the menu writes both keys back to the one mode picked.
+// Tombstone key: BUFFER deleted run102. Kept so ascent_main can
+// migrate a stored true loud to STRIP TRACKS; never set by menu.
 inline constexpr Setting<bool> dvr_buffer{"dvr_buffer", false};
 
-// The three Stream Modes as the menu values them. Resolved from the two
-// bools above so an old settings file (strip tracks only) reads exactly
-// as before.
-enum class StreamMode : int { Whole = 0, Strip = 1 }; // BUFFER deleted run102
-inline StreamMode resolve_stream_mode(bool strip_tracks, bool buffer) {
-    (void)buffer; // stored BUFFER migrates to Strip in ascent_main
-    if (strip_tracks) return StreamMode::Strip;
-    return StreamMode::Whole;
+enum class StreamMode : int { Whole = 0, Strip = 1 };
+inline StreamMode resolve_stream_mode(bool strip_tracks) {
+    return strip_tracks ? StreamMode::Strip : StreamMode::Whole;
 }
 // A screen recording's codec ("h265" or "h264"), its ceiling in frames a
 // second, and its bitrate, kbps.

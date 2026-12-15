@@ -206,47 +206,14 @@ static const int kArE2eTsVals[] = { 0, 1, 2 };
 static const char* kArE2eTsLabels[] = { "OFF", "LOG", "OSD" };
 static const int kArE2eTsCount = 3;
 
-// Grouped experiment profiles (run 71): ground-only menu grouping
-// over the run 61-68 rows above - no new sky command, no air-side
-// state. A profile row sets its underlying rows to a fixed tuple
-// through their existing setters (only the ones that change, so no
-// needless encoder recreates); the individual rows stay listed and
-// editable, and any tuple that matches no profile reads CUSTOM
-// (selecting CUSTOM changes nothing: individual control). Profile
-// state is derived from the underlying values, so it persists and
-// is resent on link-up exactly as they are, and the settings
-// record derives the same names. Defaults are today-exact:
-// Fast Encode OFF, Strip Profile CURRENT, Diagnostics OFF.
-// Fast Encode ON is the bound-first stack (RDO Skip ON, Search
-// Prune BOTH, Loop Filter OFF, Chroma QP +12); OFF restores each
-// row's today value. Strip Profile MILD is Geom FRONT1 + Shape
-// MILD + Overlap 8, STRONG is FRONT2 + STRONG + 8. Diagnostics
-// SHADOW is Queue/Predictive/Decode Defer SHADOW plus E2E
+// Diagnostics profile (run 71 grouping, Fast Encode / Strip
+// Profile rows and their record tuples deleted run103): derived
+// from the underlying rows, no new sky command, no air-side
+// state. SHADOW is Queue/Predictive/Decode Defer SHADOW plus E2E
 // Timestamps LOG (an E2E OSD already set is kept and still
 // reads SHADOW; Diagnostics OFF turns E2E off with the shadows;
-// it never arms the actuating Byte Cap, OFF clears it).
-// Shadows stay shadow-only: no profile value actuates anything
-// the individual rows could not.
-struct FastEncodeTuple { int rdo_skip, search_prune, loop_filter, chroma_qp; };
-static const FastEncodeTuple kFastEncodeTuples[] = {{0, 0, 1, 0}, {1, 3, 0, 2}};
-static inline int fast_encode_profile(int rdo_skip, int search_prune, int loop_filter, int chroma_qp) {
-    for (int i = 0; i < 2; ++i) {
-        const FastEncodeTuple& t = kFastEncodeTuples[i];
-        if (rdo_skip == t.rdo_skip && search_prune == t.search_prune &&
-            loop_filter == t.loop_filter && chroma_qp == t.chroma_qp) return i;
-    }
-    return 2;  // CUSTOM
-}
-struct StripTuple { int strip_geom, strip_shape, strip_overlap; };
-static const StripTuple kStripTuples[] = {{0, 0, 0}, {1, 1, 1}, {2, 2, 1}};
-static inline int strip_profile(int strip_geom, int strip_shape, int strip_overlap) {
-    for (int i = 0; i < 3; ++i) {
-        const StripTuple& t = kStripTuples[i];
-        if (strip_geom == t.strip_geom && strip_shape == t.strip_shape &&
-            strip_overlap == t.strip_overlap) return i;
-    }
-    return 3;  // CUSTOM
-}
+// it never arms the actuating Byte Cap). Any other tuple reads
+// CUSTOM. Shadows stay shadow-only.
 static const int kArDiagnosticsVals[] = { 0, 1, 2 };
 static const char* kArDiagnosticsLabels[] = { "OFF", "SHADOW", "CUSTOM" };
 static const int kArDiagnosticsCount = 3;
@@ -259,14 +226,7 @@ static inline int diagnostics_profile(int queue_reorder, int predict_mcs, int by
     if (shadows == 0 && e2e_ts == 0) return 0;
     return 2;  // CUSTOM
 }
-// Settings-record names for the derived profile state.
-static inline const char* fast_encode_name(int profile) {
-    return profile == 0 ? "off" : profile == 1 ? "on" : "custom";
-}
-static inline const char* strip_profile_name(int profile) {
-    return profile == 0 ? "current" : profile == 1 ? "mild" :
-           profile == 2 ? "strong" : "custom";
-}
+// Settings-record name for the derived profile state.
 static inline const char* diagnostics_name(int profile) {
     return profile == 0 ? "off" : profile == 1 ? "shadow" : "custom";
 }

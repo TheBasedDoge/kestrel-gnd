@@ -6,7 +6,7 @@
 // loop. It exists because the Dec 10 flight felt good at ~50 ms
 // whole-picture and stuttery at 30-33 ms racing - cadence variance,
 // not average latency, is the suspect, and until now the log could
-// not show it. Three measurements, all printed on the 5 s screen-lock
+// not show it. Measurements printed on the 5 s screen-lock
 // line so racing and whole-picture packs compare directly:
 //
 //   - PacingStats: intervals between consecutive ready stamps (the
@@ -22,14 +22,6 @@
 //     since process start (or the last air-unit change), plus trip
 //     count. The phase-reliability design budgets degraded duty
 //     < 10% of a pack; this is the number that proves or refutes it.
-//   - SpanTracker: the strip span (first strip decoded to last
-//     strip decoded, EWMA) as the screen sees it from an early
-//     picture's bottom ETA less its strip-0 decode stamp - the same
-//     EWMA the beam gate races. Measured 10.3-11.3 ms in Dec 10 logs
-//     against a 6.8 ms design assumption; logging it per line makes
-//     span-vs-target geometry checkable per pack and per mode
-//     (540p60 should shrink it). Stale (> 10 s) or never sampled
-//     reads -1, never a frozen old value.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -194,33 +186,6 @@ class DegradedDuty {
   private:
     uint64_t judged_s_ = 0, degraded_s_ = 0;
     unsigned trips_ = 0;
-};
-
-class SpanTracker {
-  public:
-    // One span sample (us) at now_us. Implausible samples (0, or a
-    // whole refresh and more - that is a stall, not a span) are
-    // dropped, never averaged in.
-    void add(double span_us, uint64_t now_us) {
-        if (span_us <= 0 || span_us >= 16667) return;
-        ewma_us_ = samples_ ? ewma_us_ + 0.25 * (span_us - ewma_us_) : span_us;
-        ++samples_;
-        last_us_ = now_us;
-    }
-    void reset() { ewma_us_ = 0; samples_ = 0; last_us_ = 0; }
-    // The EWMA, or -1 when never sampled or stale: a span from a
-    // previous mode/link must not pose as the current geometry.
-    double span_us(uint64_t now_us) const {
-        if (!samples_ || now_us < last_us_ || now_us - last_us_ > 10000000)
-            return -1;
-        return ewma_us_;
-    }
-    unsigned samples() const { return samples_; }
-
-  private:
-    double ewma_us_ = 0;
-    unsigned samples_ = 0;
-    uint64_t last_us_ = 0;
 };
 
 }  // namespace display

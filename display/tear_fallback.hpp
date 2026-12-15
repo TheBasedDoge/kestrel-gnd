@@ -257,7 +257,7 @@ class DegradedFallback {
 // The span distribution: the last ~10 s of span samples (the same
 // window shape, ~10 s). Implausible
 // samples (0, or a whole refresh and more - a stall, not a span)
-// are dropped, as SpanTracker drops them. Not thread-safe: the
+// are dropped. Not thread-safe: the
 // screen guards it with its own mutex (decoder thread writes,
 // run thread reads the p95).
 class SpanDistribution {

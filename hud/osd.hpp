@@ -687,8 +687,6 @@ class OSD : public display::VideoListener {
         // What the screens draw their panels, text, arcs and bars with
         // (render/canvas.hpp): the platform's (CanvasGles on a GPU).
         std::unique_ptr<render::Canvas> canvas_;
-        int drift_request = 0;
-
         std::string decoder_name;
         std::shared_ptr<DVR> dvr;
         bool dvr_screen = false;
@@ -1066,7 +1064,6 @@ class OSD : public display::VideoListener {
         // it; otherwise, or unseen on a black screen, it is dropped and the
         // app restarts in the screen's kept mode.
         void begin_screen_mode_confirm(const std::string& mode);
-        std::string get_decoder_name() const { return decoder_name; }
         // The air unit takes the Max Bandwidth cap (kestrel-air with the feature).
         std::atomic<bool> air_max_bw_{false};
         // RF tab contents for the AR8030, built from rf_caps: {label, field id}.
@@ -1110,7 +1107,6 @@ class OSD : public display::VideoListener {
             const bool listed = i < (int)video_mode_listed.size() && video_mode_listed[i];
             return air::video_mode_offered(air_modes_said_.load(), air_modes_.load(), air_feat_.load(), i, need, listed);
         }
-        int get_drift_request() { int d = drift_request; drift_request = 0; return d; }
     private:
         // ---- the parts, as the HUD reads them (watched in the constructor) ----
         // Our radio, the air unit's radio, its encoder, the unit itself and its

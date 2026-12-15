@@ -15,7 +15,6 @@ int main() {
     using display::DegradedDuty;
     using display::PacingStats;
     using display::PresentedStats;
-    using display::SpanTracker;
     constexpr double P = 16667;
 
     // Perfect cadence: every interval one period, no late/burst.
@@ -80,22 +79,6 @@ int main() {
               "duty=%.1f trips=%u", d.duty_pct(), d.trips());
         d.reset();
         CHECK(d.duty_pct() == -1 && d.trips() == 0, "reset");
-    }
-    // Span: EWMA, implausible samples dropped, staleness reads -1.
-    {
-        SpanTracker s;
-        CHECK(s.span_us(0) == -1, "never sampled");
-        s.add(11000, 1000000);
-        CHECK(near(s.span_us(1000000), 11000), "first sample");
-        s.add(7000, 2000000);
-        CHECK(near(s.span_us(2000000), 10000), "ewma %.0f", s.span_us(2000000));
-        s.add(0, 3000000);
-        s.add(50000, 3000000);
-        CHECK(s.samples() == 2 && near(s.span_us(3000000), 10000),
-              "implausible dropped samples=%u", s.samples());
-        CHECK(s.span_us(2000000 + 10000001) == -1, "stale reads -1");
-        s.reset();
-        CHECK(s.span_us(3000000) == -1, "reset");
     }
     // Presented intervals: locked 1x, a repeat 2x, a burst, a gap.
     {

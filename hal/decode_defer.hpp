@@ -25,6 +25,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include "hal/codec_clock_state.hpp"
+
 namespace decode_defer {
 
 inline std::atomic<int>& mode() {
@@ -34,21 +36,12 @@ inline std::atomic<int>& mode() {
 inline bool shadow_on() { return mode().load(std::memory_order_relaxed) == 1; }
 inline int clamp_mode(int m) { return m == 1 ? 1 : 0; }
 inline const char* mode_name(int m) { return m == 1 ? "SHADOW" : "OFF"; }
-// The ground codec-clock setting (MHz, 0: DEFAULT), for the
-// shadow line's context: reap times are not comparable across
-// clock cells. Set by the radio where it applies the setting.
-inline std::atomic<int>& codec_clock_mhz() {  // commanded goggle MHz
-    static std::atomic<int> m{0};
-    return m;
-}
-inline std::atomic<int>& codec_clock_actual_mhz() {  // thermal actual
-    static std::atomic<int> m{0};
-    return m;
-}
-inline std::atomic<int>& codec_clock_retained() {  // DEFAULT but live register retained raised
-    static std::atomic<int> m{0};
-    return m;
-}
+// Codec-clock atomics live in hal/codec_clock_state.hpp
+// (namespace codec_clock); these wrappers remain only for
+// ascent_main call sites its owner has not migrated yet.
+inline std::atomic<int>& codec_clock_mhz() { return codec_clock::mhz(); }
+inline std::atomic<int>& codec_clock_actual_mhz() { return codec_clock::actual_mhz(); }
+inline std::atomic<int>& codec_clock_retained() { return codec_clock::retained(); }
 
 // Where the previous picture's bottom strip was when a newer
 // strip 0/1 was fed.

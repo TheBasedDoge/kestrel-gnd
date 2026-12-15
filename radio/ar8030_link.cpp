@@ -6,6 +6,7 @@
 #include <algorithm>
 #include "base/shell.hpp"
 #include "base/codec_clock_split.hpp"
+#include "hal/codec_clock_state.hpp"
 
 using namespace radio;
 
@@ -73,14 +74,14 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
     }
     codec_clock_air = codec_clock_split::air_mhz(codec_clock.load());
     codec_clock_goggle = codec_clock_split::goggle_mhz(codec_clock.load());
-    decode_defer::codec_clock_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+    codec_clock::mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
     if (codec_clock.load() != 0)
         printf("ar8030: codec clock %s LOUD commanded air %d MHz goggle %d MHz (saved; air held until codecclock=1, DEFAULT actual MHz unknown)\n",
                codec_clock_split::name(codec_clock.load()), codec_clock_air.load(), codec_clock_goggle.load());
     { int rb = -1;
       if (FILE *rf = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "r")) {
           if (fscanf(rf, "%d", &rb) != 1) rb = -1; fclose(rf); }
-      decode_defer::codec_clock_actual_mhz().store(rb, std::memory_order_relaxed);
+      codec_clock::actual_mhz().store(rb, std::memory_order_relaxed);
       printf("ar8030: codec clock goggle startup readback %d MHz (commanded %d)\n", rb, codec_clock_goggle.load());
     }
     if (codec_clock_goggle.load() > 0) {
@@ -89,7 +90,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
             if (fclose(f) != 0)
                 printf("ar8030: codec clock goggle %d MHz: local decoder write refused actual-unknown (saved)\n", codec_clock_goggle.load());
             else {
-                decode_defer::codec_clock_actual_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+                codec_clock::actual_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
                 printf("ar8030: codec clock goggle %d MHz applied to local decoder (saved)\n", codec_clock_goggle.load());
             }
         } else {
@@ -171,7 +172,7 @@ void Ar8030Link::apply(const radio::Command& c) {
             printf("ar8030: codec clock state %d requested - invalid, DEFAULT both applied (run 89)\n", a->state);
         codec_clock_air = codec_clock_split::air_mhz(codec_clock.load());
         codec_clock_goggle = codec_clock_split::goggle_mhz(codec_clock.load());
-        decode_defer::codec_clock_mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
+        codec_clock::mhz().store(codec_clock_goggle.load(), std::memory_order_relaxed);
         printf("ar8030: codec clock %s commanded air %d MHz goggle %d MHz%s\n",
                codec_clock_split::name(codec_clock.load()), codec_clock_air.load(), codec_clock_goggle.load(),
                codec_clock.load() ? " LOUD" : "");
@@ -186,7 +187,7 @@ void Ar8030Link::apply(const radio::Command& c) {
         if (was_goggle > 0 && codec_clock_goggle.load() == 0)
             printf("ar8030: codec clock goggle DEFAULT: kernel restores bootloader sel/div on 0 - verify register\n");
         {  // Run93 same-state re-pick reapplies + readback
-            decode_defer::codec_clock_retained().store(
+            codec_clock::retained().store(
                 codec_clock_goggle.load() == 0 && was_goggle > 0 ? was_goggle : 0,
                 std::memory_order_relaxed);
             if (FILE *f = fopen("/sys/module/wave5/parameters/codec_clock_mhz", "w")) {
@@ -199,8 +200,8 @@ void Ar8030Link::apply(const radio::Command& c) {
                         if (fscanf(rf, "%d", &rb) != 1) rb = -1;
                         fclose(rf);
                     }
-                    decode_defer::codec_clock_actual_mhz().store(rb, std::memory_order_relaxed);
-                    if (rb == 0 || rb == 300) decode_defer::codec_clock_retained().store(0, std::memory_order_relaxed);
+                    codec_clock::actual_mhz().store(rb, std::memory_order_relaxed);
+                    if (rb == 0 || rb == 300) codec_clock::retained().store(0, std::memory_order_relaxed);
                     printf("ar8030: codec clock goggle %d MHz applied readback %d MHz%s\n",
                            codec_clock_goggle.load(), rb,
                            rb == codec_clock_goggle.load() ? "" : " MISMATCH actual-unknown");

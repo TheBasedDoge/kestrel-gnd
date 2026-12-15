@@ -298,8 +298,6 @@ class Renderer : public display::Presenter {
             return nullptr;
         }
 
-        std::function<void(int, int)> cmd_cb;
-        void set_command_callback(std::function<void(int, int)> cb) { cmd_cb = cb; }
 };
 
 

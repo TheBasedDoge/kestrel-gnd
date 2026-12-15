@@ -143,15 +143,6 @@ using air::kRotateLabels;
 using air::kCamSatMax; using air::kCamSharpMax; using air::kCamContrastMax; using air::cam_auto_label;
 
 
-static inline int freq_to_channel(int freq) {
-    if (freq == 2484) return 14;
-    if (freq < 2484) return (freq - 2407) / 5;
-    if (freq >= 4910 && freq <= 4980) return (freq - 4000) / 5;
-    if (freq < 5935) return (freq - 5000) / 5;
-    if (freq >= 5955 && freq <= 7115) return (freq - 5950) / 5; // 6GHz
-    return 0; 
-}
-
 // The Video tab's rows: OSD::video_row() (osd_menu_rows.cpp).
 
 // The radio's MCS rungs, and the SNR margin each needs before it steps down

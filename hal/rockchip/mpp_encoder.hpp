@@ -55,9 +55,6 @@ class MppH264Encoder : public hal::ScreenEncoder {
         int  input_dmabuf_fd(int i = 0) const override;
         // Encode whatever is already in input buffer i (no memcpy in).
         bool encode_buffer(int i, const hal::EncodedSink& sink) override;
-        bool encode_in_place(const std::function<void(const uint8_t*, size_t, bool)>& sink) {
-            return encode_buffer(0, sink);
-        }
         // The next frame encoded is an IDR (a viewer waiting to start on one).
         void force_idr() override;
         // Input buffer i itself (an MppBuffer), for a second encoder of the

@@ -35,20 +35,6 @@ public:
         }
     }
 
-    std::vector<KeyEvent> read_events() {
-        std::vector<KeyEvent> events;
-        for (int fd : fds) {
-            struct input_event ev;
-            while (read(fd, &ev, sizeof(ev)) > 0) {
-                if (ev.type == EV_KEY) {
-                    events.push_back({ev.code, ev.value > 0});
-                }
-            }
-        }
-        return events;
-    }
-
-    int get_poll_fd_count() const { return fds.size(); }
     const std::vector<int>& get_fds() const { return fds; }
 
     // Pick up devices created AFTER startup (e.g. the SSH menu bridge's uinput

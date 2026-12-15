@@ -257,35 +257,6 @@ void Ar8030Link::publish_link_stats() {
 
     if (st.tx_freq > 0) link_freq_mhz = st.tx_freq;
 
-    // Sky cmd 0x26 asks the air unit for its own measured video delay - the
-    // number stock shows, computed where both timestamps share a clock domain
-    // so the offset that defeats a ground-side calculation never arises.
-    //
-    // Currently a DEAD END, kept for the next attempt: the air ACKs 0x26 with
-    // a bare "26" and no payload, because its handler is gated on bit 2 of
-    // vsend_ctx+0x28 (a flow-control bitmap) and nothing we send sets that bit.
-    // Whatever enables it has not been identified.
-    //
-    // Off by default: it is an unknown command to the air unit and there is no
-    // reason to send it every second in normal operation. Set
-    // KESTREL_SKY_DELAY_PROBE=1 to resume experimenting.
-    {
-        static int probe = -1;
-        if (probe < 0) {
-            const char *e = getenv("KESTREL_SKY_DELAY_PROBE");
-            probe = (e && *e == '1') ? 1 : 0;
-        }
-        if (probe && ctrl_sockfd >= 0) {
-            std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_GET_VIDEO_DELAY, 0);
-            int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
-            static bool req_logged = false;
-            if (!req_logged) {
-                req_logged = true;
-                printf("ar8030: sent CMD_GET_VIDEO_DELAY (0x26) -> %d bytes\n", w);
-            }
-        }
-    }
-
     st.last_update_ms = now_ms();
     static bool freq_logged = false;
     if (!freq_logged && st.rx_freq > 0) {

@@ -171,7 +171,6 @@ struct LateFraction {
         applied_valid_ = false;
     }
     unsigned resets() const { return resets_; }
-    ResetReason last_reset() const { return last_reset_; }
     unsigned clamp_lo() const { return clamp_lo_; }
     unsigned clamp_hi() const { return clamp_hi_; }
     // Per-strip counterparts (add_strip): coordinator logs
@@ -436,7 +435,6 @@ struct LateFraction {
         applied_valid_ = true;
         return w;
     }
-    bool applied_valid() const { return applied_valid_; }
     double applied_us(int c) const { return applied_us_[c]; }
     double deadband_us(int c) const { return deadband_us_[c]; }
     unsigned clamp_hits(int c) const { return clamp_hits_[c]; }

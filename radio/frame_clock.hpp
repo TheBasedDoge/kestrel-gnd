@@ -215,19 +215,10 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return following_ ? Tm_ : 0;
     }
-    unsigned air_gen() {
-        std::lock_guard<std::mutex> lk(mu_);
-        return air_gen_;
-    }
     // The air unit sends its frame (kestrel-air with a frame clock).
     bool air_known() {
         std::lock_guard<std::mutex> lk(mu_);
         return air_known_;
-    }
-    // Radio frames a picture would take under the frame lock (0: not said).
-    int air_frames_per_picture() {
-        std::lock_guard<std::mutex> lk(mu_);
-        return air_nf_;
     }
     // Our count of edges is k frames short (negative: ahead); applied by the loop.
     void shift(int64_t k) { shift_.fetch_add(k); }

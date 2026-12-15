@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "base/ltrace.hpp"
+#include "hal/codec_clock_state.hpp"
 #include "base/time_util.h"
 
 namespace hal {
@@ -1204,7 +1205,7 @@ void Wave5Strips::log_stats() {
                defer_centre_clean_.pct_ms(500), defer_centre_clean_.pct_ms(950),
                defer_concurrency_.n() ? (double)defer_concurrency_.pct(950) : -1.0,
                waits_, incomplete_retire_, n_,
-               decode_defer::codec_clock_mhz().load(std::memory_order_relaxed),
+               codec_clock::mhz().load(std::memory_order_relaxed),
                e2e::log_on() ? 1 : 0);
     }
     defer_pics_ = defer_queued_ = defer_inflight_ = defer_done_ = 0;

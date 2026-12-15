@@ -30,15 +30,6 @@ inline int getch() {
     return ch;
 }
 
-inline int getch_timeout(int timeout_ms) {
-    struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
-    int ret = poll(&pfd, 1, timeout_ms);
-    if (ret > 0 && (pfd.revents & POLLIN)) {
-        return getch();
-    }
-    return -1;
-}
-
 inline void set_terminal_mode(int enable) {
     if (!isatty(STDIN_FILENO)) return;
     static struct termios oldt, newt;

@@ -1292,10 +1292,6 @@ void Renderer::update_stats(DecodedUnit *du, uint64_t display_start_ts) {
     static bool first_call = true;
     if (first_call) {
         printf("Renderer: update_stats called for the first time. console_stats=%s\n", console_stats ? "TRUE" : "FALSE");
-        // Initial sync reset: Set TX loop delay to 0 to start fresh
-        if (cmd_cb) {
-             cmd_cb(0x11, 0); 
-        }
         fflush(stdout);
         first_call = false;
     }

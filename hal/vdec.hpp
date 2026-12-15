@@ -119,16 +119,6 @@ class Vdec {
         // Run a single frame decode step
         virtual void run_frame() = 0;
 
-        // Set callback to request IDR from TX
-        void set_idr_request_callback(std::function<void()> cb) {
-            idr_request_callback = cb;
-        }
-
-        // Notify that IDR was requested externally
-        void notify_idr_requested() {
-            idr_requested = true;
-        }
-
         static void* run_frame_thread(void* arg) {
             static_cast<Vdec*>(arg)->run_frame();
             return nullptr;
