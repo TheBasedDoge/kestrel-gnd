@@ -30,10 +30,23 @@
 // Modes: OFF is today's behaviour exactly - the caller does not tick
 // the machine, send the rung, or touch any cap. AUTO runs the ladder.
 // RACE locks R0 whatever the score says (the pilot accepts breakup);
-// the score still logs. Link-up starts AUTO at R2 (unknown signal,
-// never R0 blind) and walks up on proof. A score signal that goes
-// absent while linked is NOT evidence of a bad link: hold the rung,
-// and if absence persists move toward R1 from either side -
+// the score still logs. AUTO starts at R0 (max quality, run 107) on
+// set-mode and link-up and down-steps on proof: the first
+// kUpDwellMs are exempt from the rung-change inhibit for down-steps
+// only, so a weak start descends R0->R1->R2 without the inhibit
+// stranding it at R1 (monotonic descent - no up-step is possible
+// inside the window after a down-step, the dwell sees to that; a
+// gradual fade wanting R1 at +100 ms and R2 at +400 ms reaches R2
+// at +600 ms, not +5100 ms). A short resend burst at good margin
+// (>= kGoodMarginDb, where the score's margin term is already zero)
+// is ignored: a burst-classified down-step holds while the
+// consecutive want>rung evidence count is <= kR2ConfirmTicks, so a
+// 1-sample burst (2 want ticks with the fast-window echo) and a
+// 2-sample burst (3 want ticks) never step, while sustained resend
+// steps on the 4th want tick. Poor margin, stalls, FEC-driven and
+// margin-floor wants are never burst-gated. A score signal that
+// goes absent while linked is NOT evidence of a bad link: hold the
+// rung, and if absence persists move toward R1 from either side -
 // releasing R2's width/MCS caps on a possibly clean link, never
 // blind-upshifting to R0. Bogus corroborators (fec ~100%, snr 0)
 // are absent inputs, excluded from the score.
@@ -96,25 +109,32 @@ inline constexpr unsigned kR2ConfirmTicks = 3;
 // churn at a range boundary was costing more than the caps
 // saved. Confirmation still counts during the inhibit, so a
 // sustained fade steps the moment it lifts. Mode/link-up
-// changes are not inhibited (they set the clock).
+// changes are not inhibited (they set the clock). Run 107:
+// down-steps (margin floor included) inside the initial
+// kUpDwellMs after an AUTO set-mode/link-up are exempt -
+// R0 start must be able to descend on proof - but last_change
+// still updates, and up-steps / the score-absent release are
+// never exempt.
 inline constexpr uint64_t kRungChangeInhibitMs = 5000;
-// Score absent this long while linked: fall to R2.
+// Score absent this long while linked: hold, absent is not bad.
 inline constexpr uint64_t kScoreAbsentMs = 1000;
 // Absence this long: move toward R1 (release R2 caps / leave blind R0).
 inline constexpr uint64_t kScoreAbsentReleaseMs = 5000;
-// R2b width gate (run 37, round9 race audits): width 40->20 MHz
-// re-forms the link and roughly halves the share target again, so
-// it is a separate substate of R2, not part of the rung step.
-// Share/MCS/retx actuate on the confirmed R2 step (R2a); width
-// (R2b) needs want==R2 sustained this long with the score still
-// bad, and never comes from the initial link-up/set-mode R2 on
-// its own - a clean close-in start must not narrow (before run
-// 37 every AUTO link-up capped width 500 ms in). Bad windows
-// since link-up clear the initial flag, so a link that forms
-// into a genuine collapse still earns R2b after the sustain.
-// Release stays on the up-step out of R2. 2.5 s is a starting
-// point for bench tuning, not a measured optimum: the range
-// walk's width-transition count vs margin is the measurement.
+// R2b width gate (run 37, round9 race audits; clock re-based
+// run 107): width 40->20 MHz re-forms the link and roughly
+// halves the share target again, so it is a separate substate
+// of R2, not part of the rung step. Share/MCS/retx actuate on
+// the confirmed R2 step (R2a); width (R2b) applies at entry +
+// kR2bSustainMs: r2_bad_since is set on entering R2 from below
+// (the down-step to R2), already-R2 sustained delivery want==R2
+// keeps it, and want!=R2 or a margin-only want resets it.
+// Never width from the start alone - AUTO starts R0 and only a
+// proven descent earns R2, let alone R2b; a margin-only R2
+// never earns width (the gate is delivery still bad, width
+// re-forms the link). Release stays on the up-step out of R2.
+// 2.5 s is a starting point for bench tuning, not a measured
+// optimum: the range walk's width-transition count vs margin
+// is the measurement.
 inline constexpr uint64_t kR2bSustainMs = 2500;
 // Up-step stall gate (run 37): stalls counted over the last
 // kStallWindowTicks samples (1 s), replacing stall_rate_ == 0
@@ -148,6 +168,13 @@ inline constexpr uint64_t kDwellDecayMs = 30000;
 inline constexpr double kMarginR1Db = 2.0;
 inline constexpr double kMarginR2Db = 0.5;
 inline constexpr uint64_t kMarginSustainMs = 2000;
+// Good margin (run 107): at/above this the score's margin term
+// is zero - the existing margin-term-zero scale, reused as the
+// burst gate's good-margin bar so the two cannot drift apart.
+// A valid margin at/above the 90 sentinel range is unknown-row
+// bogus, never good (the caller also withholds margin_valid
+// there; the ladder check is defence in depth).
+inline constexpr double kGoodMarginDb = 6.0;
 
 // One 100 ms sample of the ground's counters. Deltas since the last
 // sample; fec_error is the held LDPC error ratio (0..1, updated at
@@ -173,7 +200,7 @@ inline double score_window(double resent_per_known, double stall_per_known,
     const double loss = 55.0 * std::min(1.0, resent_per_known / 0.25);
     const double stall = 35.0 * std::min(1.0, stall_per_known / 0.05);
     const double fec = 10.0 * std::min(1.0, std::max(0.0, fec_error - 0.03) / 0.07);
-    const double margin = 10.0 * std::min(1.0, std::max(0.0, (6.0 - margin_db) / 6.0));
+    const double margin = 10.0 * std::min(1.0, std::max(0.0, (kGoodMarginDb - margin_db) / kGoodMarginDb));
     return std::min(100.0, loss + stall + fec + margin);
 }
 
@@ -184,6 +211,24 @@ class Ladder {
         int from = -1, to = -1;
         const char* why = "";
         bool width_changed = false;  // R2b cap applied/released (run 37)
+        // Burst episode end (run 107): set on the tick an episode
+        // that started at the first burst-held tick ends - on
+        // evidence want<=rung (ignored), on the down-step (not
+        // ignored), or on score-absent (not counted, ignored
+        // false). Reset aborts an episode with no event. Fields
+        // survive the Event being overwritten by an up/down-step
+        // on the same tick. ticks counts burst-held ticks; peaks
+        // cover burst-classified ticks while the episode was
+        // active; inhibited = a held tick was rung-change
+        // inhibited (initial exemption not counting as inhibited).
+        bool burst_ended = false;
+        bool burst_ignored = false;
+        unsigned burst_ticks = 0;
+        double burst_peak_resent_rate = 0;
+        double burst_peak_stall_rate = 0;
+        double burst_min_margin_db = 99;
+        int burst_peak_want = 0;
+        bool burst_inhibited = false;
     };
 
     Mode mode() const { return mode_; }
@@ -193,6 +238,7 @@ class Ladder {
     bool score_valid() const { return have_score_; }
     double resent_rate() const { return resent_rate_; }
     unsigned r2_confirm() const { return r2_confirm_; }  // run 34 confirmation count
+    unsigned down_confirm() const { return down_confirm_; }  // run 107 want>rung evidence count
     double stall_rate() const { return stall_rate_; }
     bool width_capped() const { return width_capped_; }  // R2b (run 37)
     int margin_floor() const { return margin_floor_; }  // Link Fallback floor rung, 0 = none
@@ -203,8 +249,9 @@ class Ladder {
         return n;
     }
 
-    // Mode change (menu/startup). OFF clears to no rung; AUTO starts
-    // at R2 until the score proves better; RACE locks R0.
+    // Mode change (menu/startup). OFF clears to no rung (internal
+    // rung stays 2, rung() reads -1); AUTO starts at R0 max
+    // quality and down-steps on proof (run 107); RACE locks R0.
     Event set_mode(Mode mode, uint64_t now_ms) {
         Event e;
         if (mode == mode_) return e;
@@ -213,8 +260,8 @@ class Ladder {
         mode_ = mode;
         const bool had_width = width_capped_;
         reset(now_ms);
-        rung_ = mode == Mode::Race ? 0 : 2;
-        initial_r2_ = mode == Mode::Auto;
+        rung_ = mode == Mode::Off ? 2 : 0;
+        if (mode == Mode::Auto) initial_until_ms_ = now_ms + kUpDwellMs;
         e.width_changed = had_width;
         e.to = rung();
         e.why = mode == Mode::Off ? "off" : mode == Mode::Race ? "race locked" : "auto start";
@@ -222,20 +269,24 @@ class Ladder {
         return e;
     }
 
-    // The link (re)formed: AUTO restarts at R2, RACE stays locked.
+    // The link (re)formed: AUTO restarts at R0 (changed only if
+    // it was not already there), RACE stays locked, OFF untouched.
     Event link_up(uint64_t now_ms) {
         Event e;
         const bool had_width = width_capped_;
+        const int old_rung = rung_;
         reset(now_ms);
-        initial_r2_ = mode_ == Mode::Auto;
-        e.width_changed = had_width;  // initial R2 is R2a: never width
-        if (mode_ == Mode::Auto && rung_ != 2) {
-            e.changed = true;
-            e.from = rung_;
-            e.to = 2;
-            e.why = "link up";
-            rung_ = 2;
-            last_change_ms_ = now_ms;
+        e.width_changed = had_width;
+        if (mode_ == Mode::Auto) {
+            initial_until_ms_ = now_ms + kUpDwellMs;
+            rung_ = 0;
+            if (old_rung != 0) {
+                e.changed = true;
+                e.from = old_rung;
+                e.to = 0;
+                e.why = "link up";
+                last_change_ms_ = now_ms;
+            }
         }
         return e;
     }
@@ -245,7 +296,8 @@ class Ladder {
     Event tick(const Sample& s, bool linked, uint64_t now_ms) {
         Event e;
         if (mode_ == Mode::Off) return e;
-        if (s.valid && s.d_known > 0) {
+        const bool fresh = s.valid && s.d_known > 0;  // fresh delivery tick
+        if (fresh) {
             // Fast window: this sample plus the previous one (~200 ms).
             const double known = double(s.d_known + prev_known_);
             resent_rate_ = double(s.d_resent + prev_resent_) / known;
@@ -287,7 +339,8 @@ class Ladder {
         // Down-steps: skipping allowed, R2 confirmed over
         // kR2ConfirmTicks consecutive windows, any change
         // inhibited for kRungChangeInhibitMs after the last
-        // (run 34). Confirmation counts during the inhibit.
+        // (run 34), down-steps exempt inside the initial window
+        // (run 107). Confirmation counts during the inhibit.
         // Absent score contributes no want of its own (absent
         // != bad); only the margin floor can down-step then.
         int want = score_absent ? margin_floor_
@@ -296,39 +349,140 @@ class Ladder {
         margin_want_ = margin_floor_ > 0 &&
                        (score_absent || margin_floor_ > want);
         if (margin_floor_ > want) want = margin_floor_;
-        // R2b evidence (run 37): continuous want==R2. A bad window
-        // clears the initial-R2 flag (link formed into collapse);
-        // a clean initial R2 never accumulates sustain.
-        if (want == 2 && !margin_want_) {
-            initial_r2_ = false;
-            if (!r2_bad_since_ms_) r2_bad_since_ms_ = now_ms;
-        } else {
-            // Margin-only R2 never earns R2b width cap: R2b gate
-            // is delivery score still bad, width re-forms link.
-            r2_bad_since_ms_ = 0;
+        // Confirm counts (run 107): evidence ticks only - a fresh
+        // delivery tick or a margin_valid sample. A stale tick
+        // (neither) neither increments nor resets, so stale ticks
+        // cannot complete a confirm and a gap cannot erase one.
+        // down_confirm counts consecutive want>rung evidence and
+        // its credit transfers across burst reclassification
+        // (margin crossing the good bar mid-confirm neither
+        // resets nor double-counts); r2_confirm counts want==R2
+        // evidence from below, margin-only floor ticks included.
+        const bool evidence = fresh || s.margin_valid;
+        if (evidence) {
+            down_confirm_ = want > rung_ ? down_confirm_ + 1 : 0;
+            r2_confirm_ = want == 2 && rung_ < 2 ? r2_confirm_ + 1 : 0;
         }
-        if (rung_ == 2 && !width_capped_ && !initial_r2_ &&
-            r2_bad_since_ms_ && now_ms - r2_bad_since_ms_ >= kR2bSustainMs) {
+        // Burst classification (run 107), per fresh delivery tick:
+        // the want is resend-loss-driven (loss term alone crosses
+        // the R1 threshold), stalls are not forcing R2, no margin
+        // floor is live, and margin is good. Anything else -
+        // poor margin, stall burst, FEC-driven, margin floor -
+        // steps exactly as before.
+        const double loss_term = 55.0 * std::min(1.0, resent_rate_ / 0.25);
+        const bool good_margin = s.margin_valid &&
+                                 s.margin_db >= kGoodMarginDb &&
+                                 s.margin_db < 90;
+        const bool burst = fresh && !score_absent && want > rung_ &&
+                           margin_floor_ == 0 && stall_rate_ <= kStallR2 &&
+                           loss_term >= kDownToR1 && good_margin;
+        const bool burst_hold = burst && down_confirm_ <= kR2ConfirmTicks;
+        const bool initial_exempt = now_ms < initial_until_ms_;
+        // Burst episode (run 107): starts at the first burst-held
+        // tick. end_episode snapshots the fields into a pending
+        // copy that finish() merges into whatever Event this tick
+        // returns, so an up/down-step overwriting the Event on
+        // the ending tick cannot lose them.
+        Event burst_end;
+        bool have_burst_end = false;
+        auto end_episode = [&](bool ignored) {
+            if (!burst_active_) return;
+            burst_active_ = false;
+            have_burst_end = true;
+            burst_end.burst_ended = true;
+            burst_end.burst_ignored = ignored;
+            burst_end.burst_ticks = burst_ticks_;
+            burst_end.burst_peak_resent_rate = burst_peak_resent_rate_;
+            burst_end.burst_peak_stall_rate = burst_peak_stall_rate_;
+            burst_end.burst_min_margin_db = burst_min_margin_db_;
+            burst_end.burst_peak_want = burst_peak_want_;
+            burst_end.burst_inhibited = burst_inhibited_;
+        };
+        auto finish = [&](Event ev) {
+            if (have_burst_end) {
+                ev.burst_ended = burst_end.burst_ended;
+                ev.burst_ignored = burst_end.burst_ignored;
+                ev.burst_ticks = burst_end.burst_ticks;
+                ev.burst_peak_resent_rate = burst_end.burst_peak_resent_rate;
+                ev.burst_peak_stall_rate = burst_end.burst_peak_stall_rate;
+                ev.burst_min_margin_db = burst_end.burst_min_margin_db;
+                ev.burst_peak_want = burst_end.burst_peak_want;
+                ev.burst_inhibited = burst_end.burst_inhibited;
+            }
+            return ev;
+        };
+        if (burst_hold) {
+            if (!burst_active_) {
+                burst_active_ = true;
+                burst_ticks_ = 0;
+                burst_peak_resent_rate_ = burst_peak_stall_rate_ = 0;
+                burst_min_margin_db_ = 99;
+                burst_peak_want_ = 0;
+                burst_inhibited_ = false;
+            }
+            burst_ticks_++;
+            if (inhibited && !initial_exempt) burst_inhibited_ = true;
+        }
+        if (burst && burst_active_) {
+            burst_peak_resent_rate_ =
+                std::max(burst_peak_resent_rate_, resent_rate_);
+            burst_peak_stall_rate_ =
+                std::max(burst_peak_stall_rate_, stall_rate_);
+            burst_min_margin_db_ =
+                std::min(burst_min_margin_db_, s.margin_db);
+            burst_peak_want_ = std::max(burst_peak_want_, want);
+        }
+        // R2b clock (run 107): set on entering R2 from below (the
+        // down-step below), kept by already-R2 sustained delivery
+        // want==R2, reset by want!=R2 or a margin-only want.
+        // Width applies at entry + kR2bSustainMs on a fresh
+        // delivery tick - never from the start alone, never on
+        // stale evidence.
+        if (rung_ == 2 && (want != 2 || margin_want_))
+            r2_bad_since_ms_ = 0;
+        if (rung_ == 2 && !width_capped_ && r2_bad_since_ms_ && fresh &&
+            want == 2 && !margin_want_ &&
+            now_ms - r2_bad_since_ms_ >= kR2bSustainMs) {
             width_capped_ = true;
             e.width_changed = true;
             e.why = "R2b width cap (sustained bad)";
         }
-        if (want == 2 && rung_ < 2) ++r2_confirm_;
-        else r2_confirm_ = 0;
+        // A stale tick during an active burst hold holds: no step
+        // on stale evidence (margin floor is 0 here by construction
+        // - stale means margin invalid, which clears the floor -
+        // the check stays as defence). Score-absent ends the
+        // episode below instead of holding it open forever.
+        if (!evidence && burst_active_ && margin_floor_ == 0 &&
+            !score_absent)
+            return finish(e);
         if (want == 2 && rung_ < 2 && r2_confirm_ < kR2ConfirmTicks)
-            return e;  // confirming: hold, do not R1-step into the inhibit
-        if (want > rung_ && !inhibited) {
+            return finish(e);  // confirming: hold, do not R1-step into the inhibit
+        if (want > rung_ && !burst_hold &&
+            !(inhibited && !initial_exempt)) {
             // An up-step that fails inside the window doubles the dwell.
             if (last_up_ms_ && now_ms - last_up_ms_ < kUpFailWindowMs) {
                 dwell_ms_ = std::min(kUpDwellMaxMs, dwell_ms_ * 2);
                 last_fail_ms_ = now_ms;
             }
-            e = {true, rung_, want, margin_want_ ? "sustained low margin" : want == 2 ? "score/stall confirmed" : "score"};  // confirm count kept for the transition log; next tick resets it
+            end_episode(false);  // sustained: stepped, not ignored
+            e.changed = true;
+            e.from = rung_;
+            e.to = want;
+            e.why = margin_want_ ? "sustained low margin"
+                    : want == 2 ? "score/stall confirmed" : "score";
+            // Confirm counts kept for the transition log; the next
+            // evidence tick resets them.
             rung_ = want;
+            if (want == 2) r2_bad_since_ms_ = now_ms;  // R2 entry
             last_change_ms_ = now_ms;
             last_up_ms_ = 0;
-            return e;
+            return finish(e);
         }
+        if (burst_hold) return finish(e);  // short good-margin burst: ignored so far
+        if (evidence && want <= rung_)
+            end_episode(true);  // burst cleared without a step
+        else if (score_absent)
+            end_episode(false);  // delivery went absent: not counted
         if (score_absent) {
             // Absent != bad: hold; persistent absence moves toward
             // R1 (releases R2 width/MCS caps, leaves blind R0),
@@ -338,13 +492,16 @@ class Ladder {
             if (rung_ != 1 && margin_floor_ <= 1 &&
                 now_ms - last_valid_ms_ > kScoreAbsentReleaseMs &&
                 !inhibited) {
-                e = {true, rung_, 1, "score absent release"};
-                e.width_changed = width_capped_;
+                e.changed = true;
+                e.from = rung_;
+                e.to = 1;
+                e.why = "score absent release";
+                e.width_changed = e.width_changed || width_capped_;
                 width_capped_ = false;
                 rung_ = 1;
                 last_change_ms_ = now_ms;
             }
-            return e;
+            return finish(e);
         }
         // Up-steps: one rung per dwell, slow score under the
         // hysteresis threshold, no recent stalls.
@@ -355,8 +512,11 @@ class Ladder {
                 rung_ == 2 ? kUpStallMaxToR1 : kUpStallMaxToR0;
             if (slow_ < gate && stall_count_1s() <= stall_max && rung_ - 1 >= margin_floor_) {
                 const bool width_was = width_capped_;
-                e = {true, rung_, rung_ - 1, "recovered"};
-                e.width_changed = width_was;
+                e.changed = true;
+                e.from = rung_;
+                e.to = rung_ - 1;
+                e.why = "recovered";
+                e.width_changed = e.width_changed || width_was;
                 width_capped_ = false;
                 rung_--;
                 last_change_ms_ = now_ms;
@@ -364,7 +524,7 @@ class Ladder {
                 if (rung_ == 0) dwell_ms_ = kUpDwellMs;  // earned clean
             }
         }
-        return e;
+        return finish(e);
     }
 
   private:
@@ -407,8 +567,15 @@ class Ladder {
         prev_resent_ = prev_known_ = prev_stall_ = 0;
         resent_rate_ = stall_rate_ = 0;
         r2_confirm_ = 0;
+        down_confirm_ = 0;
+        initial_until_ms_ = 0;  // set by AUTO set-mode/link-up after reset
+        burst_active_ = false;   // reset aborts an episode, no event
+        burst_ticks_ = 0;
+        burst_peak_resent_rate_ = burst_peak_stall_rate_ = 0;
+        burst_min_margin_db_ = 99;
+        burst_peak_want_ = 0;
+        burst_inhibited_ = false;
         width_capped_ = false;
-        initial_r2_ = false;
         r2_bad_since_ms_ = 0;
         clear_margin();  // no stale floor/timers across mode/link reset
         last_fail_ms_ = 0;
@@ -424,9 +591,16 @@ class Ladder {
     uint64_t dwell_ms_ = kUpDwellMs;
     uint32_t prev_resent_ = 0, prev_known_ = 0, prev_stall_ = 0;
     unsigned r2_confirm_ = 0;
+    unsigned down_confirm_ = 0;    // consecutive want>rung evidence (run 107)
+    uint64_t initial_until_ms_ = 0;  // down-step inhibit exemption end (run 107)
+    bool burst_active_ = false;    // burst episode open (run 107)
+    unsigned burst_ticks_ = 0;
+    double burst_peak_resent_rate_ = 0, burst_peak_stall_rate_ = 0;
+    double burst_min_margin_db_ = 99;
+    int burst_peak_want_ = 0;
+    bool burst_inhibited_ = false;
     bool width_capped_ = false;    // R2b substate (run 37)
-    bool initial_r2_ = false;      // link-up/set-mode R2, no bad window yet
-    uint64_t r2_bad_since_ms_ = 0; // continuous want==R2 since
+    uint64_t r2_bad_since_ms_ = 0; // R2 entry time, R2b clock (run 107)
     uint64_t margin_r1_since_ms_ = 0, margin_r2_since_ms_ = 0;
     bool margin_r1_timing_ = false, margin_r2_timing_ = false;
     bool margin_want_ = false; int margin_floor_ = 0;

@@ -1827,8 +1827,9 @@ void Ar8030Link::race_housekeeping() {
         race_rung_ = race_ladder_.rung();
         // R2b width cap is ladder state now (run 37): sync the
         // atomic + CAM_MAX_BW to it on every actuation, width-only
-        // events included. Narrowing only on sustained bad, never
-        // from the initial link-up R2; release on leaving R2.
+        // events included. Narrowing only on sustained bad after
+        // entering R2, never from the R0 start alone (run 107);
+        // release on leaving R2.
         if (race_ladder_.width_capped() != race_width_cap_.load()) {
             race_width_cap_ = race_ladder_.width_capped();
             if (race_width_cap_.load()) {
@@ -1848,12 +1849,12 @@ void Ar8030Link::race_housekeeping() {
             // margin at the step is what tells a predictive
             // thin-margin step from a loss-driven one in the
             // range-walk log. 99 = absent/bogus inputs.
-            printf("ar8030: race R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %u)%s\n",
+            printf("ar8030: race R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %u down_confirm %u)%s\n",
                    e.from, e.to, e.why, race_ladder_.fast_score(), race_ladder_.slow_score(),
                    race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
                    race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
                        ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
-                   race_ladder_.r2_confirm(),
+                   race_ladder_.r2_confirm(), race_ladder_.down_confirm(),
                    air_takes_race_ ? "" : " [air unit does not take race: not actuated]");
         if (air_takes_race_ && race_ladder_.rung() >= 0) race_send_ = race_ladder_.rung();
         caps_now(true);
@@ -1891,8 +1892,11 @@ void Ar8030Link::race_housekeeping() {
         const int snr_x10 = race_snr_x10_.load();
         const uint64_t stamp = race_snr_ms_.load();
         const bool fresh = stamp && t >= stamp && t - stamp <= 2000;
+        // Run 107: label >= -1 required - below that margin_db is
+        // the 99 unknown-row sentinel, which must not read as
+        // good margin for the burst gate (or score as margin).
         s.margin_valid = linked && radio_fw == 1 && fresh &&
-                         label > -90 && snr_x10 > 0;
+                         label >= -1 && snr_x10 > 0;
         s.margin_db = s.margin_valid ? race::margin_db(snr_x10 / 10.0, label) : 99;
     }
     const bool prev_was_valid = race_prev_valid_;
@@ -1905,7 +1909,18 @@ void Ar8030Link::race_housekeeping() {
         : !resend_known_.load() ? "no_resend_map" : !prev_was_valid ? "prev_invalid"
         : known < race_prev_known_ || blocks < race_prev_blocks_ || stalls < race_prev_stalls_
             ? "counter_reset" : "known_not_advancing";
+    // Run 107 burst episodes: cumulative ignored count is
+    // caller-side so it survives ladder resets (mode/link-up).
+    static unsigned burst_ignored_total = 0;
     const auto e = race_ladder_.tick(s, linked, t);
+    if (e.burst_ended) {
+        if (e.burst_ignored) burst_ignored_total++;
+        printf("ar8030: race burst episode %s ticks %u peak_resent %.1f%% peak_stall %.1f%% min_margin %.1f dB peak_want R%d inhibited %d burst_ignored_total %u\n",
+               e.burst_ignored ? "ignored" : "not ignored", e.burst_ticks,
+               e.burst_peak_resent_rate * 100, e.burst_peak_stall_rate * 100,
+               e.burst_min_margin_db, e.burst_peak_want,
+               e.burst_inhibited ? 1 : 0, burst_ignored_total);
+    }
     race_rung_ = race_ladder_.rung();
     race_score_ = last_valid_ms && t - last_valid_ms <= 1000
         ? (int)(race_ladder_.fast_score() + 0.5) : -1;
@@ -1926,7 +1941,7 @@ void Ar8030Link::race_housekeeping() {
     if (t - race_log_ms_ >= 5000) {
         race_log_ms_ = t;
         const int rung = race_ladder_.rung();
-        printf("ar8030: race %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s absent=%s\n",
+        printf("ar8030: race %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s burst_ignored %u absent=%s\n",
                mode == 2 ? "RACE" : "AUTO", rung,
                race_ladder_.width_capped() ? "b" : rung == 2 ? "a" : "",
                race_score_.load(), race_ladder_.slow_score(),
@@ -1939,7 +1954,8 @@ void Ar8030Link::race_housekeeping() {
                race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
                    ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
                race_eff_profile(), race_eff_max_mcs(), race_eff_max_bw(),
-               air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off", absent_why);
+               air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off",
+               burst_ignored_total, absent_why);
     }
 }
 
