@@ -483,8 +483,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // same rule by its own check: a BUFFER recording never asks the
         // air unit for whole pictures, so strips and TEAR stay on.
         DvrSink recording_sink(codec,recorder,{},
-            [&]{return stream_mode()==dvr::setting::StreamMode::Strip;},
-            );
+            [&]{return stream_mode()==dvr::setting::StreamMode::Strip;});
         // One strip's recording per strip, on that strip's VideoOut: each
         // strip to its own track of the one .mp4, in strip order. Only in
         // strip-tracks mode: BUFFER takes the showing picture instead.
