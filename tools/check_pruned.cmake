@@ -170,12 +170,8 @@ set(allowlist_b
     "tools/test/hud_shot.cpp|debug540"
     "tools/test/model_test.cpp|binned544"
     "tools/test/model_test.cpp|debug540")
-# C. Record-tuple derivations (audit delete-now item 6, owned
-#    outside W1): fast/strip profile names in the settings
-#    record log line and their tuple tables. Deleting them
-#    changes the record string, which must be announced.
-#    Expiry: that deletion; then this group goes whole.
-set(allowlist_c
+# C. Record tuples deleted run103 (W4); group empty.
+set(allowlist_c)
 
 set(allowlist ${allowlist_a} ${allowlist_b} ${allowlist_c})
 
