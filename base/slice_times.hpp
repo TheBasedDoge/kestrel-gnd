@@ -16,7 +16,7 @@ struct SliceTimes {
     static constexpr int kMax = 8;
     uint32_t height = 0;                       // picture rows
     uint64_t frame_cap_us = 0;                 // the capture stamp: row 0
-    uint64_t cap_air_us = 0;                   // capture stamp on the air clock (camera-lock anchor; 0: none)
+    uint64_t cap_air_us = 0;                   // capture stamp on the air clock (capture anchor; 0: none)
     uint32_t readout_us = 0;                   // the sensor's readout of all its rows (air unit's; 0: not known)
     uint32_t exposure_us = 0;                  // each row's exposure, ending at its capture (air unit's; 0: not known)
     bool key = false;                          // a keyframe

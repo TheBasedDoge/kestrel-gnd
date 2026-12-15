@@ -211,7 +211,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "the rollback."));
         if (backend.controls.count("Strip Overlap"))
             result.insert(result.begin() + at++, unavailable("Strip Overlap", "Strip Overlap",
-                "Rows coded past each strip join: 16 default, 8, or 0 OFF. Lower saves coded rows, seam check is verdict. Persisted."));
+                "Rows coded past each strip join: 16 default, 8, or 0 OFF. Lower saves coded rows, seam check is verdict. Persisted; always listed, held loud until the air unit advertises stripoverlap."));
         if (backend.controls.count("Byte Cap"))
             result.insert(result.begin() + at++, unavailable("Byte Cap", "Byte Cap",
                 "Queue-aware per-picture byte cap, actuating: OFF is today "
@@ -221,15 +221,14 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "stored 1 is SOFT. Judge from the air bytecap5s log line "
                 "(mode/capacity/target/scale/spills) against ground "
                 "late/repeats/pacing; if scale never binds it is inert in "
-                "that scene. Diagnostics SHADOW never arms it. OFF is the "
-                "rollback."));
+                "that scene. Diagnostics never arms or clears it: OFF there "
+                "leaves SOFT/HARD actuating. OFF here is the rollback. "
+                "Always listed, held loud until bytecap is advertised."));
         if (backend.controls.count("HTS Poke"))
             result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
                 "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "
                 "blanking live, frame length raised to hold 60 fps; readout falls about "
-                "0.29 ms per 40 step at the bottom row. Camera Lock must be OFF - the "
-                "air refuses the poke while it holds, and refuses Camera Lock while "
-                "poked. 1080p60 only. Step down one at a time, about 30 s each, watch "
+                "0.29 ms per 40 step at the bottom row. 1080p60 only. Step down one at a time, about 30 s each, watch "
                 "picture integrity (banding, dropped lines, black level - repeat the "
                 "last clean step in the dark at high gain; seams may be Early Strip, "
                 "raise it a notch and re-judge) and span p95 in the screen lock log; "
@@ -243,7 +242,9 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "Past the cap the encoder pauses and pictures repeat instead of arriving late; "
                 "a picture queued over 25 ms is dropped whole. OFF is today's behaviour. "
                 "8 ms first: 4 ms can pause on normal radio jitter and cost frame rate. "
-                "Check the air unit's 5 s log ring lines for the queue it bounds."));
+                "Check the air unit's 5 s log ring lines for the queue it bounds. "
+                "Persisted; always listed, held loud until ringcap is advertised. "
+                "Race Mode owns it while active."));
         if (backend.controls.count("Bitrate Share"))
             result.insert(result.begin() + at++, unavailable("Bitrate Share", "Bitrate Share",
                 "A/B test: the video's flat share of link throughput. CURRENT is today's behaviour "
@@ -252,7 +253,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "smaller pictures, less queueing, less detail. Capped at today's share, so it "
                 "only ever lowers the bitrate; Race Mode wins while active and Max Bitrate still "
                 "binds. Judge it on the air log's ring verdict line plus span and glass, A/B/A "
-                "in one session. CURRENT is the rollback."));
+                "in one session. CURRENT is the rollback. Persisted; always listed, "
+                "held loud until bitrateshare is advertised."));
         result.insert(result.begin() + at++, unavailable("Race Mode", "Link Fallback",
             "Signal-score ladder: AUTO steps share, resend cap, Ring Cap and focus QP between R0 Race (50% share, cap 2), R1 Cruise (42%, cap 3) and R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades and recovers; RACE locks R0. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says race=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings still bind; beam slack base is constant 4.0 ms at every rung."));
         if (backend.controls.count("Max Exposure"))

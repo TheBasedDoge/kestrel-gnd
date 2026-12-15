@@ -43,7 +43,7 @@ public:
                !(strip_tracks_ && strip_tracks_());
     }
     // The DVR cell for the settings record (run 69): screen
-    // outranks strip tracks, which outrank stream whole.
+    // outranks strip tracks, either outranks stream whole.
     bus::DvrMode recording_mode() const override {
         return bus::resolve_dvr_mode(target_.is_recording(),
                                      screen_rec_ && screen_rec_(),

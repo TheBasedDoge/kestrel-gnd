@@ -60,8 +60,8 @@ int main() {
               "window capped, p95 %.0f", d.p95_us());
     }
 
-    // Span Target pricing deleted run 88: effective target is the
-    // base level, plus session bench Phase dial in TEAR only.
+    // Span-derived pricing deleted run 88: effective target is
+    // the base level, plus the persisted Phase dial in TEAR only.
     CHECK(near(effective_beam_target_us(4000), 4000), "level 4");
     CHECK(near(effective_beam_target_us(6000), 6000), "loosened 6");
     CHECK(near(effective_beam_target_us(4000, true, 0), 4000), "dial 0 = today");
@@ -240,7 +240,7 @@ int main() {
         }
     }
 
-    if (failures) std::printf("span_target: %d failures\n", failures);
-    else std::printf("span_target: all checks passed\n");
+    if (failures) std::printf("tear_fallback: %d failures\n", failures);
+    else std::printf("tear_fallback: all checks passed\n");
     return failures ? 1 : 0;
 }

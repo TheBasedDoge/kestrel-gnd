@@ -1,6 +1,7 @@
 // DVR mode logging (base/dvr_mode.hpp, run 69): the settings
 // record's dvr-mode field must name the cell a window ran
-// under - off/stream/strip/screen.
+// under - off/stream/strip/screen. (The deleted re-encode
+// cell's enum value 3 is retired, never reused.)
 #include "base/dvr_mode.hpp"
 
 #include <cstdio>

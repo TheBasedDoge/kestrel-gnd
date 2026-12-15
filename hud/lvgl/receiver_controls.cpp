@@ -140,12 +140,21 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
             + (air_raised ? " AIR 500 RAISED: stale-row floor rises, 65% margin assumed - judge forced submits/seam, try 70% cell." : " Codec DEFAULT floor measured ~50-55 clean historically; 55% seam cell.")
             + (!(linked && u.early_frac) ? " HELD not-running: unlinked or air capability earlyfrac absent; value persisted and sent when capability arrives." : "");
     }
-    // Ring Cap: only where the air unit takes it live (its info's ringcap=1).
-    if(linked && u.ring_cap)
-        choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
-    // Bitrate Share: only where the air unit takes it live (bitrateshare=1).
-    if(linked && u.bitrate_share)
-        choice("Bitrate Share",e.bitrate_share,true,true,table(air::kArShareVals,air::kArShareLabels,air::kArShareCount));
+    // Ring Cap / Bitrate Share: always present and editable
+    // (persisted value, OFF/CURRENT reachable unlinked); HELD
+    // loud commanded-not-running until linked with the
+    // capability (ringcap=1 / bitrateshare=1), then sent. A
+    // persisted non-default must never be invisible held state.
+    choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
+    { auto& rc = controls_["Ring Cap"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = std::string("Age bound on the air unit's packet ring: OFF today exactly, 8 ms, or 4 ms. Persisted; Race Mode owns it while active.")
+        + (!(linked && u.ring_cap) ? " HELD not-running: unlinked or air capability ringcap absent; value persisted and sent when capability arrives." : ""); }
+    choice("Bitrate Share",e.bitrate_share,true,true,table(air::kArShareVals,air::kArShareLabels,air::kArShareCount));
+    { auto& rc = controls_["Bitrate Share"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = std::string("Video's flat share of link throughput: CURRENT today exactly, 50/42/36%. Persisted; only ever lowers the bitrate, Race Mode wins while active.")
+        + (!(linked && u.bitrate_share) ? " HELD not-running: unlinked or air capability bitrateshare absent; value persisted and sent when capability arrives." : ""); }
     // Codec Clock split (run 89): ONE six-state row, always
     // present so goggle half applies unlinked; air half held loud
     // when capability absent.
@@ -158,7 +167,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         const bool goggle600 = e.codec_clock == 4 || e.codec_clock == 5;
         cc.reason = std::string("States: DEFAULT both / GOGGLE 500 / AIR 500 / BOTH 500 / GOGGLE 600 bench / GOGGLE600+AIR500. Defaults both DEFAULT (actual bootloader MHz unknown). Air 600 gated/refused; span win unmeasured; 100 C reverts that end to 300 actual.")
             + (air_raised ? " AIR 500: Early Strip stale-row floor rises (dial default 65%; judge forced submits/seam, 70% cell)." : "")
-            + (goggle600 ? " GOGGLE 600 BENCH ONLY session-only (never persisted, resets at boot): better cooling there is hypothesis; bench before flight, , kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + core contention; no Early coupling." : "")
+            + (goggle600 ? " GOGGLE 600 BENCH ONLY session-only (never persisted, resets at boot): better cooling there is hypothesis; bench before flight, kill on black/noise/thermal revert/late worsen." : goggle_raised ? " GOGGLE 500: enclosed thermal + core contention; no Early coupling." : "")
             + (codec_clock_split::thermal_reverted().load() ? " THERMAL REVERTED: goggle codec reverted to 300 MHz actual and persisted downgraded; re-pick to re-apply." : "")
             + (air_raised && !(linked && u.codec_clock) ? " AIR HELD not-running: air capability codecclock absent/unlinked; goggle half still applies." : "");
     }
@@ -205,7 +214,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // they match no profile). Each listed only where the air unit
     // takes every underlying row it would set; Decode Defer and
     // E2E Timestamps are ground-only and always available.
-    if(linked && u.queue_reorder && u.predict_mcs && u.byte_cap) {
+    // Byte Cap capability does not gate Diagnostics: decoupled.
+    if(linked && u.queue_reorder && u.predict_mcs) {
         choice("Diagnostics",
                air::diagnostics_profile(e.queue_reorder,e.predict_mcs,e.byte_cap,e.decode_defer,e.e2e_ts),
                true,true,table(air::kArDiagnosticsVals,air::kArDiagnosticsLabels,air::kArDiagnosticsCount));
@@ -213,7 +223,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
             controls_["Diagnostics"].reason=
                 "SHADOW sets Queue Reorder, Predictive MCS and Decode Defer to "
                 "SHADOW and E2E Timestamps to LOG (OSD kept); it never arms Byte Cap. "
-                "OFF turns all five off AND clears actuating Byte Cap SOFT/HARD to OFF. "
+                "OFF turns those four off; Byte Cap is unchanged - SOFT/HARD "
+                "stays actuating until set OFF on its own row. "
                 "CUSTOM: set individually.";
     }
     // TEMPORARY HTS Poke: only where the air unit takes it
@@ -222,7 +233,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     if(linked && u.hts_poke) {
         choice("HTS Poke",e.hts_poke,true,true,table(air::kArHtsPokeVals,air::kArHtsPokeLabels,air::kArHtsPokeCount));
         if(controls_["HTS Poke"].enabled)
-            controls_["HTS Poke"].reason="Bench poke: Camera Lock must be OFF. 2240 is normal.";
+            controls_["HTS Poke"].reason="Bench poke: 2240 is normal. Bench only, do not fly it.";
     }
     // Race Mode: always listed and editable (OFF must be reachable
     // before/without a link); actuation needs race=1, and the reason
@@ -314,7 +325,9 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
             const auto e=encoder_.state();
             if(e.queue_reorder!=value) encoder_.set_queue_reorder(value);
             if(e.predict_mcs!=value) encoder_.set_predict_mcs(value);
-            if(value==0 && e.byte_cap!=0) encoder_.set_byte_cap(0); // OFF clears actuating byte cap; SHADOW never arms it
+            // Byte Cap is not a Diagnostics row: neither SHADOW
+            // (never arms it) nor OFF (never clears actuating
+            // SOFT/HARD) touches it. Its own row owns it.
             if(e.decode_defer!=value) encoder_.set_decode_defer(value);
             // SHADOW brings E2E LOG up from OFF and keeps OSD;
             // OFF turns E2E off with the shadows.

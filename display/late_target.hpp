@@ -278,8 +278,7 @@ struct LateTarget {
         out.in_flight_us = in_flight_us_;
         if (offset_us_ <= kOffsetClampLoUs ||
             offset_us_ >= kOffsetClampHiUs) {
-            // Clamp-hold, never disarm-ramp (run99 deleted the
-            // dead kMaxClampTicks counter that claimed to).
+            // Clamp-hold, never disarm-ramp.
             out.clamp_hit = true; ++clamp_hits_;
             out.state = State::Clamped;
         } else {

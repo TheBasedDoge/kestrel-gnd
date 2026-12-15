@@ -431,10 +431,8 @@ class ClockLock {
     // suppress_off_target (run 34): the caller holds the
     // off-target watchdog while Phase Target != 0 (the dial
     // deliberately parks slack far from the walk target, so
-    // off-target is the requested state, not divergence) or
-    // Camera Lock is engaged but not yet settled (phase is
-    // still acquiring; the panel lock is not the loop moving
-    // it). Suppressed seconds do not accumulate, so lifting
+    // off-target is the requested state, not divergence).
+    // Suppressed seconds do not accumulate, so lifting
     // suppression needs a fresh deadline of bad seconds. The
     // clamp watchdog is never suppressed: base pinned at
     // +-300 is a broken estimate whatever the phase request.

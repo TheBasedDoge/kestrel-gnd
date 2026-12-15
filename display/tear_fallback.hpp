@@ -8,7 +8,7 @@
 // derivations below are the historical record at the 6 ms base:
 // adopt margin shifts 2 ms more negative at 4 ms (structural,
 // logged, never trips by itself), severe threshold -8 ms is
-// absolute and unchanged, Span Target pricing is deleted, and
+// absolute and unchanged, span-derived pricing is deleted, and
 // the Phase dial clamp 0.5..14 ms is unchanged (+8 on the 4 ms
 // base lands on 12 ms, Phase -2 on 2 ms). Risk stated
 // plainly: margin p50 shifts to about -4.5..-6.3 ms, so the
@@ -49,37 +49,21 @@
 //    just do not suspend racing. Zero structural tears is unearnable at 1080p span; only a
 //    severe tear is real pressure.
 //
-// 2. Span Target (DISPLAY > ADVANCED, default OFF = today's
-//    behaviour exactly): the beam target derives from the measured
-//    span distribution, target = clamp(span_p95 - 4 ms, 4, 8) ms
-//    (phase-compensation-reliability section 4: feasible target is
-//    span less the beam-reach allowance; 8 ms cap bounds the
-//    latency cost at +2 ms over the constant 6 ms). p95, not the
-//    mean/EWMA: the target must cover the tail that tears, and a
-//    mean-derived target re-tears on every above-average picture.
-//    The derived value only ever raises the base level
-//    (max(level, derived)): the base is constant 6 ms (walk deleted run98). It
-//    quantises to 0.5 ms so the camera-lock anchor is not shifted
-//    by distribution noise every second. Genlock keeps its 4/6 ms
-//    semantics: the derived raise does not apply while it is on,
-//    It also does
-//    not apply in TEAR front-buffer mode (run 25): flown there
-//    with Camera Lock on, Span Target ON worsened the tearing.
-//    That flight predates the cam-lock anchor-shift sign fix
-//    (display/cam_lock.hpp: a target raise phased strip 0 later
-//    by the raise instead of earlier), which may have caused the
-//    worsening; the guard stays until front mode is re-measured
-//    with the fix, and Phase Target below is the front-mode knob.
-//    Gated mode keeps Span Target.
+// 2. Span-derived target: DELETED run 88. It derived the beam
+//    target from the measured span distribution,
+//    clamp(span_p95 - 4 ms, 4, 8) ms, raising the base level
+//    only. Flown in TEAR front-buffer mode it worsened tearing;
+//    the base is now the constant below and no inferred
+//    setpoint moves it. Span distribution remains measurement
+//    only (span_dist_ / span p95 log fields).
 //
 // 3. Phase Target (DISPLAY > ADVANCED, run 29): in TEAR
 //    front-buffer mode, a dial on the beam target, -6..+8 ms in
 //    1 ms steps, replacing run 25's Front Phase fixed +3.0 ms
-//    toggle. 0 is today's behaviour exactly (Front Phase OFF);
-//    +3 is Front Phase ON exactly, and a stored front_phase=1
-//    migrates to +3 (resolve_phase_target_ms below; the legacy
-//    key is kept and mirrored at +3 so a rollback build still
-//    reads its toggle). Positive phases strip 0 earlier against
+//    toggle. 0 is the default; +3 is that toggle's old ON
+//    exactly. Persisted (run 101); the legacy toggle key is a
+//    tombstone at 0 and no migration is honoured. Positive
+//    phases strip 0 earlier against
 //    the beam: pic margin rises ~1 ms per step and latency
 //    rises with it. Negative phases strip 0 later: latency
 //    falls, margin falls, tearing deepens. The range is set by
@@ -95,9 +79,7 @@
 //    distribution (a live loop on margin would chase burst
 //    noise - severe tears cluster 12-25 in burst windows, 0-5
 //    typical). Front mode only: gated/OFF targets are
-//    untouched. Camera Lock reads the shifted beam target, so its
-//    anchor shifts by the dial through the existing
-//    target-moved path. The effective target clamps to
+//    untouched. The effective target clamps to
 //    0.5..14 ms (the screenlock test hook's range): a negative
 //    or refresh-wrapping target would rotate the panel lock's
 //    phase forever instead of settling (slack is measured in
@@ -119,9 +101,7 @@ namespace display {
 // half a refresh past the boundary.
 inline constexpr double kSevereTearMarginUs = -8000;
 
-// Span-derived target: clamp(span_p95 - allowance, base, cap).
-// Span Target pricing deleted run 88 (inferred setpoint on EWMA
-// span, same family as deleted Phase AUTO); trip criterion and
+// Span-derived pricing deleted run 88; trip criterion and
 // span distribution (measurement) remain.
 // Samples before the p95 means anything (~2 s at 60 fps).
 inline constexpr size_t kSpanMinSamples = 120;  // measurement only
@@ -307,9 +287,10 @@ inline int clamp_phase_target_ms(int ms) {
     return std::clamp(ms, kPhaseTargetMinMs, kPhaseTargetMaxMs);
 }
 
-// Phase dial is session-only bench override run 88: persisted
-// phase_target_ms/front_phase tombstone-rewritten to 0 at startup
-// (base/prune88.hpp); no stored migration honoured.
+// Phase dial is persisted (run 101): a valid stored
+// phase_target_ms (-6..+8) is honoured at boot, invalid
+// rewritten 0 loud (base/prune88.hpp). The legacy toggle key
+// stays a tombstone at 0; no stored migration honoured.
 
 // Run98: the dead Slack Floor walk/tick is deleted completely.
 // Base beam target is this named constant; Late offset or the

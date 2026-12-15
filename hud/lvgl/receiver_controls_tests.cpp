@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock_split(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_strip_overlap(int v) override { return request(v); } Ticket set_chroma_qp(int v) override { return request(v); } Ticket set_queue_reorder(int v) override { return request(v); } Ticket set_predict_mcs(int v) override { return request(v); } Ticket set_byte_cap(int v) override { return request(v); } Ticket set_decode_defer(int v) override { return request(v); } Ticket set_e2e_ts(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { int byte_cap_calls=0; Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock_split(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_strip_overlap(int v) override { return request(v); } Ticket set_chroma_qp(int v) override { return request(v); } Ticket set_queue_reorder(int v) override { return request(v); } Ticket set_predict_mcs(int v) override { return request(v); } Ticket set_byte_cap(int v) override { ++byte_cap_calls; return request(v); } Ticket set_decode_defer(int v) override { return request(v); } Ticket set_e2e_ts(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -154,12 +154,12 @@ int main() {
             check(exp.enabled && exp.choices.size()==9 && exp.choices[3].value==4000 && exp.choices[8].label=="OFF",
                   "Max Exposure offers 1 to 10 ms and OFF");
             const auto rows2=model.rows(now);
-            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Strip Overlap" && rows2[6].id=="Byte Cap" && rows2[7].id=="Race Mode" && rows2[8].id=="Max Exposure" && rows2[8].value=="4 ms" && rows2[8].editable,
+            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Strip Overlap" && rows2[6].id=="Byte Cap" && rows2[7].id=="Ring Cap" && rows2[8].id=="Bitrate Share" && rows2[9].id=="Race Mode" && rows2[10].id=="Max Exposure" && rows2[10].value=="4 ms" && rows2[10].editable,
                   "Max Exposure follows Strips and shows the cap");
             controls.apply("Max Exposure",2000,now);
             check(encoder.calls==1 && encoder.last==2000,"Max Exposure asks the encoder for the cap in us");
             encoder.calls=0; unit.value.features=air::kFeatMaxExp; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Strip Overlap" && model.rows(now)[5].id=="Byte Cap" && model.rows(now)[6].id=="Race Mode" && model.rows(now)[7].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
+            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Strip Overlap" && model.rows(now)[5].id=="Byte Cap" && model.rows(now)[6].id=="Ring Cap" && model.rows(now)[7].id=="Bitrate Share" && model.rows(now)[8].id=="Race Mode" && model.rows(now)[9].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
             // Early Strip always present (visibility bug): held loud
@@ -176,24 +176,33 @@ int main() {
             check(state.controls.at("Early Strip").reason.find("HELD")==std::string::npos,
                   "Early Strip held clears with earlyfrac");
             check(state.controls.count("Codec Clock") && state.controls.at("Codec Clock").choices.size()==6,"Codec Clock six-state row always present");
-            // Ring Cap: listed only where the air unit takes it live (its
-            // info's ringcap=1), after Early Strip, the cap by value.
-            check(!state.controls.count("Ring Cap"),"Ring Cap not listed without ringcap=1");
+            // Ring Cap: always present/editable, HELD loud without
+            // ringcap=1 (persisted value visible, OFF reachable).
+            check(state.controls.count("Ring Cap") && state.controls.at("Ring Cap").enabled &&
+                  state.controls.at("Ring Cap").reason.find("HELD")!=std::string::npos,
+                  "Ring Cap present held without ringcap=1");
+            encoder.calls=0; controls.apply("Ring Cap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Ring Cap OFF reachable without ringcap=1");
             unit.value.ring_cap=true; encoder.value.ring_cap_ms=8;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
             const auto& cap=state.controls.at("Ring Cap");
             check(cap.enabled && cap.choices.size()==3 && cap.choices[0].label=="OFF" && cap.choices[1].value==8 && cap.choices[2].value==4,
                   "Ring Cap offers OFF/8 ms/4 ms where the air unit takes it");
             const auto rows_cap=model.rows(now);
-            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Codec Clock" && rows_cap[7].id=="Ring Cap" && rows_cap[7].value=="8 ms" && rows_cap[8].id=="Race Mode" && rows_cap[9].id=="Max Exposure" && rows_cap[7].editable,
+            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Codec Clock" && rows_cap[7].id=="Ring Cap" && rows_cap[7].value=="8 ms" && rows_cap[7].editable &&
+                  state.controls.at("Ring Cap").reason.find("HELD")==std::string::npos,
                   "Ring Cap follows Early Strip and shows the cap");
             encoder.calls=0;
             controls.apply("Ring Cap",4,now);
             check(encoder.calls==1 && encoder.last==4,"Ring Cap asks the encoder for the cap in ms");
-            // Bitrate Share (run 44): listed only where the air
-            // unit takes it live (bitrateshare=1), after Ring Cap
+            // Bitrate Share (run 44): always present/editable,
+            // HELD loud without bitrateshare=1, after Ring Cap
             // and before Race Mode, CURRENT first (today exactly).
-            check(!state.controls.count("Bitrate Share"),"Bitrate Share not listed without bitrateshare=1");
+            check(state.controls.count("Bitrate Share") && state.controls.at("Bitrate Share").enabled &&
+                  state.controls.at("Bitrate Share").reason.find("HELD")!=std::string::npos,
+                  "Bitrate Share present held without bitrateshare=1");
+            encoder.calls=0; controls.apply("Bitrate Share",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Bitrate Share CURRENT reachable without bitrateshare=1");
             unit.value.bitrate_share=true; encoder.value.bitrate_share=420;
             ++unit.revision; ++encoder.revision; controls.update(state,now);
             const auto& share=state.controls.at("Bitrate Share");
@@ -209,7 +218,10 @@ int main() {
             controls.apply("Bitrate Share",500,now);
             check(encoder.calls==1 && encoder.last==500,"Bitrate Share asks the encoder for permille");
             encoder.calls=0; unit.value.bitrate_share=false; ++unit.revision; controls.update(state,now);
-            check(!state.controls.count("Bitrate Share"),"Bitrate Share goes when bitrateshare does");
+            check(state.controls.count("Bitrate Share") && state.controls.at("Bitrate Share").enabled &&
+                  state.controls.at("Bitrate Share").value==420 &&
+                  state.controls.at("Bitrate Share").reason.find("HELD")!=std::string::npos,
+                  "Bitrate Share stays held visible when bitrateshare goes");
             // RDO Skip / Strip Shape (run 61): listed only where
             // the air unit takes them (rdoskip=1 / stripshape=1),
             // after Early Strip, OFF/CURRENT first (today exactly).
@@ -278,8 +290,8 @@ int main() {
             check(hp.enabled && hp.choices.size()==8 && hp.choices[0].value==2240 &&
                   hp.choices[0].label=="2240" && hp.choices[7].value==1960 &&
                   hp.choices[7].label=="1960" &&
-                  hp.reason.find("Camera Lock must be OFF")!=std::string::npos,
-                  "HTS Poke offers 2240..1960 with the Camera Lock warning");
+                  hp.reason.find("2240 is normal")!=std::string::npos,
+                  "HTS Poke offers 2240..1960 with the bench warning");
             check(!state.controls.count("Strip Geom"),"Strip Geom absent (deleted run 88)");
             check(!state.controls.count("Search Prune"),"Search Prune absent (deleted run 88)");
             check(state.controls.count("Strip Overlap") && state.controls.at("Strip Overlap").choices.size()==3,"Strip Overlap 16/8/0 present run102");
@@ -320,6 +332,11 @@ int main() {
             // Diagnostics control remains; its menu-row insertion
             // lives in hud/lvgl/model.cpp (coordinator lane).
             check(state.controls.count("Diagnostics"),"Diagnostics profile remains");
+            encoder.value.e2e_ts=1; ++encoder.revision; controls.update(state,now);
+            check(state.controls.at("Diagnostics").value==1 &&
+                  state.controls.at("Diagnostics").reason.find("Byte Cap is unchanged")!=std::string::npos,
+                  "Diagnostics SHADOW reads SHADOW with Byte Cap SOFT actuating (decoupled)");
+            encoder.value.e2e_ts=0; ++encoder.revision; controls.update(state,now);
             // Profile apply expands to the underlying setters, only
             // where a value changes; CUSTOM is a no-op. The fake
             // encoder's state does not move, so counts are against
@@ -328,10 +345,13 @@ int main() {
             // MILD and Overlap 8 already hold), Diagnostics SHADOW
             // adds E2E LOG only, Diagnostics OFF flips the four
             // shadows (E2E already OFF).
-            encoder.calls=0; controls.apply("Diagnostics",1,now);
-            check(encoder.calls==1 && encoder.last==1,"Diagnostics SHADOW adds E2E LOG to four holding shadows");
-            encoder.calls=0; controls.apply("Diagnostics",0,now);
-            check(encoder.calls==4,"Diagnostics OFF asks the four shadows off");
+            encoder.calls=0; encoder.byte_cap_calls=0; controls.apply("Diagnostics",1,now);
+            check(encoder.calls==1 && encoder.last==1 && encoder.byte_cap_calls==0,
+                  "Diagnostics SHADOW adds E2E LOG, Byte Cap untouched");
+            encoder.calls=0; encoder.byte_cap_calls=0; controls.apply("Diagnostics",0,now);
+            // 3, not the old 4: the fourth call was the Byte Cap clear.
+            check(encoder.calls==3 && encoder.byte_cap_calls==0,
+                  "Diagnostics OFF asks the shadows off, actuating Byte Cap SOFT untouched");
             encoder.calls=0;
             controls.apply("HTS Poke",2240,now);
             check(encoder.calls==1 && encoder.last==2240,"HTS Poke asks the encoder for the HTS");
@@ -388,14 +408,19 @@ int main() {
             check(encoder.calls==1 && encoder.last==0,"Strip Overlap 16 reachable after stripoverlap goes");
             check(!state.controls.count("Fast Encode") && !state.controls.count("Strip Profile") &&
                   !state.controls.count("Diagnostics"),
-                  "Profiles go when an underlying cap does");
+                  "Profiles go when an underlying cap does (Diagnostics: queue/predict, not bytecap)");
             check(state.controls.count("Decode Defer"),"Decode Defer stays without air caps");
             encoder.calls=0; unit.value.rdo_skip=false; unit.value.strip_shape=false;
             ++unit.revision; controls.update(state,now);
             check(!state.controls.count("RDO Skip"),"RDO Skip goes when rdoskip does");
             check(!state.controls.count("Strip Shape"),"Strip Shape goes when stripshape does");
             encoder.calls=0; unit.value.ring_cap=false; ++unit.revision; controls.update(state,now);
-            check(!state.controls.count("Ring Cap"),"Ring Cap goes when ringcap does");
+            check(state.controls.count("Ring Cap") && state.controls.at("Ring Cap").enabled &&
+                  state.controls.at("Ring Cap").value==8 &&
+                  state.controls.at("Ring Cap").reason.find("HELD")!=std::string::npos,
+                  "Ring Cap stays held visible when ringcap goes");
+            encoder.calls=0; controls.apply("Ring Cap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Ring Cap OFF reachable after ringcap goes");
             encoder.calls=0; unit.value.early_frac=false; ++unit.revision; controls.update(state,now);
             check(state.controls.count("Early Strip") &&
                   state.controls.at("Early Strip").reason.find("HELD")!=std::string::npos,
@@ -411,28 +436,31 @@ int main() {
                   af.choices[1].value==50 && af.choices[1].label=="50 Hz" &&
                   af.choices[2].value==60 && af.choices[2].label=="60 Hz","Anti-Flicker offers OFF, 50 Hz and 60 Hz");
             const auto rows4=model.rows(now);
-            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[6].id=="Race Mode" && rows4[7].id=="Max Exposure" && rows4[8].id=="Anti-Flicker" && rows4[8].value=="50 Hz" && rows4[8].editable,
+            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[6].id=="Ring Cap" && rows4[7].id=="Bitrate Share" && rows4[8].id=="Race Mode" && rows4[9].id=="Max Exposure" && rows4[10].id=="Anti-Flicker" && rows4[10].value=="50 Hz" && rows4[10].editable,
                   "Anti-Flicker follows Max Exposure and shows the frequency");
             controls.apply("Anti-Flicker",60,now);
             check(encoder.calls==1 && encoder.last==60,"Anti-Flicker asks the encoder for the frequency in Hz");
             encoder.calls=0; unit.value.features=air::kFeatAntiFlicker; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[7].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
+            check(model.rows(now)[9].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Anti-Flicker"),"Anti-Flicker goes when antiflicker does");
         }
         {
-            // Unlinked: Overlap/ByteCap rows present, enabled,
-            // HELD loud, OFF/16 reachable (contract v1).
+            // Unlinked: Overlap/ByteCap/Ring/Share rows present,
+            // enabled, HELD loud, OFF/16/CURRENT reachable.
             ground.value.link.active=false; ++ground.revision; controls.update(state,now);
-            check(state.controls.count("Strip Overlap") && state.controls.at("Strip Overlap").enabled &&
-                  state.controls.at("Strip Overlap").reason.find("HELD")!=std::string::npos &&
-                  state.controls.count("Byte Cap") && state.controls.at("Byte Cap").enabled &&
-                  state.controls.at("Byte Cap").reason.find("HELD")!=std::string::npos,
-                  "Overlap/ByteCap present enabled HELD unlinked");
+            for(const char* id : {"Strip Overlap","Byte Cap","Ring Cap","Bitrate Share"})
+                check(state.controls.count(id) && state.controls.at(id).enabled &&
+                      state.controls.at(id).reason.find("HELD")!=std::string::npos,
+                      "Overlap/ByteCap/Ring/Share present enabled HELD unlinked");
             encoder.calls=0; controls.apply("Byte Cap",0,now);
             check(encoder.calls==1 && encoder.last==0,"Byte Cap OFF reachable unlinked");
             encoder.calls=0; controls.apply("Strip Overlap",0,now);
             check(encoder.calls==1 && encoder.last==0,"Strip Overlap 16 reachable unlinked");
+            encoder.calls=0; controls.apply("Ring Cap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Ring Cap OFF reachable unlinked");
+            encoder.calls=0; controls.apply("Bitrate Share",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Bitrate Share CURRENT reachable unlinked");
             ground.value.link.active=true; ++ground.revision; controls.update(state,now);
         }
         check(state.controls.at("Max Bitrate").enabled,"P1 bitrate is supported");
@@ -545,13 +573,13 @@ int main() {
               [](const auto& row){return row.id=="EV";})-r.begin()); }
         controller.apply_receiver=[&](const std::string& id,int v){return controls.apply(id,v,monotonic_us());};
         // No Scene row where the air unit has none: EV follows Rotate.
-        check(model.rows(now)[8].id=="EV" && model.rows(now)[8].value=="-0.7" && model.rows(now)[9].value=="Lock current",
+        check(model.rows(now)[10].id=="EV" && model.rows(now)[10].value=="-0.7" && model.rows(now)[11].value=="Lock current",
               "Camera readback updates EV and signed WB lock");
         controller.key(Key::Enter);controller.key(Key::Down);controller.key(Key::Enter);
         check(camera.field==air::CameraField::EV && camera.last==-3,"Next edit starts from reported EV");
-        check(model.rows(now)[8].value=="-0.7","Request alone must not claim application");
+        check(model.rows(now)[10].value=="-0.7","Request alone must not claim application");
         camera.value.ev_x10=-3;++camera.revision;controls.update(state,now);
-        check(model.rows(now)[8].value=="-0.3","Applied camera report completes edit");
+        check(model.rows(now)[10].value=="-0.3","Applied camera report completes edit");
         cam_ctrl("not_ev,wb_lock_extra");
         check(!state.controls.at("EV").enabled && !state.controls.at("White Balance").enabled,"Capability tokens require an exact match");
         cam_ctrl("rotate,ev,wb,wb_lock,sat,contrast,sharpness,3dnr");

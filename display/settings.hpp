@@ -81,38 +81,27 @@ inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2
 // the scrub log, old binary cannot be fixed). No
 // menu row, no consumer in this binary.
 inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 6000};
-// Span Target (DISPLAY > ADVANCED): derive the beam-racing slack
-// target from the measured strip-span distribution,
-// clamp(span_p95 - 4 ms, 4, 8) ms, raising the adaptive walk's level
-// when the span demands it (display/tear_fallback.hpp). 0 is today's
-// behaviour and the default - the walk's 4/6 ms levels exactly. At
-// 1080p span 10-11.6 ms the derived target is ~7.5-8 ms: up to
-// +2 ms over the loosened 6 ms, bought back by not alternating into
-// degraded whole-picture timing. Gated beam racing only: ignored
-// in TEAR front-buffer mode (flown worse there; menu row
-// disabled while TEAR is selected). Applies live within a second either way.
+// Rollback tombstone only (deleted run 88): no menu row, no
+// consumer; a stored non-zero is rewritten 0 loud at startup
+// (base/prune88.hpp) so a rollback build reads standard.
 inline constexpr Setting<int> span_target{"span_target", 0};
-// Phase Target (DISPLAY > ADVANCED, run 29): TEAR front-buffer
-// mode only - a dial on the beam target, -6..+8 ms in 1 ms
-// steps (display/tear_fallback.hpp point 3). 0 is today's
-// behaviour and the default; positive phases strip 0 earlier
+// Phase Target (DISPLAY > ADVANCED): TEAR front-buffer mode
+// only - a dial on the beam target, -6..+8 ms in 1 ms steps
+// (display/tear_fallback.hpp point 3). Persisted (run 101):
+// a valid stored value is honoured at boot, invalid rewritten
+// 0 loud. 0 is the default; positive phases strip 0 earlier
 // (pic margin up ~1 ms/step, latency up with it), negative
-// later (latency down, margin down). Aim: margin p50 +3..+5 ms.
-// Span Target is ignored in TEAR front mode either way (it
-// worsened tearing flown there); gated mode keeps Span Target
-// and ignores this. Applies live within a second.
+// later (latency down, margin down). Manual Phase disarms
+// Late Target. Applies live within a second.
 inline constexpr Setting<int> phase_target_ms{"phase_target_ms", 0};
-// Phase AUTO (DISPLAY > ADVANCED, run 77): margin-regulator TEAR
-// phase. 0 MANUAL is today's behaviour and the default - the Phase
-// Target dial above runs exactly. 1 AUTO (gated) owns an absolute
-// beam target computed from measured span p95 + margin tail,
-// slew-limited, frozen during SCHED ACQUIRE (display/phase_auto.hpp).
-// No probing into tearing. The manual dial is stored untouched
-// while AUTO runs and returns when AUTO is switched off.
+// Rollback tombstone only (deleted run 88): no menu row, no
+// consumer; a stored non-zero is rewritten 0 loud at startup
+// (base/prune88.hpp) so a rollback build reads standard.
 inline constexpr Setting<int> phase_auto{"phase_auto", 0};
-// Late-band target (run 90): session-only gated arm, never
-// persisted armed. Key exists only so a stored ON is loudly
-// rewritten OFF at startup; handler never writes nonzero.
+// Late-band target: persisted (run 101). A valid stored
+// 1/2/5% is honoured at boot and shown armed in the HUD row;
+// invalid values are rewritten OFF loud. Manual Phase and
+// Late both persisted: Late wins, Phase forced 0 loud.
 inline constexpr Setting<int> late_target_pct{"late_target_pct", 0};
 // Front Phase, the run 25 fixed +3.0 ms toggle Phase Target
 // replaces. The key stays for migration and rollback: a stored

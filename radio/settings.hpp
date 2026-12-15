@@ -58,7 +58,7 @@ inline constexpr Setting<int> ar8030_binning_filter{"ar8030_binning_filter", 0};
 // 300/400/600/garbage->0 loud. Rollback run88 reads 1/2/3 invalid
 // and rewrites DEFAULT loud (raised state lost, never stale
 // both-500). Air 500 raises Early floor; goggle 500 shares core
-// with BUFFER encoder. air 600 gated/refused, goggle 600 bench-only; 100 C reverts that end to 300.
+// with the DVR encoder. air 600 gated/refused, goggle 600 bench-only; 100 C reverts that end to 300.
 inline constexpr Setting<int> ar8030_codec_clock{"ar8030_codec_clock", 0};
 // VIDEO > RDO Skip (run 61): the Wave5 sequence-init rdo_skip bit
 // (0: OFF, the default, the vendor value and today's behaviour; 1:

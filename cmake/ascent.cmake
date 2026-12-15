@@ -8,9 +8,8 @@ option(KESTREL_GATE_TESTS_ONLY "Build only the Dec-13 delivery-gate tests (host,
 #   cmake -DKESTREL_HAL=ar9311 -DKESTREL_TESTS=ON \
 #         -DKESTREL_GATE_TESTS_ONLY=ON ..
 #   ctest
-# commit_lead_test/cam_lock_test targets are deleted (their
-# sources were deleted with the features; referencing them
-# broke Ascent KESTREL_TESTS configure).
+# Deleted features' test targets stay deleted (their sources
+# went with them; referencing them broke Ascent configure).
 function(kestrel_gate_tests)
     foreach(gate_test tear_fallback_test prune88_test
             late_fraction_test late_target_test run92_gate_test
@@ -38,18 +37,63 @@ function(kestrel_gate_tests)
         target_link_libraries(settings_test PRIVATE pthread)
         add_test(NAME settings_test COMMAND settings_test)
     endif()
+    # Wiring tests (audit L7): menu/model/radio composition, host-
+    # runnable with explicit sources - no LVGL/DRM/ar_libre. These
+    # are where commanded!=running and held-loud regressions live,
+    # so the gate-only list must not exclude them. run102/run103
+    # gate tests are in the foreach above.
+    set(_hud_core hud/lvgl/model.cpp hud/lvgl/controller.cpp
+        hud/lvgl/hud_data.cpp hud/lvgl/preferences.cpp
+        hud/lvgl/receiver_controls.cpp hud/hud_theme.cpp
+        base/settings.cpp)
+    if(NOT TARGET receiver_controls_test)
+        add_executable(receiver_controls_test
+            hud/lvgl/receiver_controls_tests.cpp ${_hud_core})
+        target_include_directories(receiver_controls_test PRIVATE
+            ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/hud/lvgl)
+        target_link_libraries(receiver_controls_test PRIVATE pthread)
+        add_test(NAME receiver_controls_test COMMAND receiver_controls_test)
+    endif()
+    if(NOT TARGET ascent_menu_test)
+        add_executable(ascent_menu_test tools/test/ascent_menu_test.cpp
+            ${_hud_core} region/zones.cpp region/zones_data.cpp
+            region/fpv_rules.cpp)
+        target_include_directories(ascent_menu_test PRIVATE
+            ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/hud/lvgl)
+        target_link_libraries(ascent_menu_test PRIVATE pthread)
+        add_test(NAME ascent_menu_test COMMAND ascent_menu_test)
+    endif()
+    if(NOT TARGET model_test)
+        add_executable(model_test tools/test/model_test.cpp
+            radio/model.cpp radio/streams.cpp radio/air_imu.cpp
+            base/settings.cpp)
+        target_include_directories(model_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(model_test PRIVATE pthread)
+        add_test(NAME model_test COMMAND model_test)
+    endif()
+    if(NOT TARGET dvr_mode_test)
+        add_executable(dvr_mode_test tools/test/dvr_mode_test.cpp)
+        target_include_directories(dvr_mode_test PRIVATE ${PROJECT_SOURCE_DIR})
+        add_test(NAME dvr_mode_test COMMAND dvr_mode_test)
+    endif()
+    if(NOT TARGET sky_modes_test)
+        add_executable(sky_modes_test tools/test/sky_modes_test.cpp
+            radio/ar8030_sky.cpp)
+        target_include_directories(sky_modes_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(sky_modes_test PRIVATE pthread)
+        add_test(NAME sky_modes_test COMMAND sky_modes_test)
+    endif()
     add_test(NAME settings_keys COMMAND ${CMAKE_COMMAND}
         -DSRC=${PROJECT_SOURCE_DIR}
         -P ${PROJECT_SOURCE_DIR}/tools/check_settings.cmake)
     add_test(NAME pruned_symbols COMMAND ${CMAKE_COMMAND}
         -DSRC=${PROJECT_SOURCE_DIR}
         -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
-    # The pruned check must actually fail on a planted symbol,
-    # or it is theatre.
+    # The pruned check must actually fail on every planted
+    # symbol (and pass clean/allowlisted trees), or it is theatre.
     add_test(NAME pruned_symbols_selftest COMMAND ${CMAKE_COMMAND}
-        -DSRC=${PROJECT_SOURCE_DIR}/tools/test/pruned_fixture
+        -DSRC=${PROJECT_SOURCE_DIR} -DPRUNED_SELFTEST=ON
         -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
-    set_tests_properties(pruned_symbols_selftest PROPERTIES WILL_FAIL TRUE)
 endfunction()
 
 if(KESTREL_GATE_TESTS_ONLY)
@@ -101,8 +145,8 @@ target_link_libraries(ascent-export-probe PRIVATE kg_hal)
 add_subdirectory(hud/lvgl)
 add_library(kg_dvr STATIC dvr/export_job.cpp dvr/export_source.cpp dvr/telemetry_track.cpp dvr/thumbnails.cpp dvr/stream_recorder.cpp dvr/stream_player.cpp dvr/dvr_sink.cpp dvr/dvr_strip_sink.cpp dvr/hevc_repair.cpp dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp
     dvr/dvr_recover.cpp)
-# BUFFER DVR (run 85) copies with GE2D and encodes on Wave5: kg_hal's
-# compositor, and the DRM uapi headers its DMA surfaces name.
+# kg_dvr uses kg_hal's compositor and the DRM uapi headers its
+# DMA surfaces name.
 target_include_directories(kg_dvr PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
 target_link_libraries(kg_dvr PUBLIC kg_hal)
 add_executable(kestrel-export app/ascent_export.cpp)

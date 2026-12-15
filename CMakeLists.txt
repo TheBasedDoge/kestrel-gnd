@@ -314,8 +314,7 @@ if(KESTREL_TESTS)
     kestrel_test(run103_gate_test)
     target_compile_definitions(run103_gate_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_test(NAME pruned_symbols COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
-    add_test(NAME pruned_symbols_selftest COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR}/tools/test/pruned_fixture -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
-    set_tests_properties(pruned_symbols_selftest PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME pruned_symbols_selftest COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -DPRUNED_SELFTEST=ON -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
     kestrel_test(clock_lock_test)    # jump offset/no automatic ACQUIRE
     kestrel_test(strip_phase_test)     # display/strip_phase.hpp: header only
     kestrel_test(capture_fit_test)  # display/capture_fit.hpp: header only

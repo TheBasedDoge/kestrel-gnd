@@ -38,7 +38,7 @@ int main() {
         CHECK(!r.codec_loud, "fresh codec loud");
         CHECK(same(r.value, Stored{}), "fresh tuple standard");
     }
-    // Every knob non-default at once (STRONG tuple + Fast Encode +
+    // Every knob non-default at once (STRONG tuple + bound-first +
     // 540 packed + AUTO + Span Target + sub-4 floor + Phase dial):
     // converges to the fresh tuple, every key counted.
     {

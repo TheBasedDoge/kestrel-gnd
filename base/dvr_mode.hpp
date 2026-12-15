@@ -25,6 +25,7 @@ inline const char* dvr_mode_name(DvrMode mode) {
 // One sink's answer: not recording is Off whatever the source
 // switches say; a screen recording outranks strip tracks (the
 // recorder that has the pictures wins, dvr/dvr_sink.hpp).
+// Strip tracks never ask the air unit for whole pictures.
 inline DvrMode resolve_dvr_mode(bool recording, bool screen, bool strip_tracks) {
     if (!recording) return DvrMode::Off;
     if (screen) return DvrMode::Screen;
@@ -34,8 +35,8 @@ inline DvrMode resolve_dvr_mode(bool recording, bool screen, bool strip_tracks) 
 
 // Several sinks: a recording answer beats Off; between two
 // recording answers the higher enum wins (screen > strip >
-// stream), so a stray whole-picture sink never masks the mode
-// that owns the pictures.
+// stream; enum value 3 is retired, never reused), so a stray
+// whole-picture sink never masks the mode that owns the pictures.
 inline DvrMode merge_dvr_mode(DvrMode a, DvrMode b) {
     return static_cast<int>(a) >= static_cast<int>(b) ? a : b;
 }

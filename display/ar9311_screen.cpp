@@ -393,20 +393,19 @@ class Ar9311Screen final : public PlaneScreen {
     unsigned degrade_torn_all_ = 0;
     unsigned degrade_refused_ = 0;
     unsigned torn_all_win_ = 0, severe_win_ = 0;  // since the last log line
-    // Span Target pricing deleted run 88; span_dist_ is measurement only.
-    // Phase Target (DISPLAY > ADVANCED, default 0 = today): TEAR
-    // front mode only, beam target dial -6..+8 ms in 1 ms steps
-    // (display/tear_fallback.hpp point 3; +3 was Front Phase ON).
-    // Span Target is ignored in TEAR front mode; gated keeps it
-    // and ignores this.
+    // span_dist_ is measurement only; no inferred setpoint
+    // moves the beam target.
+    // Phase Target (DISPLAY > ADVANCED, persisted, default 0):
+    // TEAR front mode only, beam target dial -6..+8 ms in 1 ms
+    // steps (display/tear_fallback.hpp point 3).
     std::atomic<int> phase_target_ms_{0};
-    // Phase AUTO pricing deleted run 88 (not gated - gone).
     mutable std::mutex phase_status_mu_; std::string phase_status_;
     display::BandingDetector banding_; std::string banding_state_="off";
     // Pipeline config change pending (run 39): menu thread stores
     // the toggle code (1 video mode, 2 Codec Clock, 3 Strips,
-    // 4 Early Strip, 5 Bitrate Share, 6 RDO Skip, 7 Strip Shape,
-    // 8 Loop Filter), the tick consumes it before feeding that
+    // 4 Early Strip, 5 Bitrate Share, 11 Strip Overlap,
+    // 13 Byte Cap; other codes retired), the tick consumes it
+    // before feeding that
     // second's pairs - those samples straddle the toggle, so the
     // fit resets and the second is not fed; the fit re-forms
     // from post-toggle pictures only.
@@ -511,14 +510,8 @@ class Ar9311Screen final : public PlaneScreen {
     // Written from the menu thread, read on the screen thread: atomic,
     // like beam_race_.
     std::atomic<double> slack_target_us_{7000};
-    // Genlock and TDD Phase/N3 were retired in run 25 (menu pruned,
-    // forced off, stored values ignored) and their screen branches
-    // deleted in run 40: set_genlock/set_tdd_phase had no caller, so
-    // genlock_/tdd_phase_ could never be true. The setting keys and
-    // the radio commands stay (settings.hpp, radio/) so old settings
-    // files load and the link still commands TDD Phase off on
-    // connect; Camera Lock is the one VTS owner besides the panel.
-    // Camera Lock deleted run96 (ground sender removed; air handler unreachable, deferred air image).
+    // The panel lock is the one VTS owner; no camera-grid
+    // sender exists (deleted run 96, wire codes reserved).
     // pts<->ready pairs for the anchor (under mutex_, as ready_us_):
     // the median-slack picture's capture pts, air clock.
     std::vector<std::pair<uint64_t, uint64_t>> ready_pairs_;
@@ -684,15 +677,12 @@ class Ar9311Screen final : public PlaneScreen {
         printf("screen lock: pixel clock trim %+.1f ppm at start (%s)\n", ppm,
                have_saved ? "saved, validated" : "baseline -210/60, none saved");
     }
-    // A second with no judgement (too few pictures, or not 1:1 - the
-    // 720p90 mode, a link drop): camera lock cannot hold a grid it
-    // cannot judge. Three in a row withdraws the grid and resumes the
-    // panel lock; it re-engages (fresh anchor) when 1:1 pictures
-    // return, the setting still on. Run thread only.
-    // Run 92 WIRING FIX: Late pending/link-loss consumer was
-    // inside cam_lock_bad_second behind cam engaged check -
-    // Camera Lock pruned, never engaged, Late NEVER armed
-    // run90/91 despite menu ARMED. Now every judged second.
+    // Late pending consumer: menu-thread synchronous on arm,
+    // run-thread every judged second.
+    // Run 92 WIRING FIX: the Late pending/link-loss consumer
+    // must run every judged second, never behind a deleted
+    // feature's engaged check (that left Late NEVER armed
+    // run90/91 despite menu ARMED).
     // Run96: consumer runs synchronously on arm (menu thread,
     // unlinked included) and every tick; disarm offset step is
     // noted to the lock model, never unmodelled.
@@ -801,7 +791,7 @@ class Ar9311Screen final : public PlaneScreen {
                 late_.add_missing(double(now) / 1e6, late_.expected_strips());
             pending_early_pts_ = 0;
         }
-        // Run99: /tmp/kestrel-beamrace hook deleted. It silently
+        // Run99: the /tmp beam-race hook is deleted. It silently
         // overrode the saved Beam Racing setting with no menu or
         // log indication (Alex: real HUD toggles, never /tmp).
         // Another air unit (told at link-up, before its pictures): the lock
@@ -991,10 +981,9 @@ class Ar9311Screen final : public PlaneScreen {
             set_in_order(false);
         }
         if (in_order_) ++in_order_s_;
-        // Beam target: constant 4 ms base, plus the
-        // session-only bench Phase dial in TEAR front mode only.
-        // Span Target and Phase AUTO pricing are deleted; no
-        // inferred setpoint moves this target. Tear Fallback
+        // Beam target: constant 4 ms base, plus the persisted
+        // Phase dial in TEAR front mode only. No inferred
+        // setpoint moves this target. Tear Fallback
         // suspends racing (whole-picture target runs meanwhile);
         // the beam target itself is constant+Late/Phase.
         {
@@ -1042,9 +1031,8 @@ class Ar9311Screen final : public PlaneScreen {
                 beam_target_applied_ = eff;
             }
         }
-        // Run99: /tmp/kestrel-screenlock-off and
-        // /tmp/kestrel-screenlock-target-us hooks deleted, same
-        // silent-override class as beamrace above.
+        // Run99: the /tmp screen-lock hooks are deleted, same
+        // silent-override class as above.
         double ppm;
         {
             // Sample qualification (phase-reliability design 2.3):
@@ -1057,9 +1045,8 @@ class Ar9311Screen final : public PlaneScreen {
             lock_prev_racing_ = racing_live();
             const unsigned diverged_before = clock_lock_.diverged();
             // Off-target watchdog suppression (run 34): Phase
-            // Target != 0 deliberately parks slack off the walk
-            // target, and Camera Lock acquiring means this loop
-            // is not the one moving phase - neither is estimator
+            // Target != 0 deliberately parks slack off target;
+            // that is the requested state, not estimator
             // divergence. Clamp watchdog stays armed either way.
             const bool suppress_off_target =
                 phase_target_ms_.load() != 0;
@@ -1259,7 +1246,7 @@ class Ar9311Screen final : public PlaneScreen {
                 r0_queue_sum_us_ = r0_queue_max_us_ = 0;
                 r0_queue_n_ = 0;
             }
-            const char* phase_auto_state = "deleted";  // run 88
+            const char* deleted_state = "deleted";  // run 88 log field
             { // run83 banding detector + loud AUTO status
                 double sp95; { std::lock_guard<std::mutex> lk(span_dist_mu_); sp95=span_dist_.p95_us(); }
                 unsigned tot=presented_win.one+presented_win.two+presented_win.many+presented_win.burst;
@@ -1324,7 +1311,7 @@ class Ar9311Screen final : public PlaneScreen {
                    clock_lock_.prior_valid() ? clock_lock_.prior_ppm() : -999.0,
                    clock_lock_.prior_sigma_ppm(),
                    clock_lock_.prior_released() ? " released" : "",
-                   phase_auto_state, banding_state_.c_str(),
+                   deleted_state, banding_state_.c_str(),
                    unsigned(lock_slacks_.size()),
                    presented_win.gaps, presented_win.sd_us,
                    presented_win.mean_us, presented_win.max_us,
@@ -1463,11 +1450,7 @@ class Ar9311Screen final : public PlaneScreen {
                 // Timing source dual-log (run 87): old nominal
                 // grid vs new trim-period grid, refresh source
                 // accounting, trim-derived vs flip-measured
-                // period with ages, flip residual, and the
-                // Camera Lock unit-conversion candidate
-                // T_air = P/(1+skew) SHADOW ONLY (not sent:
-                // sender still passes ground us to air, flagged
-                // bug, camlock pruned). Skew is goggle gaining
+                // period with ages, flip residual. Skew is goggle gaining
                 // on air (skew60); trim/base is camera-vs-panel
                 // and must never substitute for it.
                 // Run 92: TEAR mismatch na - sparse UI flip grid

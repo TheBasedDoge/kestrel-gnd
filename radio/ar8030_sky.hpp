@@ -192,7 +192,8 @@ enum Cmd : uint8_t {
                                   // 0x58.
     CMD_KA_STRIP_OVERLAP  = 0x5a,  // u8 profile: VIDEO > Strip
                                   // Overlap (0: 16 rows past each
-                                  // strip join, today; 1: 8) -
+                                  // strip join, today; 1: 8; 2: 0,
+                                  // no overlap) -
                                   // kestrel-air that says
                                   // stripoverlap=1 in its info; a
                                   // change recreates its encoder
@@ -228,9 +229,9 @@ enum Cmd : uint8_t {
                                   // command after Queue
                                   // Reorder's 0x5c.
     CMD_KA_BYTE_CAP       = 0x5e,  // u8 profile: VIDEO > Byte
-                                  // Cap (0 OFF today, 1 SHADOW
-                                  // log-only would-be scale
-                                  // grid, no scale applied) -
+                                  // Cap (0 OFF today, 1 SOFT,
+                                  // 2 HARD; both actuate the
+                                  // queue-aware per-picture cap) -
                                   // kestrel-air that says
                                   // bytecap=1 in its info.
                                   // 0x5e is the next free command

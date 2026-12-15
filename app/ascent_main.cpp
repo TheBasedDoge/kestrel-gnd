@@ -300,10 +300,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap-profile=%d(0=16,1=8,2=0,persisted) loop-on row-bits early-dial=%d; strips=%d (geometry claim needs 4)\n",
                    r.rewrites, r.value.strip_overlap, r.value.early_strip_frac, settings.get(radio::setting::ar8030_strips));
         }
-        { // Run93 pruned-key scrub: unknown keys preserved verbatim
-          // resurrected genlock/tdd on rollback. Remove, flush, log.
-          // slack_floor_us kept explicit 6000: absent key rollback
-          // default is 4000 (audit-loop2 deletion §4 caveat).
+        { // Pruned-key scrub: unknown keys are preserved verbatim,
+          // so deleted keys must be removed explicitly or a
+          // rollback build resurrects them. Remove, flush, log.
+          // The slack-floor tombstone stays explicit 6000: an
+          // absent key's rollback default is 4000.
           static const char* kScrub[]={"genlock","tdd_phase","cam_lock",
               "commit_lead_us","span_target","phase_auto","front_phase",
               "estimator_mode","ar8030_binning_filter","ar8030_rdo_skip",
@@ -396,7 +397,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         receiver.screen->set_beam_race_mode(settings.get(display::setting::beam_race));
         // Slack target (saved setting).
         receiver.screen->set_slack_target_us(double(settings.get(display::setting::slack_target_us)));
-        // Genlock/TDD/Camera Lock deleted run96 (keys scrubbed above).
+        // Deleted phase features stay deleted (keys scrubbed above).
         // Fast Settle (saved setting): the clock lock's trim-step retune.
         // Applies live - the running lock picks it up at its next
         // one-second update - and a fresh lock keeps it (the screen
@@ -415,12 +416,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // deadline (cliff 0.8 ms). Persisted 1.2 loudly
         // rewritten; lead leaves TEAR slack only when the
         // late-fraction target lands with proven equivalence.
-        // Run99: commit_lead_us key scrubbed above; lead is the fixed internal constant.
-        // slack_floor_us: rollback tombstone only (scrub above
-        // writes explicit 6000 for pre-run95 rollback semantics);
-        // no consumer, base is constant 4 ms (run101). The 6000
-        // tombstone value is NOT the base and resurrects nothing
-        // in this binary.
+        // The lead key is scrubbed above; lead is the fixed
+        // internal constant. The slack-floor key is a rollback
+        // tombstone only (scrub above writes explicit 6000 for
+        // pre-run95 rollback semantics); no consumer, base is
+        // constant 4 ms (run101). The 6000 tombstone value is
+        // NOT the base and resurrects nothing in this binary.
         // Phase Target: persisted bench override (run101),
         // restored above; Late wins if both persisted.
         session_phase_ms=settings.get(display::setting::phase_target_ms);
@@ -437,8 +438,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
            printf("display: late armed + phase %+d both persisted - late wins, phase forced 0 loud\n",session_phase_ms);
            session_phase_ms=0; receiver.screen->set_phase_target_ms(0);
            settings.set(display::setting::phase_target_ms,0); settings.flush();}}
-        // Estimator: CURRENT only (LSQ deleted run 87).
-        // estimator_mode key scrubbed above; CURRENT is the only estimator.
+        // Estimator: CURRENT only (LSQ deleted run 87); its
+        // mode key is scrubbed above.
         // Tear Fallback (saved setting, default ON = today):
         // OFF never suspends racing into whole-picture timing.
         receiver.screen->set_tear_fallback(settings.get(display::setting::tear_fallback) != 0);
@@ -456,17 +457,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         receiver.decoder=source_decoder;
         if(o.recordings.empty()) o.recordings=settings.get(dvr::setting::dvr_dir);
         dvr::StreamRecorder recorder(o.recordings,codec,1920,1080,60);
-        // DVR > Stream Mode, three ways (run 85): whole picture, strip
-        // tracks, or BUFFER (the showing picture re-encoded here). The
-        // stored choice resolves exactly as before when BUFFER is off.
+        // DVR > Stream Mode: whole picture or strip tracks. A
+        // stored deleted-mode key migrates loud to strip tracks.
         if(settings.get(dvr::setting::dvr_buffer)) { printf("dvr: BUFFER deleted run102, stored BUFFER migrated loud to STRIP TRACKS\n"); settings.set(dvr::setting::dvr_buffer,false); settings.set(dvr::setting::dvr_strip_tracks,true); settings.flush(); }
         auto stream_mode=[&]{return dvr::setting::resolve_stream_mode(
-            settings.get(dvr::setting::dvr_strip_tracks), false);};
+            settings.get(dvr::setting::dvr_strip_tracks));};
         recorder.set_strip_mode(stream_mode()==dvr::setting::StreamMode::Strip);
-        // One REC, two recorders: every "is a recording running / saving"
-        // question goes through these, so export, playback, format and
-        // the menu can never run over a BUFFER recording (GE2D and the
-        // encoder have one opener each).
+        // Every "is a recording running / saving" question goes
+        // through these, so export, playback, format and the
+        // menu can never run over a recording.
         auto any_recording=[&]{return recorder.is_recording();};
         auto any_finishing=[&]{return recorder.state().finishing;};
         dvr::StreamPlayer player(o.recordings,{
@@ -481,14 +480,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             [&]{return preview_sink->decoded_pts.load();}});
         // The whole-picture recording's sink. In strip-tracks mode it takes
         // nothing and asks for no whole pictures (its strip_tracks check),
-        // so the air unit stays on strips while REC runs. BUFFER is the
-        // same rule by its own check: a BUFFER recording never asks the
-        // air unit for whole pictures, so strips and TEAR stay on.
+        // so the air unit stays on strips while REC runs.
         DvrSink recording_sink(codec,recorder,{},
             [&]{return stream_mode()==dvr::setting::StreamMode::Strip;});
         // One strip's recording per strip, on that strip's VideoOut: each
         // strip to its own track of the one .mp4, in strip order. Only in
-        // strip-tracks mode: BUFFER takes the showing picture instead.
+        // strip-tracks mode.
         dvr::StripDvrSink strip_sinks[4]{
             {codec,recorder,0,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
             {codec,recorder,1,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
@@ -496,9 +493,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             {codec,recorder,3,[&]{return stream_mode()==dvr::setting::StreamMode::Strip;}},
         };
         Ar8030Link link(radio_model, o.link, settings, codec, receiver.decoder, &stop);
-        // Camera Lock's grid goes from the screen thread to the air
-        // unit; request_setting only queues it for the radio thread:
-        // engage, target shifts, the 2.5 s re-send, and disable.
         link.add_video_sink(&recording_sink);
         for(int k=0;k<4;++k) link.set_strip_sink(k,&strip_sinks[k]);
         // Strips (kestrel-air's, the P1's): each decoded by a Wave5 decoder of
@@ -905,10 +899,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
             else if (id=="Strip Overlap") receiver.screen->note_pipeline_config_change(11);
-            else if (id=="Diagnostics" && value==0) {
-                receiver.screen->note_pipeline_config_change(13);
-                printf("bytecap mode change: t=%.1f commanded OFF (0) via Diagnostics OFF - segment OFF/SOFT/HARD A/B here\n",
-                       kestrel_ui::monotonic_us()/1e6);
+            else if (id=="Diagnostics") {
+                // Diagnostics is decoupled from Byte Cap: neither
+                // SHADOW nor OFF arms/clears actuating SOFT/HARD,
+                // so no code-13 pipeline reset and no bytecap
+                // segment note here - Byte Cap unchanged. Its
+                // own row (below) owns the reset and the note.
+                printf("diagnostics change: t=%.1f commanded %s; byte cap unchanged (commanded %d, its own row owns it)\n",
+                       kestrel_ui::monotonic_us()/1e6,
+                       value==1?"SHADOW":value==0?"OFF":"CUSTOM",
+                       settings.get(radio::setting::ar8030_byte_cap));
             }
             else if (id=="Byte Cap") {
                 receiver.screen->note_pipeline_config_change(13);
@@ -1326,12 +1326,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             dvr_mode_control.value=int(stream_mode());
             dvr_mode_control.text=dvr_mode_control.value==1 ? "STRIP TRACKS" : "WHOLE PICTURE";
             dvr_mode_control.choices={{0,"WHOLE PICTURE"},{1,"STRIP TRACKS"}};
-            // Run 45: the beam interaction was nowhere in the menu - a
+            // The beam interaction, said plainly in the menu: a
             // whole-picture recording asks the air unit off strips, so
             // beam racing is off and latency is up for as long as it
-            // runs; strip tracks keep both and join afterwards. Run 85:
-            // BUFFER keeps both and needs no join, at a re-encode's
-            // price - said plainly, bench gates decide if it stays.
+            // runs; strip tracks keep both and join afterwards.
             dvr_mode_control.reason=dvr_mode_control.value==1
                 ? "Records each strip as its own track: strips and beam racing stay on while recording. Combine or export afterwards to join them."
                 : "Records whole pictures: the air unit leaves strips while recording, so beam racing is off and latency is up until it stops. Strip tracks keep beam racing.";
@@ -1390,9 +1388,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
               const int hold = 5;  // degraded hold 5 s at every rung (was 30 off R2)
               if (hold != race_hold_sent) { race_hold_sent = hold; receiver.screen->set_degraded_hold_s(hold); } }
             // The one recording state the menu reads: the stream
-            // recorder's, with BUFFER's laid over it while a buffer
-            // recording runs or saves (storage stays the stream
-            // recorder's - same folder, same card).
+            // recorder's.
             auto recording=recorder.state();
             // The recordings' folder is listed when someone looks at it (the
             // menu or the gallery opens) or a recording starts or is saved,
@@ -1672,8 +1668,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         const bool source_failed = source_exited.load();
         player.stop();
         exporter.reset();
-        // No more pictures to the BUFFER tap, and its recording (if
-        // any) finalizes on its own thread; the destructor joins it.
+        // Any recording finalizes on its own thread; the
+        // destructor joins it.
         workers.finish();
         printf("ar9311: display presentations=%llu UI presentations=%llu\n",
                (unsigned long long)receiver.screen->presented(), (unsigned long long)display.presentations);

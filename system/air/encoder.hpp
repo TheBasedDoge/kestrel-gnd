@@ -142,8 +142,7 @@ static const int kArCodecClockCount = 6;
 // TEMPORARY HTS Poke (run 62): the SC231AI's line length, 2240
 // (normal) down to 1960 in 40 steps, VTS raised air-side to hold
 // 60 fps. Session-only: no setting, 2240 at every start, reset
-// when the air restarts, never resent. Camera Lock must be OFF
-// (the air refuses both ways). Only an air unit that says
+// when the air restarts, never resent. Only an air unit that says
 // htspoke=1 (sc231ai only). Remove with the stage-2 setting.
 static const int kArHtsPokeVals[]     = { 2240, 2200, 2160, 2120, 2080, 2040, 2000, 1960 };
 static const char* kArHtsPokeLabels[] = { "2240", "2200", "2160", "2120", "2080", "2040", "2000", "1960" };
@@ -226,22 +225,28 @@ inline constexpr const int* kArE2eTsVals = kArE2eTsMenu.vals;
 inline constexpr const char* const* kArE2eTsLabels = kArE2eTsMenu.labels;
 inline constexpr int kArE2eTsCount = kArE2eTsMenu.count;
 
-// Diagnostics profile (run 71 grouping, Fast Encode / Strip
-// Profile rows and their record tuples deleted run103): derived
+// Diagnostics profile (run 71 grouping; the other grouped
+// rows and their record tuples deleted run103): derived
 // from the underlying rows, no new sky command, no air-side
 // state. SHADOW is Queue/Predictive/Decode Defer SHADOW plus E2E
 // Timestamps LOG (an E2E OSD already set is kept and still
 // reads SHADOW; Diagnostics OFF turns E2E off with the shadows;
-// it never arms the actuating Byte Cap). Any other tuple reads
-// CUSTOM. Shadows stay shadow-only.
+// Byte Cap is not a Diagnostics row: SHADOW never arms it and
+// OFF never clears actuating SOFT/HARD - its own row owns it,
+// and the derived profile ignores it).
+// Shadows stay shadow-only: no profile value actuates anything
+// the individual rows could not.
 static const int kArDiagnosticsVals[] = { 0, 1, 2 };
 static const char* kArDiagnosticsLabels[] = { "OFF", "SHADOW", "CUSTOM" };
 static const int kArDiagnosticsCount = 3;
-static inline int diagnostics_profile(int queue_reorder, int predict_mcs, int byte_cap,
+static inline int diagnostics_profile(int queue_reorder, int predict_mcs, int /*byte_cap*/,
                                       int decode_defer, int e2e_ts) {
+    // Byte Cap actuates (run102) and is decoupled from
+    // Diagnostics: neither profile value arms or clears it, and
+    // its value does not make the profile CUSTOM. The parameter
+    // stays so callers/record derivation keep one signature.
     const int shadows = (queue_reorder == 1) + (predict_mcs == 1) +
-                        (decode_defer == 1);  // byte cap actuating run102, never diagnostics
-    if (byte_cap != 0) return 2;
+                        (decode_defer == 1);
     if (shadows == 3 && e2e_ts >= 1) return 1;
     if (shadows == 0 && e2e_ts == 0) return 0;
     return 2;  // CUSTOM

@@ -22,10 +22,15 @@ inline constexpr Setting<bool> dvr_screen{"dvr_screen", kDvrScreenDefault};
 // dvr/dvr_strip_sink.hpp and the round-3 note dvr-strip-tracks.md). Only the
 // StreamRecorder writes them; the legacy DVR class stays single-track.
 inline constexpr Setting<bool> dvr_strip_tracks{"dvr_strip_tracks", true};  // strip default: zero in-flight cost; whole kills TEAR
-// Tombstone key: BUFFER deleted run102. Kept so ascent_main can
-// migrate a stored true loud to STRIP TRACKS; never set by menu.
+// Rollback tombstone only: the deleted whole-picture re-encode
+// mode's key. No menu row, no recorder; a stored true migrates
+// loud to STRIP TRACKS at startup (app/ascent_main.cpp) and is
+// written back false. Kept declared so that migration can read it.
 inline constexpr Setting<bool> dvr_buffer{"dvr_buffer", false};
 
+// The three Stream Modes as the menu values them. Resolved from the two
+// bools above so an old settings file (strip tracks only) reads exactly
+// as before.
 enum class StreamMode : int { Whole = 0, Strip = 1 };
 inline StreamMode resolve_stream_mode(bool strip_tracks) {
     return strip_tracks ? StreamMode::Strip : StreamMode::Whole;

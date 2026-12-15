@@ -263,7 +263,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<int>  chroma_qp;      // ar8030_chroma_qp: PPS chroma QP offset profile, sent when its info says chromaqp=1
         std::atomic<int>  queue_reorder;  // ar8030_queue_reorder: queue reorder shadow, sent when its info says qreorder=1
         std::atomic<int>  predict_mcs;    // ar8030_predict_mcs: predictive MCS shadow, sent when its info says predict=1
-        std::atomic<int>  byte_cap;       // ar8030_byte_cap: byte cap shadow, sent when its info says bytecap=1
+        std::atomic<int>  byte_cap;       // ar8030_byte_cap: actuating byte cap OFF/SOFT/HARD, sent when its info says bytecap=1
         std::atomic<int>  hts_poke;       // TEMPORARY HTS poke: session-only, sent only when the row moves
         std::atomic<int>  binned544;      // ar8030_binned544: bench variant on/off, sent when its info says binned544=1
         std::atomic<int>  debug540;       // TEMPORARY ar8030_debug540 packed, sent when its info says debug540=1
@@ -272,14 +272,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // Its info said earlyfrac=1: a bool of its own, because no bit is free
         // in the 16-bit info space (0x01..0x8000 are all taken).
         std::atomic<bool> air_takes_early_frac_{false};   // written by the info, read by apply()
-        // Its info said genlock=1: likewise a bool of its own. The last bit
-        // (0x8000) now belongs to upstream's Anti-Flicker, and the genlock
-        // command moved off 0x45 for the same reason (CMD_KA_GENLOCK is now
-        // 0x47): our fork had taken both numbers first, upstream took them
-        // for Anti-Flicker, and ours is the one that moves so future
-        // upstream pulls apply cleanly.
-        // Its info said tddphase=1: likewise a bool of its own (N3, sky
-        // cmd 0x48 - the next free command).
         // Its info said ringcap=1: likewise a bool of its own.
         std::atomic<bool> air_takes_ring_cap_{false};     // written by the info, read by apply()
         // Its info said bitrateshare=1: likewise a bool of its own.
@@ -310,8 +302,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // profile row is an Open8030 setting here, and a cap left on the
         // downlink alone would silently outlive it.
         std::atomic<bool> air_takes_retx_cap_{false};     // written by the info, read by apply()
-        // Its info said camlock=1: likewise a bool of its own. The grid
-        // the screen last asked to send, read by apply() at send time.
         // Race Mode (radio/race_mode.hpp): the saved selection, the
         // ladder's rung and score as last ticked (stats thread), and
         // whether the air unit says race=1. Actuation happens only
@@ -450,14 +440,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // radio::CamField. Same reason as pending_mode_index: the menu must
         // not call the SDK.
         void request_setting(int field, int value);
-        // Camera lock's grid (display/cam_lock.hpp): stored in atomics
-        // and queued as a CAM_CAM_LOCK marker; apply reads the latest
-        // grid at send time, so a re-send always carries the current
-        // one. Sent only to an air unit that says camlock=1.
-        // Whether the air unit on this link takes the genlock phase error
-        // (its info said genlock=1): the menu's Genlock row and its apply.
-        // Whether the air unit on this link takes N3 (its info said
-        // tddphase=1): the menu's TDD Phase row and its apply.
 
         // RF controls. Which of these the baseband actually honours is decided
         // at run time in configure_link() from the ioctl return codes - on this
@@ -744,9 +726,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // ... and 720p90=1: it has 720p at 90 fps (the P1 Air), which the
         // Video Mode row offers it (asked for at 90: sky::kFpvModes).
         static constexpr uint16_t kAirFeat720p90 = 0x4000;
-        // genlock=1 takes no bit: the 16-bit info space is full, and the
-        // last bit (0x8000) is upstream's Anti-Flicker now. It is a bool of
-        // its own (air_takes_genlock_), as Early Strip's is.
         // ... and antiflicker=1: it takes VIDEO > Anti-Flicker (sky 0x45) while
         // it runs. The last bit of the sixteen free.
         static constexpr uint16_t kAirFeatAntiFlicker = 0x8000;

@@ -404,10 +404,10 @@ bool VideoOut::nal(const uint8_t* nal, size_t len, uint64_t recv_us, SliceHeader
                 au_times_.reset();
                 // Carry the air capture stamp even when the radio-clock
                 // capture (frame_cap_us) is unmeasured or CTB geometry
-                // is unknown: LSQ-4S and the camera-lock anchor need
-                // cap_air_us alone, and gating it on frame_cap_us
-                // starved both forever (run 32 log: lsq n 0 rejected 0,
-                // camlock waiting for pictures, trim frozen) whenever
+                // is unknown: the capture anchor needs cap_air_us
+                // alone, and gating it on frame_cap_us starved it
+                // forever (run 32 log: lsq n 0 rejected 0, trim
+                // frozen) whenever
                 // the frame clock was unverified. Slice row timing
                 // still requires frame_cap_us (note_slice / joiner).
                 if ((pt.frame_cap_us || pt.cap_us) && pt.height) {

@@ -90,7 +90,8 @@ class AscentExportWriter {
     AscentExportWriter() = default;
     AscentExportWriter(const AscentExportWriter &) = delete;
     AscentExportWriter &operator=(const AscentExportWriter &) = delete;
-    // bitrate: export/combine keep their 8 Mbit/s default.
+    // bitrate: export/combine keep their 8 Mbit/s; a caller
+    // recording the showing picture passes its own.
     void init(const char *node, const char *path, int w, int h, unsigned fps,
               int bitrate = 8000000) {
         fd = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);

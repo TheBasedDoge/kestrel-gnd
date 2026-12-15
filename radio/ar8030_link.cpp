@@ -179,9 +179,9 @@ void Ar8030Link::apply(const radio::Command& c) {
         if (codec_clock_air.load() == 500)
             printf("ar8030: codec clock air 500 LOUD: Early Strip stale-row floor rises (fixed 65%% margin assumed; judge forced submits/seam)\n");
         if (codec_clock_goggle.load() == 600)
-            printf("ar8030: codec clock goggle 600 BENCH LOUD: bench before flight, no BUFFER, kill black/noise/thermal/late worsen; air 600 stays refused\n");
+            printf("ar8030: codec clock goggle 600 BENCH LOUD: bench before flight, kill black/noise/thermal/late worsen; air 600 stays refused\n");
         else if (codec_clock_goggle.load() == 500)
-            printf("ar8030: codec clock goggle 500 LOUD: enclosed thermal + BUFFER core contention; no Early coupling\n");
+            printf("ar8030: codec clock goggle 500 LOUD: enclosed thermal + core contention; no Early coupling\n");
         if (was_air == 500 && codec_clock_air.load() == 0)
             printf("ar8030: codec clock air DEFAULT: kernel restores bootloader sel/div on 0 - verify air record/register\n");
         if (was_goggle > 0 && codec_clock_goggle.load() == 0)
