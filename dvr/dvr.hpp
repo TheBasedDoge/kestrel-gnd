@@ -418,7 +418,7 @@ class DvrRecorder : public RecordingTarget {
         int           fps_   = 60;
         DvrFormat     fmt_   = DvrFormat::MP4;
         std::atomic<bool>* stop_ = nullptr;
-        std::string   dir_   = "/media/dvr";
+        std::string   dir_   = "/mnt/sd/fpvos/recordings";
         bool          configured_ = false;
         int           fw_ = 1920, fh_ = 1080;  // frame size handed to the muxer
         std::atomic<bool> screen_{false};      // record the screen, not the FPV stream

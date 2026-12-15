@@ -12,7 +12,7 @@ constexpr bool kDvrScreenDefault    = true;
 namespace dvr::setting {
 
 // Where the recordings go (the recordings partition, made on first boot).
-inline constexpr Setting<std::string> dvr_dir{"dvr_dir", "/media/dvr"};
+inline constexpr Setting<std::string> dvr_dir{"dvr_dir", "/mnt/sd/fpvos/recordings"};
 // DVR > Source: the screen (true) or the FPV stream.
 inline constexpr Setting<bool> dvr_screen{"dvr_screen", kDvrScreenDefault};
 // DVR > Stream Mode: a whole-picture recording (false, the default) or one

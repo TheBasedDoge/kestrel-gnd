@@ -235,7 +235,7 @@ void set_enabled(bool on) {
     struct stat st, parent;
     if (stat(log_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
         stat((log_dir + "/..").c_str(), &parent) != 0 || parent.st_dev == st.st_dev) {
-        printf("sd-log: %s is not a mounted recordings partition - the log stays in RAM only\n", log_dir.c_str());
+        printf("sd-log: WARNING %s is not a mounted recordings partition - SD LOG NOT WRITING, RAM only, check card mount\n", log_dir.c_str());
         return;
     }
     size_t rotated = 0;

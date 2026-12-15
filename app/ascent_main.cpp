@@ -252,7 +252,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // driven standard. Codec Clock kept: 500 honoured loud,
         // 600/300/400 -> DEFAULT loud. Phase dial session-only.
         int session_phase_ms = 0;
-        int session_late_pct = 0;  // run 90 session-only, never persisted armed
+        int session_late_pct = 0;  // run101: persisted, restored at startup
         {
             prune88::Stored s;
             s.early_strip_frac=settings.get(radio::setting::ar8030_early_strip_frac);
@@ -342,6 +342,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
         o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
+        if(settings.get(dvr::setting::dvr_dir)=="/media/dvr"){
+            // Run101: card auto-mounts /mnt/sd on ar9311 boards;
+            // /media/dvr never exists there, SD log silently RAM.
+            settings.set(dvr::setting::dvr_dir,std::string("/mnt/sd/fpvos/recordings"));
+            settings.flush();
+            printf("sd-log: dvr_dir /media/dvr migrated to /mnt/sd/fpvos/recordings loud (run101)\n");}
         sd_log::init(settings.get(dvr::setting::dvr_dir));
         sd_log::set_enabled(settings.get(hud::setting::hud_debug));
         printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
@@ -423,10 +429,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // default 0 every power cycle; persisted dial tombstone-
         // rewritten above. Escape-zone extremes labelled in menu.
         receiver.screen->set_phase_target_ms(session_phase_ms);
-        {const int stored=settings.get(display::setting::late_target_pct);
-         if(stored!=0){settings.set(display::setting::late_target_pct,0);settings.flush();
-           printf("display: late target stored %d%% - session-only gated arm, rewritten OFF loud (run 90)\n",stored);}}
-        receiver.screen->set_late_target_pct(0);
+        {int stored=settings.get(display::setting::late_target_pct);
+         if(stored!=0 && stored!=1 && stored!=2 && stored!=5){
+           printf("display: late target stored %d%% invalid - rewritten OFF loud\n",stored);
+           stored=0; settings.set(display::setting::late_target_pct,0); settings.flush();}
+         session_late_pct=stored;
+         receiver.screen->set_late_target_pct(stored);
+         printf("display: late target restored %d%% persisted (run101, HUD row shows armed)\n",stored);}
         // Estimator: CURRENT only (LSQ deleted run 87).
         // estimator_mode key scrubbed above; CURRENT is the only estimator.
         // Tear Fallback (saved setting, default ON = today):
@@ -721,7 +730,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             if(id=="late_target") {
                 if(value != 0 && value != 1 && value != 2 && value != 5)
-                    throw std::runtime_error("Late target is OFF, 1%, 2% or 5% (run 90 gated, session-only)");
+                    throw std::runtime_error("Late target is OFF, 1%, 2% or 5% (persisted)");
                 session_late_pct = value;
                 if(value != 0 && session_phase_ms != 0) {
                     session_phase_ms = 0;
@@ -729,6 +738,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     printf("display: late target armed %d%% - manual Phase forced 0 loud, mutually exclusive (run 90)\n", value);
                 }
                 receiver.screen->set_late_target_pct(value);
+                settings.set(display::setting::late_target_pct,value);
+                settings.flush();
                 // Run99: toast claims RUNNING only after verifying
                 // the controller actually consumed the command.
                 const int running = receiver.screen->late_target_pct();
@@ -739,7 +750,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                         std::to_string(running) +
                         "% - WIRING FAULT, check log";
                 return std::string(value == 0 ? "Late target OFF RUNNING - offset step noted at composition"
-                    : "Late target " + std::to_string(value) + "% ARMED RUNNING session-only residual-quantile, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
+                    : "Late target " + std::to_string(value) + "% ARMED RUNNING persisted residual-quantile, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
             }
             if(id=="phase_target") {
                 if(value < display::kPhaseTargetMinMs || value > display::kPhaseTargetMaxMs)
@@ -747,6 +758,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 if(value != 0 && session_late_pct != 0) {
                     session_late_pct = 0;
                     receiver.screen->set_late_target_pct(0);
+                    settings.set(display::setting::late_target_pct,0);
+                    settings.flush();
                     printf("display: manual Phase touched - late target DISARMED loud, offset step noted (run96)\n");
                 }
                 session_phase_ms = value;  // session-only, never persisted (run 88)
@@ -1118,7 +1131,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),

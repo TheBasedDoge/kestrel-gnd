@@ -222,6 +222,11 @@ int main() {
               "codec changed while held one reset");
 #ifdef KESTREL_SOURCE_DIR
         const std::string asc = slurp("app/ascent_main.cpp");
+        CHECK(contains(asc, "late target restored") &&
+              !contains(asc, "session-only gated arm"),
+              "late target persisted and restored");
+        CHECK(contains(asc, "/mnt/sd/fpvos/recordings"),
+              "dvr_dir migrated to card mount");
         CHECK(contains(asc, "assumed constant - no config reset"),
               "landing same-value log line present");
         CHECK(!contains(asc, "capability landed - config reset"),
