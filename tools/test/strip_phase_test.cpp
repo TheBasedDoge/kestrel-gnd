@@ -120,6 +120,44 @@ int main() {
         CHECK(NEAR(bi.summary(0).p05, -4000));
         CHECK(NEAR(bi.summary(0).p95, 4000));
     }
+    // Early Strip range vs the +16.7 ms late_fraction cap:
+    // phase0 14/16.6 ms is normal (no boundary unwrap, valid),
+    // so Early medians reach add_strip unclamped; phase0 past
+    // one refresh still unwraps as boundary. A later strip at
+    // +18 ms (inside the +-20 ms validity band, past the cap)
+    // is judged true here and counted by strip_clamp_hi
+    // downstream - loud, not refused or silently piled.
+    // +21 ms is refused invalid. No strip_phase change needed.
+    {
+        const uint32_t r0[1] = {0};
+        for (int64_t want : {14000, 16600}) {
+            display::StripPhaseStats e;
+            const uint64_t dd[1] = {uint64_t(int64_t(V) - want)};
+            const auto pic = e.add_picture(V, r0, dd, 1, 1080, 1080, row_us);
+            CHECK(pic.judged && !pic.boundary && e.boundary_pics == 0);
+            CHECK(NEAR(pic.phase_us[0], double(want)));
+        }
+        display::StripPhaseStats over;
+        const uint64_t dd_over[1] = {uint64_t(int64_t(V) - 17000)};
+        const auto pic_over =
+            over.add_picture(V, r0, dd_over, 1, 1080, 1080, row_us);
+        CHECK(pic_over.boundary && over.boundary_pics == 1);
+        CHECK(pic_over.phase_us[0] > 300 && pic_over.phase_us[0] < 400);
+
+        const uint32_t r03[2] = {0, 816};
+        const uint64_t reach3 =
+            display::beam_reach_us(V, 816, 1080, 1080, row_us);
+        display::StripPhaseStats late3;
+        const uint64_t dd3[2] = {V - 14000, reach3 - 18000};
+        const auto pic3 =
+            late3.add_picture(V, r03, dd3, 2, 1080, 1080, row_us);
+        CHECK(pic3.judged && !pic3.boundary && pic3.have[1]);
+        CHECK(NEAR(pic3.phase_us[1], 18000));
+        const uint64_t dd3bad[2] = {V - 14000, reach3 - 21000};
+        const auto pic3bad =
+            late3.add_picture(V, r03, dd3bad, 2, 1080, 1080, row_us);
+        CHECK(pic3bad.judged && !pic3bad.have[1] && late3.invalid == 1);
+    }
     if (fails) { std::printf("%d failures\n", fails); return 1; }
     std::printf("strip_phase_test: all pass\n");
     return 0;

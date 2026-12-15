@@ -52,9 +52,23 @@ namespace display {
 
 struct LateFraction {
     static constexpr double kBinLoUs = -14000.0;
-    static constexpr double kBinHiUs = 10000.0;
+    // Cap = one frame period (Early Strip measurement, Alex
+    // 2026-12-15): raising Early percent shifts strip phase
+    // medians into 11-14 ms, which the old +10 ms cap piled
+    // into the top bin, so the phase cost of an Early change
+    // was unmeasurable ground-side. This measures phase shift
+    // only - it is NOT a stale-row/seam safety detector; tear
+    // mitigation stays manual (raise Early if seen). Bin lo
+    // and width unchanged, so every phase < +10 ms lands in
+    // exactly its old bin and Late pricing there is identical;
+    // phases in [10, 16.7) ms now measure true instead of
+    // piling at ~9.95 ms (priced level follows the true
+    // median; residual jitter quantile unchanged in shape).
+    static constexpr double kBinHiUs = 16700.0;
     static constexpr double kBinWidthUs = 100.0;
-    static constexpr int kBins = 240;  // (hi-lo)/width
+    static constexpr int kBins = 307;  // (hi-lo)/width
+    static_assert(kBinHiUs - kBinLoUs == kBins * kBinWidthUs,
+                  "histogram grid must tile [lo, hi) exactly");
     static constexpr int kBuckets = 64;  // per-second ring, >60 s
     static constexpr double kCandidates[4] = {0.01, 0.02, 0.05, 0.10};
     static constexpr double kOffsetClampLoUs = -4000.0;
@@ -102,8 +116,12 @@ struct LateFraction {
         Bucket& b = bucket_for(t_s);
         if (!have) { ++b.strip_missing; return; }
         int bin = int((phase_us - kBinLoUs) / kBinWidthUs);
-        if (bin < 0) bin = 0;
-        if (bin >= kBins) bin = kBins - 1;
+        // Saturation is loud, never a silent clamp: counted
+        // like add_adopted's clamp_lo/clamp_hi (cumulative,
+        // not cleared by segment_reset). strip_clamp_hi > 0
+        // means phase >= +16.7 ms piled into the top bin.
+        if (bin < 0) { bin = 0; ++strip_clamp_lo_; }
+        if (bin >= kBins) { bin = kBins - 1; ++strip_clamp_hi_; }
         ++b.strip_hist[bin]; ++b.strip_n;
         if (strip >= 0 && strip < 4) {
             ++b.strip_hist_by[strip][bin]; ++b.strip_n_by[strip];
@@ -156,6 +174,11 @@ struct LateFraction {
     ResetReason last_reset() const { return last_reset_; }
     unsigned clamp_lo() const { return clamp_lo_; }
     unsigned clamp_hi() const { return clamp_hi_; }
+    // Per-strip counterparts (add_strip): coordinator logs
+    // these beside clamp_lo/clamp_hi so >16.7 ms saturation
+    // is visible in the log, not inferred from a piled median.
+    unsigned strip_clamp_lo() const { return strip_clamp_lo_; }
+    unsigned strip_clamp_hi() const { return strip_clamp_hi_; }
 
     struct Window {
         bool valid = false;
@@ -488,6 +511,7 @@ struct LateFraction {
     unsigned resets_ = 0;
     ResetReason last_reset_ = ResetReason::Link;
     unsigned clamp_lo_ = 0, clamp_hi_ = 0;
+    unsigned strip_clamp_lo_ = 0, strip_clamp_hi_ = 0;
     double applied_us_[4] = {};
     double deadband_us_[4] = {};
     unsigned clamp_hits_[4] = {};

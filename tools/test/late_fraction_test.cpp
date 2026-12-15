@@ -26,6 +26,25 @@ void feed(display::LateFraction& lf, double t0, double dur_s,
         else lf.add_adopted(t, nd(rng), false);
     }
 }
+// Deterministic per-strip population: strip medians med[4],
+// common jitter ((i%11)-5)*100 us, worst = min strip. Expected
+// readouts below are bin-interpolated values worked out from
+// the grid (median reads med+50: samples sit on bin edges).
+void feed_strips(display::LateFraction& lf, const double med[4],
+                 double lock_offset_us) {
+    for (int sec = 0; sec <= 36; ++sec)
+        lf.add_lock_offset(sec + 0.5, lock_offset_us);
+    for (int i = 0; i < 2200; ++i) {
+        const double t = i / 60.0;
+        const double j = ((i % 11) - 5) * 100.0;
+        double worst = 1e18;
+        for (int si = 0; si < 4; ++si) {
+            lf.add_strip(t, med[si] + j, true, si);
+            if (med[si] + j < worst) worst = med[si] + j;
+        }
+        lf.add_adopted(t, worst, false);
+    }
+}
 }  // namespace
 
 int main() {
@@ -161,6 +180,123 @@ int main() {
         const auto w = lf.window(120, 60);
         CHECK(w.valid && w.late_frac < 0.01,
               "post-jump frac %.3f clean", w.late_frac);
+    }
+
+    // Early Strip cap +10 -> +16.7 ms (frame period): grid
+    // tiles exactly, width unchanged.
+    CHECK(LateFraction::kBinHiUs == 16700.0 &&
+              LateFraction::kBinWidthUs == 100.0 &&
+              LateFraction::kBins == 307 &&
+              LateFraction::kBinHiUs - LateFraction::kBinLoUs ==
+                  LateFraction::kBins * LateFraction::kBinWidthUs,
+          "grid hi %.0f bins %d", LateFraction::kBinHiUs,
+          LateFraction::kBins);
+
+    // (a) Equivalence below the old cap: medians 6/4.5/3/2 ms,
+    // every phase < +10 ms. Bin lo/width unchanged and the new
+    // bins stay empty, so medians/quantiles/residual pricing
+    // are exactly the old-grid values asserted here.
+    {
+        LateFraction lf;
+        const double med[4] = {6000, 4500, 3000, 2000};
+        feed_strips(lf, med, 0);
+        const auto w = lf.window(37, 60);
+        CHECK(w.valid && w.worst_strip == 3, "equiv valid/worst");
+        for (int si = 0; si < 4; ++si)
+            CHECK(std::fabs(w.strip_median_by_us[si] - (med[si] + 50)) < 1,
+                  "equiv median[%d] %.0f", si, w.strip_median_by_us[si]);
+        CHECK(std::fabs(w.median_worst_us - 2050) < 1 &&
+                  std::fabs(w.priced_level_us - 2050) < 1,
+              "equiv median_worst/priced %.0f/%.0f",
+              w.median_worst_us, w.priced_level_us);
+        CHECK(std::fabs(w.residual_quantile_us[0] - (-589)) < 1 &&
+                  std::fabs(w.residual_raw_offset_us[0] - (-1461)) < 1,
+              "equiv residual q/raw %.0f/%.0f",
+              w.residual_quantile_us[0], w.residual_raw_offset_us[0]);
+        CHECK(std::fabs(w.strip_quantile_us[0] - 1544) < 1 &&
+                  std::fabs(w.raw_offset_us[0] - (-1511)) < 1,
+              "equiv strip_q/raw %.0f/%.0f",
+              w.strip_quantile_us[0], w.raw_offset_us[0]);
+        CHECK(lf.clamp_hi() == 0 && lf.strip_clamp_hi() == 0 &&
+                  lf.clamp_lo() == 0 && lf.strip_clamp_lo() == 0,
+              "equiv no clamps");
+    }
+
+    // (b)+(c) Saturated Early case: medians 14/13/12/11 ms.
+    // Old cap piled all four medians at 9950 and compressed
+    // the residual quantile to ~-99; now medians read true,
+    // residual jitter quantile is the same -589 as the
+    // unsaturated case above (same jitter), and the invariant
+    // sum priced+residual_q tracks the true strip 1% quantile
+    // (within one bin). Raw stays at the -4 ms clamp either
+    // way at lock offset 0 - no extra demand beyond the clamp.
+    double saturated_sum = 0;
+    {
+        LateFraction lf;
+        const double med[4] = {14000, 13000, 12000, 11000};
+        feed_strips(lf, med, 0);
+        const auto w = lf.window(37, 60);
+        for (int si = 0; si < 4; ++si)
+            CHECK(std::fabs(w.strip_median_by_us[si] - (med[si] + 50)) < 1,
+                  "sat median[%d] %.0f true, not 9950 pile", si,
+                  w.strip_median_by_us[si]);
+        CHECK(std::fabs(w.median_worst_us - 11050) < 1 &&
+                  std::fabs(w.priced_level_us - 11050) < 1,
+              "sat median_worst/priced %.0f/%.0f",
+              w.median_worst_us, w.priced_level_us);
+        CHECK(std::fabs(w.residual_quantile_us[0] - (-589)) < 1,
+              "sat residual q %.0f = unsaturated jitter",
+              w.residual_quantile_us[0]);
+        saturated_sum = w.priced_level_us + w.residual_quantile_us[0];
+        CHECK(std::fabs(saturated_sum - w.strip_quantile_us[0]) < 100,
+              "invariant sum %.0f vs strip 1%% q %.0f",
+              saturated_sum, w.strip_quantile_us[0]);
+        CHECK(w.residual_raw_offset_us[0] == -4000 &&
+                  w.strip_raw_offset_us[0] == -4000 &&
+                  w.raw_offset_us[0] == -4000,
+              "sat raw at -4ms clamp as before");
+        CHECK(lf.clamp_hi() == 0 && lf.strip_clamp_hi() == 0,
+              "sat 11-14ms medians no longer clamp");
+    }
+
+    // (c) Documented pricing change: saturated medians with
+    // the lock parked +8 ms high. Priced level now uses the
+    // true worst median (11050-8000=3050; old capped grid
+    // priced 9950-8000=1950, raw -1851). Invariant: priced +
+    // residual_q + lock offset = same saturated sum as above.
+    {
+        LateFraction lf;
+        const double med[4] = {14000, 13000, 12000, 11000};
+        feed_strips(lf, med, 8000);
+        const auto w = lf.window(37, 60);
+        CHECK(std::fabs(w.priced_level_us - 3050) < 1 &&
+                  std::fabs(w.residual_raw_offset_us[0] - (-2461)) < 1,
+              "sat+lock priced/raw %.0f/%.0f (old capped 1950/-1851)",
+              w.priced_level_us, w.residual_raw_offset_us[0]);
+        CHECK(std::fabs(w.priced_level_us + w.residual_quantile_us[0] +
+                        8000 - saturated_sum) < 1,
+              "invariant sum holds under lock offset");
+    }
+
+    // Clamp counting boundary: strip_clamp_hi counts only
+    // phase >= +16.7 ms (11-14 ms Early medians never do);
+    // 16699 measures, 16700 piles and counts. Same boundary
+    // for worst-phase clamp_hi; strip_clamp_lo mirrors it.
+    {
+        LateFraction lf;
+        lf.add_strip(0, 16699, true, 0);
+        lf.add_strip(0, 14000, true, 1);
+        CHECK(lf.strip_clamp_hi() == 0, "16699/14000 no strip clamp");
+        lf.add_strip(0, 16700, true, 0);
+        lf.add_strip(0, 20000, true, 2);
+        lf.add_strip(0, -20000, true, 3);
+        CHECK(lf.strip_clamp_hi() == 2 && lf.strip_clamp_lo() == 1,
+              "strip clamps hi %u lo %u", lf.strip_clamp_hi(),
+              lf.strip_clamp_lo());
+        lf.add_adopted(0, 16699, false);
+        CHECK(lf.clamp_hi() == 0, "adopted 16699 no clamp");
+        lf.add_adopted(0, 16700, false);
+        CHECK(lf.clamp_hi() == 1, "adopted 16700 clamps");
     }
 
     if (failures) std::printf("%d failures\n", failures);
