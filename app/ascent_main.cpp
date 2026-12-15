@@ -410,6 +410,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             void request_flush() override {screen->request_flush();decoded_pts=0;}
             bool front_tear() const override {return screen->front_tear();}
             std::weak_ptr<void> front_owner() const override {return screen->front_owner();}
+            hal::TearHoldDecision tear_hold(const hal::TearHoldQuery& q) const override {return screen->tear_hold(q);}
         };
         auto receiver = platform::make_software_receiver(o.platform, codec, &stop);
         // Beam racing (saved setting: 0 off, 1 gated, 2 tear).

@@ -10,6 +10,7 @@
 #include "base/bus.hpp"
 #include "base/slice_times.hpp"
 #include "hal/picture.hpp"
+#include "hal/tear_hold.hpp"
 
 namespace hal {
 
@@ -28,6 +29,10 @@ public:
     // (OFF/gated/degraded). Queried per picture by the joiner.
     virtual bool front_tear() const { return false; }
     virtual std::weak_ptr<void> front_owner() const { return {}; }
+    // One-strip hold (run105, hal/tear_hold.hpp): the joiner asks
+    // before feeding the last strip of a front-buffer picture;
+    // release_us 0 = feed now (every guard fail-opens there).
+    virtual TearHoldDecision tear_hold(const TearHoldQuery&) const { return {}; }
 };
 
 // The screen a hardware decoder decodes for: the DRM device its buffers are

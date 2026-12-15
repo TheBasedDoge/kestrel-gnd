@@ -65,6 +65,25 @@ inline uint64_t commit_vblank_for_us(uint64_t last_vblank_us, uint64_t frame_us,
     return next;
 }
 
+// Next grid vblank, no commit cliff: the beam's own schedule,
+// for consumers that release at vblank itself (run105 tear hold).
+// commit_vblank_for_period_us adds the cliff because a commit
+// made inside it lands a refresh later; a release at vblank
+// must not roll a whole period. Same anchor-age cap.
+inline double next_vblank_period_us(double last_vblank_us,
+                                   double period_us, uint64_t now_us) {
+    // Double anchor end-to-end: flooring a fractional-period grid
+    // point to integer us each adopt discards ~0.5 us at 60 Hz,
+    // a cumulative 30 us/s phantom drift (run105 review).
+    if (!(last_vblank_us > 0) || !(period_us > 0) ||
+        double(now_us) < last_vblank_us ||
+        double(now_us) - last_vblank_us > 1000000)
+        return 0;
+    return last_vblank_us +
+           (std::floor((double(now_us) - last_vblank_us) / period_us) + 1.0) *
+               period_us;
+}
+
 // Beam racing: when the scan-out reaches a picture row, for the early
 // gate (ar9311_screen.cpp's early_safe). The row is the source's (the last
 // strip's first row); the beam scans panel rows, and the scaler stretches

@@ -141,6 +141,19 @@ private:
         // When the rest of the picture should be decoded (CLOCK_MONOTONIC
         // us, UINT64_MAX = unknown): the screen's beam gate reads it.
         std::shared_ptr<std::atomic<uint64_t>> bottom_eta;
+        // Per-strip hold (run105): strip k's packet held at feed
+        // until hold_release_us[k] (0 = none), independently per
+        // strip; its queued bit is the reservation so no take
+        // path retakes this slot. hold_mask = strips held or fed
+        // and not yet captured. hold_us is the last strip's hold
+        // duration (span sample honesty); hold_fed_release_us[k]
+        // + reach-first give the held strip's phase at capture.
+        uint64_t hold_release_us[kMax] = {}, hold_since_us[kMax] = {};
+        uint64_t hold_deadline_us[kMax] = {};  // release + period
+        uint64_t hold_fed_release_us[kMax] = {};
+        double hold_reach_first_us[kMax] = {};
+        uint64_t hold_us = 0;
+        unsigned hold_mask = 0;
         timing_stats t[kMax]{};
         uint64_t done_us[kMax] = {};
     };
@@ -168,7 +181,7 @@ private:
     void emit_early(Slot& s, uint64_t now);
     void retire_before(int64_t pic);
     int slot_for(int64_t pic, int k);
-    bool slot_free(const Slot& s) const { return s.pic < 0 && !s.queued && s.owner && s.owner.use_count() == 1; }
+    bool slot_free(const Slot& s) const { return s.pic < 0 && !s.queued && !s.hold_mask && s.owner && s.owner.use_count() == 1; }
     void wake();
     void log_stats();
 
@@ -213,6 +226,21 @@ private:
     // packets dropped upstream.
     unsigned long incomplete_slot_ = 0, incomplete_error_ = 0,
                   incomplete_retire_ = 0, incomplete_dropped_ = 0;
+    // Per-strip hold window counters (run105, log_stats): holds
+    // per strip, held phase min per strip (reach-first - done,
+    // negative = tore in next refresh), split sum keeps the
+    // excursion visible after holds move measured margin back.
+    unsigned long hold_count_[kMax] = {};
+    double hold_phase_min_us_[kMax] = {1e18, 1e18, 1e18, 1e18};
+    unsigned long hold_displaced_ = 0, hold_early_ = 0,
+                  hold_refused_next_ = 0, hold_expired_ = 0,
+                  hold_refused_stale_ = 0, hold_blocked_ = 0;
+    uint64_t hold_late_max_us_ = 0, hold_deadline_joiner_us_ = 0;
+    int64_t hold_blocked_pic_ = -1;
+    uint64_t last_reap_ewma_us_ = 0;  // measured last-strip flight->reap
+    int64_t hold_pic_ = -1;  // picture with held strips pending
+    double hold_split_sum_ = 0;
+    int64_t hold_displaced_pic_ = -1;
     // The stagger between the first and last strip's decode, for the next
     // picture's early ETA (an EWMA over finished pictures).
     uint64_t span_ewma_us_ = 0;

@@ -350,6 +350,13 @@ class Ar9311Screen final : public PlaneScreen {
     // the mode-change log line and beam state reads tear-front.
     std::weak_ptr<void> front_owner_;  // under mutex_
     std::atomic<uint64_t> front_shown_{0};
+    // One-strip hold snapshot (run105): last real flip vblank +
+    // trim-derived period, published by the screen thread on
+    // flip, read by the strips thread in tear_hold(). Same
+    // anchor margin judging uses; stale >1 s fail-opens both.
+    std::atomic<double> vblank_anchor_us_{0};
+    bool reseed_flip_ = false;  // run thread: force a flip to re-anchor
+    std::atomic<double> period_snapshot_us_{0};
     double front_tick_vblank_ = 0;  // run thread: predicted tick owed (no flips in front mode)
     // Degraded mode: when torn or refused pictures exceed the rolling 1 s
     // budget (see clock_lock_tick), racing is suspended for 30 s and the
@@ -1866,8 +1873,23 @@ class Ar9311Screen final : public PlaneScreen {
     // Predicted vblank on the ACTUAL trim-derived period grid
     // (run 87), double us; 0 without a fresh real flip anchor.
     double vblank_for(uint64_t now) const {
-        return display::commit_vblank_for_period_us(
+        const double v = display::commit_vblank_for_period_us(
             last_vblank_us_, panel_period_now(now), now);
+        if (v) return v;
+        // TEAR anchor chain (run105): real flip anchor fossilised
+        // (>1 s, front mode makes no flips); fall back to the
+        // predicted grid point published at each front adopt.
+        // Drift bounded by period-estimate error integrated step
+        // by step; a real flip re-anchors. Stall still returns 0
+        // via the chain anchor's own age cap in the helper.
+        const double anchor = vblank_anchor_us_.load();
+        const double period = period_snapshot_us_.load();
+        if (!anchor || !(period > 0)) return 0;
+        const double next =
+            display::next_vblank_period_us(anchor, period, now);
+        if (!next) return 0;
+        return next - double(now) < double(display::kCommitCliffUs)
+                   ? next + period : next;
     }
     // Old nominal-grid prediction, dual-log comparison only.
     double vblank_for_old_grid(uint64_t now) const {
@@ -1951,6 +1973,8 @@ class Ar9311Screen final : public PlaneScreen {
                     const uint64_t at_us = uint64_t(vblank->tv_sec) * 1000000 + vblank->tv_usec;
                     if (ltrace::on()) ltrace::rec(ltrace::kFlipDone, clock_us(), fb, at_us);
                     last_vblank_us_ = at_us;
+                    vblank_anchor_us_.store(at_us);
+                    period_snapshot_us_.store(panel_period_now(at_us));
                     return;
                 }
                 at += e->length;
@@ -2440,6 +2464,26 @@ class Ar9311Screen final : public PlaneScreen {
         std::lock_guard<std::mutex> lock(mutex_);
         return front_tear() ? front_owner_ : std::weak_ptr<void>{};
     }
+    // One-strip hold (run105): screen owns vblank/period/geometry,
+    // joiner owns packet/slot/eta; decision is the pure function.
+    hal::TearHoldDecision tear_hold(const hal::TearHoldQuery& q) const override {
+        if (!front_tear()) return {};
+        const double anchor = vblank_anchor_us_.load();
+        const double period = period_snapshot_us_.load();
+        if (!anchor || !(period > 0) || !vtotal_ ||
+            !display::next_vblank_period_us(anchor, period, q.now_us)) {
+            // Eligible shape but the flip anchor fossilised in
+            // TEAR (no flips, UI commits only): counted loud in
+            // the joiner log, never a silent never-engages.
+            hal::TearHoldDecision d;
+            d.refused_stale_anchor = true;
+            return d;
+        }
+        const double v = display::next_vblank_period_us(anchor, period,
+                                                        q.now_us);
+        return hal::tear_hold_decide(q, v, period, period / double(vtotal_),
+                                     uint32_t(height_), true);
+    }
     uint64_t presented() const override { return presented_.load(); }
     uint64_t overlay_presented() const override { return ui_updates_.load(); }
     void hold_video(bool on) override { hold_video_=on;wake_.notify_all(); }
@@ -2494,6 +2538,22 @@ class Ar9311Screen final : public PlaneScreen {
                     const double v = front_tick_vblank_;
                     front_tick_vblank_ = 0;
                     clock_lock_tick(v, false);  // predicted: cadence only
+                }
+                if (reseed_flip_) {
+                    reseed_flip_ = false;
+                    if (showing.frame) {
+                        Atomic a;
+                        a.plane(primary_, crtc_.id, showing.fb,
+                                source_width, source_height,
+                                width_, height_);
+                        a.plane(overlay_, crtc_.id,
+                                !osd_overlay_.load() || active_ui < 0
+                                    ? 0 : ui_[active_ui].fb,
+                                width_, height_, width_, height_);
+                        a.commit(fd_, DRM_MODE_PAGE_FLIP_EVENT, ++cookie);
+                        wait_flip(cookie, showing.fb);
+                        clock_lock_tick(double(last_vblank_us_), true);
+                    }
                 }
                 std::shared_ptr<DecodedUnit> frame;
                 {
@@ -2719,7 +2779,42 @@ class Ar9311Screen final : public PlaneScreen {
                             latency_samples_.clear(); stats_frames_ = 0; stats_start_ = stamp;
                         }
                         ++presented_;
-                        if (v) front_tick_vblank_ = v;
+                        if (v) {
+                            front_tick_vblank_ = v;
+                            // Per-strip hold anchor chain (run105):
+                            // TEAR makes no flips, so the real-flip
+                            // anchor fossilises and the hold would
+                            // never engage. Publish each adopt's
+                            // predicted vblank as the anchor: the
+                            // chain integrates the trim-derived
+                            // period step by step (~60 Hz), drift
+                            // bounded by period-estimate error
+                            // (20 ppm warn bar = 20 us/s), and a
+                            // real flip overwrites it. Stall >1 s
+                            // still fail-opens via the age cap.
+                            // Store the grid point at/before
+                            // dec_end, not the future vblank:
+                            // helpers refuse now < anchor.
+                            vblank_anchor_us_.store(
+                                v - panel_period_now(frame->dec_end_ts));
+                            period_snapshot_us_.store(
+                                panel_period_now(frame->dec_end_ts));
+                        } else if (vblank_anchor_us_.load() <= 0 ||
+                                   double(frame->dec_end_ts) -
+                                           vblank_anchor_us_.load() >
+                                       1000000) {
+                            // Stall aged out both anchors: force
+                            // one flip next loop pass to reseed
+                            // from a real vblank, or the chain
+                            // (and hold/margin/tick) stays dead
+                            // until an incidental UI commit. Only
+                            // on actual staleness: v==0 also when
+                            // dec_end precedes a fresh anchor
+                            // (picture decoded just before a flip),
+                            // and reseeding there self-perpetuates
+                            // at 60 Hz (run105 review).
+                            reseed_flip_ = true;
+                        }
                         continue;
                     }
                     next_ui = active_ui;

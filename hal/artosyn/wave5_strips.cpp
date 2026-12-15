@@ -305,6 +305,7 @@ void Wave5Strips::teardown(bool for_good, bool exiting) {
     n_ = ov_ = 0;
     clean_ = false;
     newest_ = -1;
+    hold_pic_ = -1;
     alloc_since_us_ = 0;
     if (for_good && active_) {
         active_ = false;
@@ -673,13 +674,39 @@ int Wave5Strips::slot_for(int64_t pic, int k) {
     // The air unit counting from 0 again (its kestrel-air started again).
     if (newest_ >= 0 && pic + 64 < newest_) newest_ = -1;
     for (size_t i = 0; i < slot_.size(); i++)
-        if (slot_[i].pic == pic && !((slot_[i].queued | slot_[i].got) & bit)) return (int)i;
+        if (slot_[i].pic == pic &&
+            (!((slot_[i].queued | slot_[i].got) & bit) ||
+             (k >= 1 && slot_[i].hold_release_us[k])))
+            return (int)i;
+    // One-strip hold displacement (run105): a newer picture that
+    // cannot take the front slot because the held last strip has
+    // it reserved/in flight goes to a back buffer. Counted once
+    // per picture; the bench judges the pacing cost.
+    if (out_->front_tear() && pic > newest_ && pic != hold_displaced_pic_) {
+        const std::weak_ptr<void> front = out_->front_owner();
+        if (!front.expired())
+            for (const Slot& s : slot_)
+                if (s.pic >= 0 && s.pic < pic &&
+                    s.hold_mask && s.owner &&
+                    !s.owner.owner_before(front) &&
+                    !front.owner_before(s.owner)) {
+                    hold_displaced_++;
+                    hold_displaced_pic_ = pic;
+                    break;
+                }
+    }
     auto take = [&](size_t i) {
         Slot& s = slot_[i];
         s.pic = pic;
         s.got = 0;
         s.early_sent = false;
         s.bottom_eta.reset();
+        for (int j = 0; j < kMax; j++)
+            s.hold_release_us[j] = s.hold_since_us[j] =
+                s.hold_deadline_us[j] = s.hold_fed_release_us[j] = 0;
+        for (double& r : s.hold_reach_first_us) r = 0;
+        s.hold_us = 0;
+        s.hold_mask = 0;
         // Too late to be shown (a newer picture is): decoded all the same,
         // the decoder needs it for the strips after it.
         s.given_up = pic <= newest_;
@@ -698,7 +725,8 @@ int Wave5Strips::slot_for(int64_t pic, int k) {
         if (!front.expired())
             for (size_t i = 0; i < slot_.size(); i++) {
                 Slot& s = slot_[i];
-                if (!s.queued && s.owner && !s.owner.owner_before(front) &&
+                if (!s.queued && !s.hold_mask && s.owner &&
+                    !s.owner.owner_before(front) &&
                     !front.owner_before(s.owner))
                     return take(i);
             }
@@ -708,7 +736,8 @@ int Wave5Strips::slot_for(int64_t pic, int k) {
     int best = -1;
     for (size_t i = 0; i < slot_.size(); i++) {
         const Slot& s = slot_[i];
-        if (s.pic >= 0 && s.pic < pic && !s.queued && s.owner.use_count() == 1 &&
+        if (s.pic >= 0 && s.pic < pic && !s.queued && !s.hold_mask &&
+            s.owner.use_count() == 1 &&
             (best < 0 || s.pic < slot_[best].pic))
             best = (int)i;
     }
@@ -727,6 +756,17 @@ bool Wave5Strips::exact_feed(int k) {
         if (in_[k].packets.empty()) return false;
         pts = in_[k].packets.front().pts;
     }
+    // While a last strip is held/in flight, newer pictures wait
+    // in their queues: feeding them would split them across a
+    // back buffer (displacement) or retire the held picture.
+    // Bounded by the hold deadline sweep in run().
+    if (hold_pic_ >= 0 && pts > hold_pic_) {
+        if (pts != hold_blocked_pic_) {
+            hold_blocked_++;
+            hold_blocked_pic_ = pts;
+        }
+        return false;
+    }
     const int s = slot_for(pts, k);
     if (s < 0) {
         if (d.waiting != pts) {
@@ -736,11 +776,100 @@ bool Wave5Strips::exact_feed(int k) {
         return false;
     }
     d.waiting = -1;
+    // Per-strip hold (run105, hal/tear_hold.hpp): strip k>=1 of a
+    // front-buffer picture that would show rows in the current
+    // refresh is held at feed until vblank, independently per
+    // strip; packet stays queue front, queued bit reserves slot.
+    // Release early - feed now - if the next picture's strip k
+    // queues behind it, TEAR stops live, or picture given up.
+    const uint64_t eta_us = 3600 + (dev_[k].coded > 264
+                                        ? (dev_[k].coded - 264) * 6 : 0);
+    if (k >= 1 && n_ >= 2 && slot_[s].pic == pts) {
+        Slot& sl = slot_[s];
+        const uint64_t now = get_time_us();
+        if (sl.hold_release_us[k]) {
+            size_t queued_packets;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                queued_packets = in_[k].packets.size();
+            }
+            if (now < sl.hold_release_us[k] && queued_packets <= 1 &&
+                !sl.given_up && out_->front_tear())
+                return false;  // still held; run() polls to release
+            if (now < sl.hold_release_us[k]) hold_early_++;
+            else if (now - sl.hold_release_us[k] > hold_late_max_us_)
+                hold_late_max_us_ = now - sl.hold_release_us[k];
+            if (k == n_ - 1)
+                sl.hold_us = now > sl.hold_since_us[k]
+                                 ? now - sl.hold_since_us[k] : 0;
+            sl.hold_fed_release_us[k] = sl.hold_release_us[k];
+            sl.hold_release_us[k] = 0;
+            sl.hold_since_us[k] = 0;
+        } else if (!sl.given_up && sl.early_sent && out_->front_tear()) {
+            const std::weak_ptr<void> front = out_->front_owner();
+            TearHoldQuery q;
+            q.now_us = now;
+            q.strip0_done_us = sl.done_us[0];
+            q.predicted_done_us = now + eta_us;
+            q.first_row = layout_.origin[k] + uint32_t(ov_);
+            q.last_row = k + 1 < n_
+                             ? layout_.origin[k + 1] + uint32_t(ov_) - 1
+                             : layout_.h - 1;
+            q.source_height = layout_.h;
+            q.strip = k;
+            q.strips = n_;
+            q.front_slot = !front.expired() && sl.owner &&
+                           !sl.owner.owner_before(front) &&
+                           !front.owner_before(sl.owner);
+            // Next picture's strip k already queueing behind:
+            // fail open this strip independently.
+            bool next_queued = false;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                next_queued = in_[k].packets.size() > 1;
+            }
+            const TearHoldDecision hd = out_->tear_hold(q);
+            if (hd.refused_stale_anchor) hold_refused_stale_++;
+            if (hd.release_us && next_queued) hold_refused_next_++;
+            if (hd.release_us && !next_queued) {
+                hold_pic_ = pts;
+                sl.hold_deadline_us[k] =
+                    hd.release_us + uint64_t(hd.period_us);
+                if (sl.hold_deadline_us[k] > hold_deadline_joiner_us_)
+                    hold_deadline_joiner_us_ = sl.hold_deadline_us[k];
+                sl.hold_release_us[k] = hd.release_us;
+                sl.hold_since_us[k] = now;
+                sl.hold_reach_first_us[k] = hd.reach_first_offset_us;
+                sl.hold_mask |= 1u << k;
+                sl.queued |= 1u << k;  // the reservation
+                if (k == n_ - 1 && sl.bottom_eta)
+                    sl.bottom_eta->store(hd.release_us + eta_us);
+                hold_count_[k]++;
+                hold_split_sum_ += hd.split_us;
+                return false;
+            }
+        }
+    }
     Packet p;
     {
         // The radio thread only adds behind it: the same packet.
         std::lock_guard<std::mutex> lk(mtx_);
-        if (in_[k].packets.empty() || in_[k].packets.front().pts != pts) return false;
+        if (in_[k].packets.empty() || in_[k].packets.front().pts != pts) {
+            // Queue cleared under a releasing hold: never wedge
+            // the newer-picture block on a packet that is gone.
+            if (pts == hold_pic_ && k >= 1) {
+                Slot& sl = slot_[s];
+                sl.hold_mask &= ~(1u << k);
+                sl.hold_release_us[k] = 0;
+                sl.queued &= ~(1u << k);
+                if (!sl.given_up) { incomplete_++; incomplete_dropped_++; }
+                sl.given_up = true;
+                if (!sl.queued) sl.pic = -1;
+                if (!sl.hold_mask) hold_pic_ = -1;
+                hold_expired_++;
+            }
+            return false;
+        }
         p = std::move(in_[k].packets.front());
         in_[k].packets.pop_front();
     }
@@ -766,11 +895,8 @@ bool Wave5Strips::exact_feed(int k) {
     // ETA grows by that much past 264 - every geometry shipped before
     // run 63 keeps 3600 exactly. Span EWMA still corrects the early ETA;
     // this is the last-strip-fed refinement only.
-    if (k == n_ - 1 && slot_[s].bottom_eta) {
-        const uint32_t coded = dev_[k].coded;
-        const uint64_t eta = 3600 + (coded > 264 ? (coded - 264) * 6 : 0);
-        slot_[s].bottom_eta->store(get_time_us() + eta);
-    }
+    if (k == n_ - 1 && slot_[s].bottom_eta)
+        slot_[s].bottom_eta->store(get_time_us() + eta_us);
     slot_[s].queued |= 1u << k;
     if (ltrace::on()) {
         ltrace::rec(ltrace::kStripIn, p.timing.decode_start_us, (uint32_t)p.pts,
@@ -886,6 +1012,11 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
     if (ltrace::on()) ltrace::rec(ltrace::kStripOut, now, (uint32_t)pic, (uint64_t)k);
     decodes_++;
     decode_us_ += now - d.flight_us;
+    if (k == n_ - 1 && now >= d.flight_us) {
+        const uint64_t reap = now - d.flight_us;
+        last_reap_ewma_us_ =
+            last_reap_ewma_us_ ? (last_reap_ewma_us_ * 3 + reap) / 4 : reap;
+    }
     if (e2e::log_on() && k >= 0 && k < kMax && now >= d.flight_us)
         reap_[k].add((uint32_t)(now - d.flight_us));
     // Decode Defer shadow (run 68): centre reap (strip 1 at 3+
@@ -913,6 +1044,19 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
     }
     d.flight = -1;
     d.flight_slot = -1;
+    if (pic == hold_pic_ && k >= 1 && k < kMax) {
+        Slot& hs = slot_[index];
+        if (hs.hold_fed_release_us[k] && hs.hold_reach_first_us[k]) {
+            const double phase = double(hs.hold_fed_release_us[k]) +
+                                 hs.hold_reach_first_us[k] - double(now);
+            if (phase < hold_phase_min_us_[k])
+                hold_phase_min_us_[k] = phase;
+            hs.hold_fed_release_us[k] = 0;
+            hs.hold_reach_first_us[k] = 0;
+        }
+        hs.hold_mask &= ~(1u << k);
+        if (!hs.hold_mask) hold_pic_ = -1;
+    }
     last_frame_us_ = now;
     if (error) {
         errors_++;
@@ -933,8 +1077,10 @@ void Wave5Strips::captured(int k, unsigned index, int64_t pic, bool error) {
         // The stagger between the first and last strip's decode, for the
         // next picture's early ETA. Not sampled when strip 0 finished last
         // (out of order): that sample would be 0 and poison the average.
-        if (k != 0 && s.done_us[0] && now >= s.done_us[0]) {
-            const uint64_t span = now - s.done_us[0];
+        if (k != 0 && s.done_us[0] && now >= s.done_us[0] + s.hold_us) {
+            // Held pictures: the hold is not strip stagger, or the
+            // EWMA inflates and the beam gate refuses later ones.
+            const uint64_t span = now - s.done_us[0] - s.hold_us;
             span_ewma_us_ = span_samples_ ? (span_ewma_us_ * 3 + span) / 4 : span;
             ++span_samples_;
         }
@@ -1165,6 +1311,29 @@ void Wave5Strips::log_stats() {
                joined_, n_, incomplete_, incomplete_slot_, incomplete_error_,
                incomplete_retire_, incomplete_dropped_, waits_, errors_, decodes_ ? decode_us_ / 1000.0 / decodes_ : 0.0,
                span_ewma_us_ / 1000.0, (size_t)(max_packet_bytes_.load(std::memory_order_relaxed) / 1024));
+    {
+        unsigned long holds = 0;
+        for (int k = 0; k < kMax; k++) holds += hold_count_[k];
+        if (holds || hold_displaced_ || hold_early_ || hold_refused_next_ ||
+            hold_expired_ || hold_refused_stale_ || hold_blocked_) {
+            auto phase_ms = [&](int k) {
+                return hold_phase_min_us_[k] > 1e17
+                           ? 0.0 : hold_phase_min_us_[k] / 1000.0;
+            };
+            printf("strips: tear hold per strip s1 %lu s2 %lu s3 %lu held to vblank "
+                   "(split mean %.2f ms, held phase min %.2f/%.2f/%.2f ms), "
+                   "%lu displaced, %lu blocked, %lu early releases, "
+                   "refused next/stale %lu/%lu, %lu expired, "
+                   "release late max %.2f ms, last-strip reap %.2f ms\n",
+                   hold_count_[1], hold_count_[2], hold_count_[3],
+                   holds ? hold_split_sum_ / holds / 1000.0 : 0.0,
+                   phase_ms(1), phase_ms(2), phase_ms(3),
+                   hold_displaced_, hold_blocked_, hold_early_,
+                   hold_refused_next_, hold_refused_stale_, hold_expired_,
+                   hold_late_max_us_ / 1000.0,
+                   last_reap_ewma_us_ / 1000.0);
+        }
+    }
     if (loops_ > 100000) {   // ~4 a strip is the norm (2400 at 2 strips): flag a busy loop
         printf("strips: busy - %lu loops in 5 s; woken by packets %lu", loops_, woke_[0]);
         for (int k = 0; k < n_; k++) printf(", strip %d's decoder %lu (events 0x%x)", k, woke_[k + 1], woke_ev_[k + 1]);
@@ -1220,6 +1389,14 @@ void Wave5Strips::log_stats() {
     for (auto& w : woke_) w = 0;
     for (auto& e : woke_ev_) e = 0;
     joined_ = incomplete_ = waits_ = errors_ = decodes_ = 0;
+    for (int k = 0; k < kMax; k++) {
+        hold_count_[k] = 0;
+        hold_phase_min_us_[k] = 1e18;
+    }
+    hold_displaced_ = hold_early_ = hold_blocked_ = 0;
+    hold_refused_next_ = hold_expired_ = hold_refused_stale_ = 0;
+    hold_late_max_us_ = 0;
+    hold_split_sum_ = 0;
     incomplete_slot_ = incomplete_error_ = incomplete_retire_ = incomplete_dropped_ = 0;
     decode_us_ = 0;
     log_us_ = now;
@@ -1313,6 +1490,37 @@ void Wave5Strips::run() {
         if (n_ && slot_.empty()) setup();
         bool exact = n_ > 0 && !slot_.empty();
         for (int k = 0; k < n_ && exact; k++) exact = dev_[k].exact;
+        // Hold expiry: a held packet that never fed by release +
+        // period (queue cleared under it, stall) must not wedge
+        // the slot reservation or the newer-picture block.
+        for (Slot& s : slot_)
+            for (int k = 1; k < n_ && k < kMax; k++)
+                if (s.hold_release_us[k] && s.hold_deadline_us[k] &&
+                    (get_time_us() > s.hold_deadline_us[k] ||
+                     [&] {
+                         std::lock_guard<std::mutex> lk(mtx_);
+                         return in_[k].packets.empty() ||
+                                in_[k].packets.front().pts != s.pic;
+                     }())) {
+                    s.hold_release_us[k] = 0;
+                    s.hold_mask &= ~(1u << k);
+                    s.queued &= ~(1u << k);
+                    if (!s.given_up) { incomplete_++; incomplete_dropped_++; }
+                    s.given_up = true;
+                    if (hold_pic_ == s.pic && !s.hold_mask) hold_pic_ = -1;
+                    if (!s.queued) s.pic = -1;
+                    hold_expired_++;
+                }
+        if (hold_pic_ >= 0 && hold_deadline_joiner_us_ &&
+            get_time_us() > hold_deadline_joiner_us_ &&
+            [&] {
+                for (const Slot& s : slot_)
+                    if (s.pic == hold_pic_ && s.hold_mask) return false;
+                return true;
+            }()) {
+            hold_pic_ = -1;
+            hold_expired_++;
+        }
         // Strips to their decoders once every decoder is past its first
         // picture (which may land in any buffer).
         if (exact)
@@ -1349,13 +1557,25 @@ void Wave5Strips::run() {
             const Dev& d = dev_[k];
             if (d.fd < 0 || !d.cap_on) continue;
             bool held = d.out_busy;
-            for (const Slot& s : slot_) held = held || (s.queued >> k & 1);
+            // The hold reservation bit is software only: no buffer
+            // is queued to that decoder, and polling it returns
+            // POLLERR at once - a busy loop until release.
+            for (const Slot& s : slot_)
+                held = held || ((s.queued >> k & 1) &&
+                                !(k >= 1 && s.hold_release_us[k]));
             if (held || !d.exact) pf[cnt++] = {d.fd, short(POLLIN | POLLPRI), 0};
         }
         int who[kMax + 1] = {0};
         for (int i = 1, k = 0; k < n_; k++)
             if (i < cnt && pf[i].fd == dev_[k].fd) who[i++] = k + 1;
-        poll(pf, cnt, cnt > 1 ? 5 : 2);
+        uint64_t hold_release = 0;
+        for (const Slot& s : slot_)
+            for (int k = 1; k < kMax; k++)
+                if (s.hold_release_us[k] &&
+                    (!hold_release || s.hold_release_us[k] < hold_release))
+                    hold_release = s.hold_release_us[k];
+        poll(pf, cnt,
+             tear_hold_poll_ms(get_time_us(), hold_release, cnt > 1 ? 5 : 2));
         ++loops_;
         for (int i = 0; i < cnt; i++)
             if (pf[i].revents) { ++woke_[who[i]]; woke_ev_[who[i]] |= pf[i].revents; }
