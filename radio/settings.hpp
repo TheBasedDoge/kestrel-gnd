@@ -96,9 +96,10 @@ inline constexpr Setting<int> ar8030_strip_geom{"ar8030_strip_geom", 0};
 inline constexpr Setting<int> ar8030_search_prune{"ar8030_search_prune", 0};
 // VIDEO > Strip Overlap (run 65): rows each strip codes past its
 // joins (0: 16, the default, today exactly; 1: 8 - 48 fewer coded
-// rows a picture at 1080p 4 strips, the last strip moves too; the
-// seam check is the verdict). The overlap rides the packet header,
-// so the joiner is unchanged. A change recreates the air encoder
+// rows a picture at 1080p 4 strips, the last strip moves too; 2: 0;
+// the seam check is the verdict). Persisted across boot (prune88
+// honours valid 0/1/2, invalid rewrites to 0 counted). The overlap
+// rides the packet header, so the joiner is unchanged. A change recreates the air encoder
 // channel. Sent once its info says stripoverlap=1.
 inline constexpr Setting<int> ar8030_strip_overlap{"ar8030_strip_overlap", 0};
 // VIDEO > Chroma QP (run 65): PPS chroma QP offsets (0: CURRENT,
@@ -120,13 +121,11 @@ inline constexpr Setting<int> ar8030_queue_reorder{"ar8030_queue_reorder", 0};
 // bitrate scale, Race untouched). Sent once its info says
 // predict=1 (the air records it for log context only).
 inline constexpr Setting<int> ar8030_predict_mcs{"ar8030_predict_mcs", 0};
-// VIDEO > Byte Cap (run 68, shadow stage): queue-aware
-// per-picture byte cap measurement (0: OFF, the default, today
-// exactly; 1: SHADOW - the air unit logs the would-be scale
-// grid from eff-age at strip 0's ring-put, joined to the
-// picture's bytes/queue realised; no bitrate scale is
-// applied). Actuation profiles are not offered in this build.
-// Sent once its info says bytecap=1. Gate/kill in
+// VIDEO > Byte Cap: queue-aware per-picture byte cap,
+// actuating (0: OFF, the default, today exactly; 1: SOFT -
+// legacy stored 1 reads SOFT; 2: HARD). Diagnostics SHADOW
+// never arms it. Sent once its info says bytecap=1; held loud
+// in the menu until then. Gate/kill in
 // round12/tail-levers.md section 2.
 inline constexpr Setting<int> ar8030_byte_cap{"ar8030_byte_cap", 0};
 // VIDEO > Decode Defer (run 68, shadow stage): ground-only

@@ -50,7 +50,8 @@ int main() {
         s.phase_auto = 1; s.span_target = 1; s.slack_floor_us = 2000;
         s.phase_target_ms = 2; s.front_phase = 1;
         const auto r = resolve(s);
-        CHECK(r.rewrites == 14, "all-nondefault rewrites %d (early+phase honoured)", r.rewrites);
+        CHECK(r.rewrites == 13, "all-nondefault rewrites %d (early+phase+overlap honoured)", r.rewrites);
+        CHECK(r.value.strip_overlap == 1, "overlap 8 honoured across boot");
         CHECK(r.value.phase_target_ms == 2, "phase persisted honoured run101");
         CHECK(r.value.early_strip_frac == 550, "early dial 550 honoured run90");
         CHECK(r.value.loop_filter == 1, "loop filter polarity 0->1");
@@ -94,6 +95,24 @@ int main() {
         // Rollback semantics: run88 resolve equivalent is invalid
         // 1/2/3 -> DEFAULT (documented; enum values are not MHz).
         CHECK(codec_clock_split::migrate(11).state == 1 && codec_clock_split::migrate(1).state == 0, "versioned enum");
+    }
+    // Strip Overlap persisted (contract v1): valid 0/1/2
+    // (16/8/0) honoured with no rewrite; invalid -> 0 with the
+    // rewrite counted, never clamped to 2.
+    {
+        for (int v : {0, 1, 2}) {
+            Stored s; s.strip_overlap = v;
+            const auto r = resolve(s);
+            CHECK(r.value.strip_overlap == v && r.rewrites == 0,
+                  "overlap %d honoured, rewrites %d", v, r.rewrites);
+        }
+        for (int v : {-1, 3, 99}) {
+            Stored s; s.strip_overlap = v;
+            const auto r = resolve(s);
+            CHECK(r.value.strip_overlap == 0 && r.rewrites == 1,
+                  "overlap invalid %d -> 0 counted, got %d/%d", v,
+                  r.value.strip_overlap, r.rewrites);
+        }
     }
     // Invalid/out-of-range deleted values still standardise.
     {

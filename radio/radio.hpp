@@ -177,7 +177,8 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // kestrel-air that says bytecap=1. Sent when
                 // asked (VIDEO > Byte Cap) and when its info
                 // first says it takes it. OFF is today exactly;
-                // SHADOW is log-only, no scale applied.
+                // SOFT/HARD actuate the queue-aware byte cap
+                // (legacy stored 1 = SOFT).
                 CAM_BYTE_CAP,
                 // Ours: the bench binned 960x544 variant, on/off, sky
                 // cmd 0x4e - a kestrel-air that says binned544=1. Sent
@@ -237,11 +238,11 @@ struct State {
     int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal, session-only)
     int strip_geom = 0;            // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
     int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
-    int strip_overlap = 0;         // strip overlap rows (0: 16 today, 1: 8)
+    int strip_overlap = 0;         // strip overlap rows (0: 16 today, 1: 8, 2: 0)
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
     int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
-    int byte_cap = 0;              // byte cap shadow (0 OFF, 1 SHADOW)
+    int byte_cap = 0;              // byte cap (0 OFF, 1 SOFT, 2 HARD; actuating)
     int decode_defer = 0;          // Decode Defer (0 OFF, 1 SHADOW; ground only, no sky cmd)
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only, no sky cmd)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
@@ -295,11 +296,11 @@ struct LoopFilter { int on; };          // HEVC loop filter (1: on/today, 0: off
 struct HtsPoke { int hts; };            // TEMPORARY HTS poke (2240 normal .. 1960, session-only)
 struct StripGeom { int profile; };      // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
 struct SearchPrune { int profile; };    // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
-struct StripOverlap { int profile; };   // strip overlap rows (0: 16 today, 1: 8)
+struct StripOverlap { int profile; };   // strip overlap rows (0: 16 today, 1: 8, 2: 0)
 struct ChromaQp { int profile; };       // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
 struct QueueReorder { int profile; };   // queue reorder shadow (0 OFF, 1 SHADOW)
 struct PredictMcs { int profile; };     // predictive MCS shadow (0 OFF, 1 SHADOW)
-struct ByteCap { int profile; };        // byte cap shadow (0 OFF, 1 SHADOW)
+struct ByteCap { int profile; };        // byte cap (0 OFF, 1 SOFT, 2 HARD; actuating)
 struct DecodeDefer { int mode; };       // Decode Defer (0 OFF, 1 SHADOW; ground only)
 struct E2eTs { int mode; };             // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
 struct Binned544 { int on; };           // the bench binned 960x544 variant (0: off, 1: on)
@@ -401,8 +402,10 @@ inline void normalize(Command& c) {
         // The menu's four profiles only: CURRENT..BOTH.
         a->profile = a->profile >= 1 && a->profile <= 3 ? a->profile : 0;
     } else if (auto* a = std::get_if<cmd::StripOverlap>(&c)) {
-        // The menu's two profiles only: 16, 8.
-        a->profile = a->profile == 1 ? 1 : 0;
+        // The menu's three profiles only: 16, 8, 0. Identity for
+        // 0/1/2; anything else normalizes to 0 (16, today) - loud
+        // by this comment and model_test, never clamped to 2.
+        a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
     } else if (auto* a = std::get_if<cmd::ChromaQp>(&c)) {
         // The menu's three profiles only: CURRENT, +6, +12.
         a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
@@ -412,8 +415,10 @@ inline void normalize(Command& c) {
     } else if (auto* a = std::get_if<cmd::PredictMcs>(&c)) {
         a->profile = a->profile == 1 ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::ByteCap>(&c)) {
-        // OFF / SHADOW only: no actuation profile exists yet.
-        a->profile = a->profile == 1 ? 1 : 0;
+        // OFF / SOFT / HARD (actuating; legacy stored 1 = SOFT).
+        // Identity for 0/1/2; anything else normalizes to 0 (OFF)
+        // - loud by this comment and model_test, never clamped.
+        a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
     } else if (auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
         a->mode = a->mode == 1 ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::E2eTs>(&c)) {

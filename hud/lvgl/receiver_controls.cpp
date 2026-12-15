@@ -168,11 +168,21 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // Predictive MCS: only where the air unit takes it (predict=1).
     if(linked && u.predict_mcs)
         choice("Predictive MCS",e.predict_mcs,true,true,table(air::kArPredictMcsVals,air::kArPredictMcsLabels,air::kArPredictMcsCount));
-    if(linked && u.strip_overlap)
-        choice("Strip Overlap",e.strip_overlap,true,true,{{0,"16"},{1,"8"},{2,"0"}});
-    // Byte Cap: only where the air unit takes it (bytecap=1).
-    if(linked && u.byte_cap)
-        choice("Byte Cap",e.byte_cap,true,true,table(air::kArByteCapVals,air::kArByteCapLabels,air::kArByteCapCount));
+    // Strip Overlap / Byte Cap: always present and editable
+    // (persisted value, OFF/16 reachable unlinked); HELD loud
+    // commanded-not-running until linked with the capability
+    // (stripoverlap=1 / bytecap=1), then sent. A persisted
+    // non-default must never be invisible held state.
+    choice("Strip Overlap",e.strip_overlap,true,true,{{0,"16"},{1,"8"},{2,"0"}});
+    { auto& rc = controls_["Strip Overlap"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = std::string("Rows coded past each strip join: 16 default/today, 8, or 0. Persisted; seam check is the verdict.")
+        + (!(linked && u.strip_overlap) ? " HELD not-running: unlinked or air capability stripoverlap absent; value persisted and sent when capability arrives." : ""); }
+    choice("Byte Cap",e.byte_cap,true,true,table(air::kArByteCapVals,air::kArByteCapLabels,air::kArByteCapCount));
+    { auto& rc = controls_["Byte Cap"];
+      rc.known = true; rc.enabled = true;
+      rc.reason = std::string("Queue-aware per-picture byte cap: OFF today exactly, SOFT/HARD actuate (legacy stored 1 = SOFT). Diagnostics SHADOW never arms it.")
+        + (!(linked && u.byte_cap) ? " HELD not-running: unlinked or air capability bytecap absent; value persisted and sent when capability arrives." : ""); }
     // Decode Defer: ground only, always listed/editable (OFF
     // must be reachable without a link; nothing is sent to the
     // air unit either way).

@@ -24,11 +24,11 @@ struct EncoderState {
     int hts_poke = 2240;           // TEMPORARY HTS poke (2240: normal; session-only, never saved)
     int strip_geom = 0;            // strip CTU-row split (0 CURRENT, 1 FRONT1, 2 FRONT2)
     int search_prune = 0;          // encoder search prune (0 CURRENT, 1 MERGE1, 2 TMVP0, 3 BOTH)
-    int strip_overlap = 0;         // strip overlap rows (0: 16 today, 1: 8)
+    int strip_overlap = 0;         // strip overlap rows (0: 16 today, 1: 8, 2: 0)
     int chroma_qp = 0;             // PPS chroma QP offset (0 CURRENT, 1 +6, 2 +12)
     int queue_reorder = 0;         // queue reorder shadow (0 OFF, 1 SHADOW)
     int predict_mcs = 0;           // predictive MCS shadow (0 OFF, 1 SHADOW)
-    int byte_cap = 0;              // byte cap shadow (0 OFF, 1 SHADOW)
+    int byte_cap = 0;              // byte cap (0 OFF, 1 SOFT, 2 HARD; actuating)
     int decode_defer = 0;          // Decode Defer (0 OFF, 1 SHADOW; ground only)
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
@@ -161,9 +161,10 @@ static const int kArHtsPokeCount = 8;
 // searchprune=1.
 // Strip Overlap (run 65): rows coded past each strip join
 // (ar8030_strip_overlap; 16: today exactly, 8: 48 fewer coded rows
-// a picture at 1080p 4 strips, last strip moves too - the seam
-// check is the verdict). A change recreates the air encoder
-// channel. Only an air unit that says stripoverlap=1.
+// a picture at 1080p 4 strips, last strip moves too; 0: no
+// overlap - the seam check is the verdict). Persisted; a change
+// recreates the air encoder channel. Sent only to an air unit
+// that says stripoverlap=1, held loud in the menu until then.
 // Chroma QP (run 65): PPS chroma QP offsets (ar8030_chroma_qp;
 // CURRENT: untouched, byte-for-byte). +6/+12 starve chroma; RC
 // re-spends the bits on luma at fixed kbps, so the bench gates on
@@ -182,9 +183,10 @@ static const int kArQueueReorderCount = 2;
 static const int kArPredictMcsVals[]     = { 0, 1 };
 static const char* kArPredictMcsLabels[] = { "OFF", "SHADOW" };
 static const int kArPredictMcsCount = 2;
-// Byte Cap (run 68, shadow): OFF is today exactly, SHADOW logs
-// the would-be scale grid air-side, no scale applied. No
-// actuation cell exists in this build. Only bytecap=1.
+// Byte Cap: OFF is today exactly, SOFT/HARD actuate the
+// queue-aware per-picture byte cap air-side (legacy stored
+// 1 = SOFT). Diagnostics SHADOW never arms it. Sent only to
+// an air unit that says bytecap=1, held loud until then.
 static const int kArByteCapVals[]     = { 0, 1, 2 };
 static const char* kArByteCapLabels[] = { "OFF", "SOFT", "HARD" };
 static const int kArByteCapCount = 3;
@@ -219,9 +221,10 @@ static const int kArE2eTsCount = 3;
 // Prune BOTH, Loop Filter OFF, Chroma QP +12); OFF restores each
 // row's today value. Strip Profile MILD is Geom FRONT1 + Shape
 // MILD + Overlap 8, STRONG is FRONT2 + STRONG + 8. Diagnostics
-// SHADOW is Queue/Predictive/Byte Cap/Decode Defer SHADOW plus
-// E2E Timestamps LOG (an E2E OSD already set is kept and still
-// reads SHADOW; Diagnostics OFF turns E2E off with the shadows).
+// SHADOW is Queue/Predictive/Decode Defer SHADOW plus E2E
+// Timestamps LOG (an E2E OSD already set is kept and still
+// reads SHADOW; Diagnostics OFF turns E2E off with the shadows;
+// it never arms the actuating Byte Cap, OFF clears it).
 // Shadows stay shadow-only: no profile value actuates anything
 // the individual rows could not.
 struct FastEncodeTuple { int rdo_skip, search_prune, loop_filter, chroma_qp; };
@@ -300,7 +303,7 @@ public:
     virtual Ticket set_ring_cap(int ms) = 0;            // VIDEO > Ring Cap (one that says ringcap=1)
     virtual Ticket set_bitrate_share(int permille) = 0; // VIDEO > Bitrate Share (one that says bitrateshare=1)
     virtual Ticket set_binning_filter(int on) = 0;
-    virtual Ticket set_codec_clock_split(int state) = 0;    // VIDEO > Codec Clock four-state enum
+    virtual Ticket set_codec_clock_split(int state) = 0;    // VIDEO > Codec Clock six-state enum
     virtual Ticket set_rdo_skip(int on) = 0;            // VIDEO > RDO Skip (one that says rdoskip=1)
     virtual Ticket set_strip_shape(int profile) = 0;    // VIDEO > Strip Shape (one that says stripshape=1)
     virtual Ticket set_loop_filter(int on) = 0;         // VIDEO > Loop Filter (one that says loopfilter=1)

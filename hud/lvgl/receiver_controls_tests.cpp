@@ -154,12 +154,12 @@ int main() {
             check(exp.enabled && exp.choices.size()==9 && exp.choices[3].value==4000 && exp.choices[8].label=="OFF",
                   "Max Exposure offers 1 to 10 ms and OFF");
             const auto rows2=model.rows(now);
-            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Race Mode" && rows2[6].id=="Max Exposure" && rows2[6].value=="4 ms" && rows2[6].editable,
+            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Strip Overlap" && rows2[6].id=="Byte Cap" && rows2[7].id=="Race Mode" && rows2[8].id=="Max Exposure" && rows2[8].value=="4 ms" && rows2[8].editable,
                   "Max Exposure follows Strips and shows the cap");
             controls.apply("Max Exposure",2000,now);
             check(encoder.calls==1 && encoder.last==2000,"Max Exposure asks the encoder for the cap in us");
             encoder.calls=0; unit.value.features=air::kFeatMaxExp; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Race Mode" && model.rows(now)[5].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
+            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Strip Overlap" && model.rows(now)[5].id=="Byte Cap" && model.rows(now)[6].id=="Race Mode" && model.rows(now)[7].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
             // Early Strip always present (visibility bug): held loud
@@ -185,7 +185,7 @@ int main() {
             check(cap.enabled && cap.choices.size()==3 && cap.choices[0].label=="OFF" && cap.choices[1].value==8 && cap.choices[2].value==4,
                   "Ring Cap offers OFF/8 ms/4 ms where the air unit takes it");
             const auto rows_cap=model.rows(now);
-            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Codec Clock" && rows_cap[5].id=="Ring Cap" && rows_cap[5].value=="8 ms" && rows_cap[6].id=="Race Mode" && rows_cap[7].id=="Max Exposure" && rows_cap[5].editable,
+            check(rows_cap[3].id=="Early Strip" && rows_cap[4].id=="Codec Clock" && rows_cap[7].id=="Ring Cap" && rows_cap[7].value=="8 ms" && rows_cap[8].id=="Race Mode" && rows_cap[9].id=="Max Exposure" && rows_cap[7].editable,
                   "Ring Cap follows Early Strip and shows the cap");
             encoder.calls=0;
             controls.apply("Ring Cap",4,now);
@@ -202,8 +202,8 @@ int main() {
                   share.choices[2].value==420 && share.choices[3].value==360,
                   "Bitrate Share offers CURRENT/50/42/36% where the air unit takes it");
             const auto rows_share=model.rows(now);
-            check(rows_share[5].id=="Ring Cap" && rows_share[6].id=="Bitrate Share" &&
-                  rows_share[6].value=="42%" && rows_share[7].id=="Race Mode" && rows_share[6].editable,
+            check(rows_share[7].id=="Ring Cap" && rows_share[8].id=="Bitrate Share" &&
+                  rows_share[8].value=="42%" && rows_share[9].id=="Race Mode" && rows_share[8].editable,
                   "Bitrate Share follows Ring Cap and shows the share");
             encoder.calls=0;
             controls.apply("Bitrate Share",500,now);
@@ -236,20 +236,31 @@ int main() {
             // CURRENT first (today exactly).
             check(!state.controls.count("Strip Geom"),"Strip Geom not listed without stripgeom=1");
             check(!state.controls.count("Search Prune"),"Search Prune not listed without searchprune=1");
-            // Strip Overlap / Chroma QP (run 65): likewise gated
-            // (stripoverlap=1 / chromaqp=1), after Search Prune,
-            // 16/CURRENT first (today exactly).
-            check(!state.controls.count("Strip Overlap"),"Strip Overlap not listed without stripoverlap=1");
+            // Strip Overlap: always present/editable, HELD loud
+            // without stripoverlap=1 (persisted value visible,
+            // 16 reachable); Chroma QP stays gated/deleted.
+            check(state.controls.count("Strip Overlap") && state.controls.at("Strip Overlap").enabled &&
+                  state.controls.at("Strip Overlap").reason.find("HELD")!=std::string::npos,
+                  "Strip Overlap present held without stripoverlap=1");
             check(!state.controls.count("Chroma QP"),"Chroma QP not listed without chromaqp=1");
             // Queue Reorder / Predictive MCS (run 66): likewise
             // gated (qreorder=1 / predict=1), after Chroma QP,
             // OFF first (today exactly), SHADOW only.
             check(!state.controls.count("Queue Reorder"),"Queue Reorder not listed without qreorder=1");
             check(!state.controls.count("Predictive MCS"),"Predictive MCS not listed without predict=1");
-            // Byte Cap (run 68): likewise gated (bytecap=1),
-            // after Predictive MCS, OFF first, SHADOW only.
+            // Byte Cap: always present/editable, HELD loud
+            // without bytecap=1, OFF/SOFT/HARD actuating labels.
             // Decode Defer (run 68): ground only, always listed.
-            check(!state.controls.count("Byte Cap"),"Byte Cap not listed without bytecap=1");
+            check(state.controls.count("Byte Cap") && state.controls.at("Byte Cap").enabled &&
+                  state.controls.at("Byte Cap").reason.find("HELD")!=std::string::npos &&
+                  state.controls.at("Byte Cap").choices.size()==3 &&
+                  state.controls.at("Byte Cap").choices[1].label=="SOFT" &&
+                  state.controls.at("Byte Cap").choices[2].label=="HARD",
+                  "Byte Cap present held OFF/SOFT/HARD without bytecap=1");
+            encoder.calls=0; controls.apply("Byte Cap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Byte Cap OFF reachable without bytecap=1");
+            encoder.calls=0; controls.apply("Strip Overlap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Strip Overlap 16 reachable without stripoverlap=1");
             check(state.controls.count("Decode Defer"),"Decode Defer listed without air caps");
             unit.value.loop_filter=true; unit.value.hts_poke=true;
             unit.value.strip_geom=true; unit.value.search_prune=true;
@@ -284,10 +295,13 @@ int main() {
                   pm.choices[1].label=="SHADOW",
                   "Predictive MCS offers OFF/SHADOW where the air unit takes it");
             const auto& bc=state.controls.at("Byte Cap");
-            check(bc.enabled && bc.choices.size()==2 && bc.choices[0].value==0 &&
+            check(bc.enabled && bc.choices.size()==3 && bc.choices[0].value==0 &&
                   bc.choices[0].label=="OFF" && bc.choices[1].value==1 &&
-                  bc.choices[1].label=="SHADOW",
-                  "Byte Cap offers OFF/SHADOW where the air unit takes it");
+                  bc.choices[1].label=="SOFT" && bc.choices[2].value==2 &&
+                  bc.choices[2].label=="HARD" &&
+                  bc.reason.find("HELD")==std::string::npos &&
+                  state.controls.at("Strip Overlap").reason.find("HELD")==std::string::npos,
+                  "Byte Cap offers OFF/SOFT/HARD, HELD clears with caps");
             const auto& dd=state.controls.at("Decode Defer");
             check(dd.enabled && dd.choices.size()==2 && dd.choices[0].value==0 &&
                   dd.choices[0].label=="OFF" && dd.choices[1].value==1 &&
@@ -297,10 +311,15 @@ int main() {
             check(std::none_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){
                       return r.id=="Fast Encode"||r.id=="Strip Profile"||r.id=="RDO Skip"||
                              r.id=="Strip Shape"||r.id=="Loop Filter"||r.id=="Strip Geom"||
-                             r.id=="Search Prune"||r.id=="Strip Overlap"||r.id=="Chroma QP";}),
+                             r.id=="Search Prune"||r.id=="Chroma QP";}),
                   "deleted geometry rows absent from menu (run 88)");
-            check(std::any_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){return r.id=="Diagnostics";}),
-                  "Diagnostics profile remains");
+            check(std::any_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){return r.id=="Strip Overlap" && r.editable;}),
+                  "Strip Overlap row present editable");
+            check(std::any_of(rows_lf.begin(),rows_lf.end(),[](const auto& r){return r.id=="Byte Cap" && r.editable;}),
+                  "Byte Cap row present editable");
+            // Diagnostics control remains; its menu-row insertion
+            // lives in hud/lvgl/model.cpp (coordinator lane).
+            check(state.controls.count("Diagnostics"),"Diagnostics profile remains");
             // Profile apply expands to the underlying setters, only
             // where a value changes; CUSTOM is a no-op. The fake
             // encoder's state does not move, so counts are against
@@ -323,8 +342,11 @@ int main() {
             controls.apply("Predictive MCS",0,now);
             check(encoder.calls==1 && encoder.last==0,"Predictive MCS asks the encoder for OFF");
             encoder.calls=0;
-            controls.apply("Byte Cap",1,now);
-            check(encoder.calls==1 && encoder.last==1,"Byte Cap asks the encoder for SHADOW");
+            controls.apply("Byte Cap",2,now);
+            check(encoder.calls==1 && encoder.last==2,"Byte Cap asks the encoder for HARD");
+            encoder.calls=0;
+            controls.apply("Strip Overlap",2,now);
+            check(encoder.calls==1 && encoder.last==2,"Strip Overlap asks the encoder for 0");
             encoder.calls=0;
             controls.apply("Decode Defer",1,now);
             check(encoder.calls==1 && encoder.last==1,"Decode Defer asks for SHADOW");
@@ -349,11 +371,21 @@ int main() {
             check(!state.controls.count("HTS Poke"),"HTS Poke goes when htspoke does");
             check(!state.controls.count("Strip Geom"),"Strip Geom goes when stripgeom does");
             check(!state.controls.count("Search Prune"),"Search Prune goes when searchprune does");
-            check(!state.controls.count("Strip Overlap"),"Strip Overlap goes when stripoverlap does");
+            check(state.controls.count("Strip Overlap") && state.controls.at("Strip Overlap").enabled &&
+                  state.controls.at("Strip Overlap").value==1 &&
+                  state.controls.at("Strip Overlap").reason.find("HELD")!=std::string::npos,
+                  "Strip Overlap stays held visible when stripoverlap goes");
             check(!state.controls.count("Chroma QP"),"Chroma QP goes when chromaqp does");
             check(!state.controls.count("Queue Reorder"),"Queue Reorder goes when qreorder does");
             check(!state.controls.count("Predictive MCS"),"Predictive MCS goes when predict does");
-            check(!state.controls.count("Byte Cap"),"Byte Cap goes when bytecap does");
+            check(state.controls.count("Byte Cap") && state.controls.at("Byte Cap").enabled &&
+                  state.controls.at("Byte Cap").value==1 &&
+                  state.controls.at("Byte Cap").reason.find("HELD")!=std::string::npos,
+                  "Byte Cap SOFT stays held visible when bytecap goes");
+            encoder.calls=0; controls.apply("Byte Cap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Byte Cap OFF reachable after bytecap goes");
+            encoder.calls=0; controls.apply("Strip Overlap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Strip Overlap 16 reachable after stripoverlap goes");
             check(!state.controls.count("Fast Encode") && !state.controls.count("Strip Profile") &&
                   !state.controls.count("Diagnostics"),
                   "Profiles go when an underlying cap does");
@@ -379,14 +411,29 @@ int main() {
                   af.choices[1].value==50 && af.choices[1].label=="50 Hz" &&
                   af.choices[2].value==60 && af.choices[2].label=="60 Hz","Anti-Flicker offers OFF, 50 Hz and 60 Hz");
             const auto rows4=model.rows(now);
-            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[4].id=="Race Mode" && rows4[5].id=="Max Exposure" && rows4[6].id=="Anti-Flicker" && rows4[6].value=="50 Hz" && rows4[6].editable,
+            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[6].id=="Race Mode" && rows4[7].id=="Max Exposure" && rows4[8].id=="Anti-Flicker" && rows4[8].value=="50 Hz" && rows4[8].editable,
                   "Anti-Flicker follows Max Exposure and shows the frequency");
             controls.apply("Anti-Flicker",60,now);
             check(encoder.calls==1 && encoder.last==60,"Anti-Flicker asks the encoder for the frequency in Hz");
             encoder.calls=0; unit.value.features=air::kFeatAntiFlicker; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[5].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
+            check(model.rows(now)[7].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Anti-Flicker"),"Anti-Flicker goes when antiflicker does");
+        }
+        {
+            // Unlinked: Overlap/ByteCap rows present, enabled,
+            // HELD loud, OFF/16 reachable (contract v1).
+            ground.value.link.active=false; ++ground.revision; controls.update(state,now);
+            check(state.controls.count("Strip Overlap") && state.controls.at("Strip Overlap").enabled &&
+                  state.controls.at("Strip Overlap").reason.find("HELD")!=std::string::npos &&
+                  state.controls.count("Byte Cap") && state.controls.at("Byte Cap").enabled &&
+                  state.controls.at("Byte Cap").reason.find("HELD")!=std::string::npos,
+                  "Overlap/ByteCap present enabled HELD unlinked");
+            encoder.calls=0; controls.apply("Byte Cap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Byte Cap OFF reachable unlinked");
+            encoder.calls=0; controls.apply("Strip Overlap",0,now);
+            check(encoder.calls==1 && encoder.last==0,"Strip Overlap 16 reachable unlinked");
+            ground.value.link.active=true; ++ground.revision; controls.update(state,now);
         }
         check(state.controls.at("Max Bitrate").enabled,"P1 bitrate is supported");
         {
@@ -468,7 +515,7 @@ int main() {
         check(!state.controls.at("max_bw").enabled && !state.controls.at("power_mode").enabled,
               "Disconnected radio cannot apply power or bandwidth");
         ground.value.link.active=true;++ground.revision;controls.update(state,now);
-        ground.calls=0;air.calls=0;
+        ground.calls=0;air.calls=0;encoder.calls=0;
         controls.apply("Max Bitrate",18000,now);
         check(encoder.calls==1 && encoder.last==18000,"Bitrate uses kbps, not an option index");
         bool rejected=false;
@@ -493,16 +540,18 @@ int main() {
         check(rejected,"Uncalibrated Kelvin presets are not offered on P1");
         camera.value.ev_x10=-7;camera.value.awb=-1;++camera.revision;
         controls.update(state,now);
-        model.menu_open=true;model.side=1;model.tab=0;model.selected=5;model.stage=MenuStage::Browse;
+        model.menu_open=true;model.side=1;model.tab=0;model.stage=MenuStage::Browse;
+        { const auto r=model.rows(now); model.selected=int(std::find_if(r.begin(),r.end(),
+              [](const auto& row){return row.id=="EV";})-r.begin()); }
         controller.apply_receiver=[&](const std::string& id,int v){return controls.apply(id,v,monotonic_us());};
         // No Scene row where the air unit has none: EV follows Rotate.
-        check(model.rows(now)[6].id=="EV" && model.rows(now)[6].value=="-0.7" && model.rows(now)[7].value=="Lock current",
+        check(model.rows(now)[8].id=="EV" && model.rows(now)[8].value=="-0.7" && model.rows(now)[9].value=="Lock current",
               "Camera readback updates EV and signed WB lock");
         controller.key(Key::Enter);controller.key(Key::Down);controller.key(Key::Enter);
         check(camera.field==air::CameraField::EV && camera.last==-3,"Next edit starts from reported EV");
-        check(model.rows(now)[5].value=="-0.7","Request alone must not claim application");
+        check(model.rows(now)[8].value=="-0.7","Request alone must not claim application");
         camera.value.ev_x10=-3;++camera.revision;controls.update(state,now);
-        check(model.rows(now)[5].value=="-0.3","Applied camera report completes edit");
+        check(model.rows(now)[8].value=="-0.3","Applied camera report completes edit");
         cam_ctrl("not_ev,wb_lock_extra");
         check(!state.controls.at("EV").enabled && !state.controls.at("White Balance").enabled,"Capability tokens require an exact match");
         cam_ctrl("rotate,ev,wb,wb_lock,sat,contrast,sharpness,3dnr");

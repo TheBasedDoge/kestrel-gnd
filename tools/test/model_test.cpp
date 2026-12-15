@@ -18,9 +18,13 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include "base/codec_clock_split.hpp"
 #include "base/settings.hpp"
 #include "radio/model.hpp"
 #include "radio/settings.hpp"
@@ -426,7 +430,137 @@ static void threads_test(Rig& b, HudLike& h) {
     CHECK(reads > 0 && popped > 0);
 }
 
+// Recurrence fix (contract v1.1): the menu domain is duplicated in
+// menu tables / normalize() / save() / link / prune88, and drift
+// silently coerced menu values to OFF (ByteCap HARD, Overlap 0;
+// E2eTs OSD run 92). Enumerate every menu-offered value (tables
+// from system/air/encoder.hpp where they exist) for every command
+// with a normalize() branch, plus the no-branch saved encoder
+// settings, through Model::post: posted (link-bound) value and
+// saved value must be identity. Any coercion of a menu value is
+// a loud IDENTITY FAIL naming setting and values, never silent.
+// Exceptions stated, not hidden: CodecClockSplit saves the
+// versioned persisted() form (600 states downgrade by design);
+// HtsPoke is session-only (no save); RfControl channel saves
+// fixed_mhz. Not covered: CameraSetting/VideoMode/Bind/
+// RegionChanged/ScanScreen (no normalize branch, not saved
+// settings here).
+namespace {
+struct Posted { std::string name; int want; std::function<int(const radio::Command&)> get; };
+std::vector<Posted> posted;
+template <class T>
+void identity(Rig& b, const char* name, std::initializer_list<int> vals,
+              int T::*field, const Setting<int>* key = nullptr,
+              std::function<int(int)> saved_expect = nullptr) {
+    for (int v : vals) {
+        T cmd{}; cmd.*field = v;
+        const radio::CommandMsg m = b.model.post(radio::Command{cmd});
+        const int got = std::get<T>(m.c).*field;
+        if (got != v) { ++fails; std::printf("IDENTITY FAIL %s menu=%d posted=%d\n", name, v, got); }
+        if (key) {
+            const int want_saved = saved_expect ? saved_expect(v) : v;
+            const int saved = b.settings.get(*key);
+            if (saved != want_saved) { ++fails; std::printf("IDENTITY FAIL %s menu=%d saved=%d want=%d\n", name, v, saved, want_saved); }
+        }
+        posted.push_back({name, v, [field](const radio::Command& c) { return std::get<T>(c).*field; }});
+    }
+}
+template <class T>
+void identity_table(Rig& b, const char* name, const int* vals, int n,
+                    int T::*field, const Setting<int>* key = nullptr,
+                    std::function<int(int)> saved_expect = nullptr) {
+    for (int i = 0; i < n; ++i) identity<T>(b, name, {vals[i]}, field, key, saved_expect);
+}
+}  // namespace
+
+static void identity_test() {
+    Rig b;
+    namespace rs = radio::setting;
+    using namespace radio::cmd;
+    identity_table<MaxBitrate>(b, "MaxBitrate", air::kArMaxBrVals, air::kArMaxBrCount, &MaxBitrate::kbps, &rs::ar8030_max_kbps);
+    identity_table<MaxExposure>(b, "MaxExposure", air::kArMaxExpVals, air::kArMaxExpCount, &MaxExposure::us, &rs::ar8030_max_exp_us);
+    identity_table<AntiFlicker>(b, "AntiFlicker", air::kArAntiFlickerVals, air::kArAntiFlickerCount, &AntiFlicker::hz, &rs::ar8030_antiflicker_hz);
+    identity_table<Strips>(b, "Strips", air::kArStripsVals, air::kArStripsCount, &Strips::n, &rs::ar8030_strips);
+    identity_table<EarlyStripFrac>(b, "EarlyStripFrac", air::kArEarlyVals, air::kArEarlyCount, &EarlyStripFrac::frac, &rs::ar8030_early_strip_frac);
+    identity<EarlyStripFrac>(b, "EarlyStripFrac-domain", {0, 400, 950}, &EarlyStripFrac::frac, &rs::ar8030_early_strip_frac);
+    identity_table<RingCap>(b, "RingCap", air::kArRingCapVals, air::kArRingCapCount, &RingCap::ms, &rs::ar8030_ring_cap_ms);
+    identity_table<BitrateShare>(b, "BitrateShare", air::kArShareVals, air::kArShareCount, &BitrateShare::permille, &rs::ar8030_bitrate_share);
+    identity<BinningFilter>(b, "BinningFilter", {0, 1}, &BinningFilter::on, &rs::ar8030_binning_filter);
+    identity_table<CodecClockSplit>(b, "CodecClockSplit", air::kArCodecClockVals, air::kArCodecClockCount,
+                                    &CodecClockSplit::state, &rs::ar8030_codec_clock,
+                                    [](int v) { return codec_clock_split::persisted(v); });
+    identity<RdoSkip>(b, "RdoSkip", {0, 1}, &RdoSkip::on, &rs::ar8030_rdo_skip);
+    identity<StripShape>(b, "StripShape", {0, 1, 2}, &StripShape::profile, &rs::ar8030_strip_shape);
+    identity<LoopFilter>(b, "LoopFilter", {0, 1}, &LoopFilter::on, &rs::ar8030_loop_filter);
+    identity_table<HtsPoke>(b, "HtsPoke", air::kArHtsPokeVals, air::kArHtsPokeCount, &HtsPoke::hts);
+    identity<StripGeom>(b, "StripGeom", {0, 1, 2}, &StripGeom::profile, &rs::ar8030_strip_geom);
+    identity<SearchPrune>(b, "SearchPrune", {0, 1, 2, 3}, &SearchPrune::profile, &rs::ar8030_search_prune);
+    identity<StripOverlap>(b, "StripOverlap", {0, 1, 2}, &StripOverlap::profile, &rs::ar8030_strip_overlap);
+    identity<ChromaQp>(b, "ChromaQp", {0, 1, 2}, &ChromaQp::profile, &rs::ar8030_chroma_qp);
+    identity_table<QueueReorder>(b, "QueueReorder", air::kArQueueReorderVals, air::kArQueueReorderCount, &QueueReorder::profile, &rs::ar8030_queue_reorder);
+    identity_table<PredictMcs>(b, "PredictMcs", air::kArPredictMcsVals, air::kArPredictMcsCount, &PredictMcs::profile, &rs::ar8030_predict_mcs);
+    identity_table<ByteCap>(b, "ByteCap", air::kArByteCapVals, air::kArByteCapCount, &ByteCap::profile, &rs::ar8030_byte_cap);
+    identity_table<DecodeDefer>(b, "DecodeDefer", air::kArDecodeDeferVals, air::kArDecodeDeferCount, &DecodeDefer::mode, &rs::ar8030_decode_defer);
+    identity_table<E2eTs>(b, "E2eTs", air::kArE2eTsVals, air::kArE2eTsCount, &E2eTs::mode, &rs::ar8030_e2e_ts);
+    identity<Binned544>(b, "Binned544", {0, 1}, &Binned544::on, &rs::ar8030_binned544);
+    identity<Debug540>(b, "Debug540", {0, 1, 5, 5 | (3 << 3) | (3 << 5) | (2 << 7)}, &Debug540::packed, &rs::ar8030_debug540);
+    identity<RaceMode>(b, "RaceMode", {0, 1, 2}, &RaceMode::mode, &rs::ar8030_race_mode);
+    identity<MaxBandwidth>(b, "MaxBandwidth", {0, 5, 10, 20, 40}, &MaxBandwidth::mhz, &rs::ar8030_max_bw_mhz);
+    identity<Firmware>(b, "Firmware", {0, 1}, &Firmware::firmware, &rs::ar8030_firmware);
+    identity<LinkProfile>(b, "LinkProfile", {0, 1, 2}, &LinkProfile::profile, &rs::ar8030_link_profile);
+    identity<FrameMode>(b, "FrameMode", {0, 2}, &FrameMode::mode, &rs::ar8030_frame_mode);
+    identity<MaxMcs>(b, "MaxMcs", {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}, &MaxMcs::mcs, &rs::ar8030_max_mcs);
+    identity<Steady>(b, "Steady", {0, 1}, &Steady::on, &rs::ar8030_steady);
+    identity<BwAuto>(b, "BwAuto", {0, 1}, &BwAuto::on, &rs::ar8030_bw_auto);
+    identity<ChannelHop>(b, "ChannelHop", {0, 1}, &ChannelHop::hop, &rs::ar8030_chan_hop);
+    // RfControl: channel value is kHz on the wire, fixed_mhz and
+    // the saved channel are MHz; non-channel fields carry -1.
+    {
+        const auto m = b.model.post(radio::Command{RfControl{radio::RF_CHAN, 5865000, -1}});
+        const auto& a = std::get<RfControl>(m.c);
+        if (a.value != 5865000 || a.fixed_mhz != 5865 || b.settings.get(rs::ar8030_chan_mhz) != 5865) {
+            ++fails; std::printf("IDENTITY FAIL RfControl/RF_CHAN value=%d fixed=%d saved=%d\n",
+                                 a.value, a.fixed_mhz, b.settings.get(rs::ar8030_chan_mhz));
+        }
+        posted.push_back({"RfControl/RF_CHAN", 5865000,
+                          [](const radio::Command& c) { return std::get<RfControl>(c).value; }});
+        const auto m2 = b.model.post(radio::Command{RfControl{radio::RF_TX_POWER, 25, -1}});
+        if (std::get<RfControl>(m2.c).fixed_mhz != -1) { ++fails; std::printf("IDENTITY FAIL RfControl non-chan fixed_mhz\n"); }
+        posted.push_back({"RfControl/RF_TX_POWER", 25,
+                          [](const radio::Command& c) { return std::get<RfControl>(c).value; }});
+    }
+    // Out-of-domain garbage may normalize, but to the stated
+    // safe value only (ByteCap/Overlap -> 0, never clamped to 2).
+    for (int v : {-1, 3, 99}) {
+        const auto mb = b.model.post(radio::Command{ByteCap{v}});
+        const auto mo = b.model.post(radio::Command{StripOverlap{v}});
+        if (std::get<ByteCap>(mb.c).profile != 0 || b.settings.get(rs::ar8030_byte_cap) != 0 ||
+            std::get<StripOverlap>(mo.c).profile != 0 || b.settings.get(rs::ar8030_strip_overlap) != 0) {
+            ++fails; std::printf("IDENTITY FAIL garbage %d bytecap/overlap not 0/0\n", v);
+        }
+        posted.push_back({"ByteCap-garbage", 0, [](const radio::Command& c) { return std::get<ByteCap>(c).profile; }});
+        posted.push_back({"StripOverlap-garbage", 0, [](const radio::Command& c) { return std::get<StripOverlap>(c).profile; }});
+    }
+    // Link-bound: every posted command reaches Link::apply with
+    // the identical value, in order.
+    FakeLink f;
+    b.model.take_commands(f);
+    if (f.applied.size() != posted.size()) {
+        ++fails; std::printf("IDENTITY FAIL applied %zu posted %zu\n", f.applied.size(), posted.size());
+    } else {
+        for (size_t i = 0; i < posted.size(); ++i) {
+            const int got = posted[i].get(f.applied[i]);
+            if (got != posted[i].want) {
+                ++fails; std::printf("IDENTITY FAIL %s link-bound want=%d got=%d\n",
+                                     posted[i].name.c_str(), posted[i].want, got);
+            }
+        }
+    }
+    std::printf("identity_test: %zu menu/domain values enumerated\n", posted.size());
+}
+
 int main() {
+    identity_test();
     Rig b;
     defaults_test(b);
     // The IMU's reader alone is not a reader of the radio's state.

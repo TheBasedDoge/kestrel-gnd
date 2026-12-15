@@ -17,8 +17,10 @@
 // 320/576/832, coded 336/288/288/264, overlap 16, row-proportional
 // bits, vendor encoder defaults. Early Strip dial restored
 // run 90 (Alex): 500..800 step 50, default 650, persisted loud.
-// Codec Clock KEPT+SPLIT (run 89): one four-state enum; legacy
-// 500 -> both-500 loud, invalid -> both-DEFAULT loud. Manual
+// Codec Clock KEPT+SPLIT (run 89): one six-state enum; legacy
+// 500 -> both-500 loud, invalid -> both-DEFAULT loud. Strip
+// Overlap persisted: valid 0/1/2 (16/8/0) honoured across boot,
+// invalid -> 0 rewrite counted. Manual
 // Phase persisted run101 (Alex): valid -6..+8 honoured,
 // invalid rewrite 0; front_phase tombstone stays 0.
 // Strips count is NOT forced (default 2 vs frozen 4-strip geometry
@@ -71,6 +73,12 @@ inline Resolved resolve(const Stored& s) {
     count(s.loop_filter, 1);
     count(s.strip_geom, 0);
     count(s.search_prune, 0);
+    // Strip Overlap: valid 0/1/2 honoured (persisted menu value,
+    // held loud until stripoverlap capability); invalid -> 0,
+    // rewrite counted, never clamped to 2.
+    if (s.strip_overlap >= 0 && s.strip_overlap <= 2)
+        r.value.strip_overlap = s.strip_overlap;
+    else ++r.rewrites;
     count(s.chroma_qp, 0);
     count(s.binned544, 0);
     count(s.debug540, 0);
