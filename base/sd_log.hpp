@@ -14,7 +14,12 @@
 // ("sd-log: log #N"), as the clock may not say which is newest.
 //
 // Only while HUD > Debug Info is on: each time it is turned on, a new log
-// from then on.
+// from then on. Commanded on is not writing (run104 L22): with no card the
+// writer retries the open on its sync tick (a late-inserted card starts
+// logging with no menu toggle), a write/fsync failure closes the log loud
+// and the next tick reopens, and transitions - never every retry - are
+// said loud. Text printed while commanded on but not writing is held in
+// the same capped pending buffer and lands in the log once one opens.
 namespace sd_log {
 // How many of `logs` existing logs prune() deletes so the new one is the
 // keep-th: the newest keep-1 stay. Pure; host-pinned (run 49).
@@ -26,9 +31,15 @@ void init(const std::string& dir);
 // On: a new log, if dir is a mounted partition (not the plain mount point;
 // says why not otherwise). Off: what is pending written, the log closed.
 void set_enabled(bool on);
-// The log being written now (empty while off): others name their files after
-// it (the radio's per-frame log, <log without .log>.frames.csv).
+// The log being written now (empty while off OR commanded on but not
+// writing): others name their files after it (the radio's per-frame log,
+// <log without .log>.frames.csv). Status lines must claim from this, not
+// from the commanded setting.
 std::string current_path();
+// Commanded state (HUD > Debug Info) vs actual: enabled() && !writing()
+// is the fault state - commanded on, no log open, retrying.
+bool enabled();
+bool writing();
 // stdout and stderr back to where they went before the first log: for a re-exec,
 // whose new process has none of these threads (async-signal-safe).
 void restore_output();

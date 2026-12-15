@@ -1,6 +1,20 @@
 # Native Ascent: no vendor daemon, EGL/GBM, FFmpeg or Rockchip dependencies.
 option(KESTREL_TESTS "Build unit tests" OFF)
 option(KESTREL_GATE_TESTS_ONLY "Build only the Dec-13 delivery-gate tests (host, no DRM/ar_libre)" OFF)
+# Run104 R-L2: the checked-in air setting-domain header must match the
+# descriptor it is generated from. Point this at a kestrel-air checkout
+# to wire the regen --check into ctest; unset is said loud at configure
+# time, never a silent skip.
+set(KESTREL_AIR_DIR "" CACHE PATH "kestrel-air checkout for the setting-domain regen check")
+function(kestrel_regen_check)
+    if(KESTREL_AIR_DIR)
+        add_test(NAME setting_domains_regen
+            COMMAND python3 ${PROJECT_SOURCE_DIR}/tools/gen_setting_domains.py
+                    --check --out ${KESTREL_AIR_DIR}/src/setting_domains_air.h)
+    else()
+        message(STATUS "WARNING: KESTREL_AIR_DIR unset - setting-domain regen check NOT wired (air header unchecked against descriptors)")
+    endif()
+endfunction()
 
 # Run99 gate mechanism: the Dec-13 delivery-gate tests live in
 # the Ascent shipping path, not only the legacy CMake path,
@@ -83,6 +97,15 @@ function(kestrel_gate_tests)
         target_link_libraries(sky_modes_test PRIVATE pthread)
         add_test(NAME sky_modes_test COMMAND sky_modes_test)
     endif()
+    # Run104 R-L7: the evidence channel's own test belongs in the
+    # gate, not only the legacy path. Explicit sources, as there.
+    if(NOT TARGET sd_log_test)
+        add_executable(sd_log_test base/sd_log.cpp tools/test/sd_log_test.cpp)
+        target_include_directories(sd_log_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(sd_log_test PRIVATE pthread)
+        add_test(NAME sd_log_test COMMAND sd_log_test)
+    endif()
+    kestrel_regen_check()
     add_test(NAME settings_keys COMMAND ${CMAKE_COMMAND}
         -DSRC=${PROJECT_SOURCE_DIR}
         -P ${PROJECT_SOURCE_DIR}/tools/check_settings.cmake)

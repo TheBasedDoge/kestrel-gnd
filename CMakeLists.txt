@@ -346,6 +346,16 @@ if(KESTREL_TESTS)
     add_executable(sd_log_test base/sd_log.cpp tools/test/sd_log_test.cpp)
     target_link_libraries(sd_log_test pthread)
     add_test(NAME sd_log_test COMMAND sd_log_test)
+    # Run104 R-L2: regen --check against the checked-in air header,
+    # wired only when a kestrel-air checkout is named; unset is loud.
+    set(KESTREL_AIR_DIR "" CACHE PATH "kestrel-air checkout for the setting-domain regen check")
+    if(KESTREL_AIR_DIR)
+        add_test(NAME setting_domains_regen
+            COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/gen_setting_domains.py
+                    --check --out ${KESTREL_AIR_DIR}/src/setting_domains_air.h)
+    else()
+        message(STATUS "WARNING: KESTREL_AIR_DIR unset - setting-domain regen check NOT wired (air header unchecked against descriptors)")
+    endif()
     kestrel_test(imu_stream_test motion radio)
     kestrel_test(msp_telem_test msp)
     kestrel_test(msp_osd_hide_test msp)

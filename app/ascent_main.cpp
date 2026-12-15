@@ -64,7 +64,6 @@ namespace {
 // Run101 landing trackers (display/config_landing.hpp):
 // menu/thermal paths note the new commanded value so the
 // landing that follows does not reset a second time.
-bool g_bytecap_rewritten=false;
 display::LandingTracker g_early_land{650}, g_codec_land{0}, g_overlap_land{0}, g_bytecap_land{0};
 volatile sig_atomic_t interrupted = 0, menu_requested = 0;
 // Copies each UI frame's damage to the overlay plane on the other core while
@@ -251,6 +250,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // link-up (88a) so an air unit holding MILD/STRONG/Fast is
         // driven standard. Codec Clock kept: 500 honoured loud,
         // 600/300/400 -> DEFAULT loud. Phase dial persisted run101.
+        // Run104 L22: boot loud lines print before SD log init, so
+        // they never reached the card (only the ByteCap rewrite was
+        // reprinted). Buffer every one and reprint after SD init:
+        // into the log when writing, into sd_log's held pending when
+        // commanded on but the card is not there yet.
+        std::string boot_loud;
+        auto loud=[&](const char* fmt, auto... args){
+            char buf[1024];
+            snprintf(buf,sizeof buf,fmt,args...);
+            printf("%s",buf);
+            boot_loud+=buf;};
         int session_phase_ms = 0;  // run101: persisted, restored
         int session_late_pct = 0;  // run101: persisted, restored at startup
         {
@@ -275,7 +285,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             const auto r = prune88::resolve(s);
             auto rw=[&](const char* key,int old,int now,auto setting){
                 if(old!=now){settings.set(setting,now);
-                    printf("run88 prune: %s stored %d -> %d (deleted/fixed, tombstone)\n",key,old,now);}};
+                    loud("run88 prune: %s stored %d -> %d (deleted/fixed, tombstone)\n",key,old,now);}};
             rw("ar8030_early_strip_frac",s.early_strip_frac,r.value.early_strip_frac,radio::setting::ar8030_early_strip_frac);
             rw("ar8030_binning_filter",s.binning_filter,r.value.binning_filter,radio::setting::ar8030_binning_filter);
             rw("ar8030_codec_clock",s.codec_clock,r.value.codec_clock,radio::setting::ar8030_codec_clock);
@@ -295,10 +305,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             rw("front_phase",s.front_phase,r.value.front_phase,display::setting::front_phase);
             if(r.rewrites) settings.flush();
             if(r.codec_migrated)
-                printf("run89 codec clock migration: legacy stored %d -> state %d %s LOUD (legacy 500=both500, invalid=bothDEFAULT, never silent 600->500)\n",s.codec_clock,r.value.codec_clock,codec_clock_split::name(r.value.codec_clock-10));
+                loud("run89 codec clock migration: legacy stored %d -> state %d %s LOUD (legacy 500=both500, invalid=bothDEFAULT, never silent 600->500)\n",s.codec_clock,r.value.codec_clock,codec_clock_split::name(r.value.codec_clock-10));
             if(r.codec_loud)
-                printf("run89 codec clock: state %s LOUD commanded air %d MHz goggle %d MHz; bench ceiling, span win unmeasured, air500 Early floor rises, goggle500 thermal/core\n",codec_clock_split::name(r.value.codec_clock-10),codec_clock_split::air_mhz(r.value.codec_clock-10),codec_clock_split::goggle_mhz(r.value.codec_clock-10));
-            printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap-profile=%d(0=16,1=8,2=0,persisted) loop-on row-bits early-dial=%d; strips=%d (geometry claim needs 4)\n",
+                loud("run89 codec clock: state %s LOUD commanded air %d MHz goggle %d MHz; bench ceiling, span win unmeasured, air500 Early floor rises, goggle500 thermal/core\n",codec_clock_split::name(r.value.codec_clock-10),codec_clock_split::air_mhz(r.value.codec_clock-10),codec_clock_split::goggle_mhz(r.value.codec_clock-10));
+            loud("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap-profile=%d(0=16,1=8,2=0,persisted) loop-on row-bits early-dial=%d; strips=%d (geometry claim needs 4)\n",
                    r.rewrites, r.value.strip_overlap, r.value.early_strip_frac, settings.get(radio::setting::ar8030_strips));
         }
         { // Pruned-key scrub: unknown keys are preserved verbatim,
@@ -316,11 +326,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
           settings.set(display::setting::slack_floor_us, 6000);
           const bool flushed=settings.flush();
           bool gone=true; for(const char* k:kScrub) gone=gone&&!settings.has_key(k);
-          printf("run96 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit (pre-run95 rollback validator ignores 6000, walk resurrects - stated, old binary cannot be fixed)%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
+          loud("run96 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit (pre-run95 rollback validator ignores 6000, walk resurrects - stated, old binary cannot be fixed)%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
         }
         { const int bc0=settings.get(radio::setting::ar8030_byte_cap);
-          if(bc0<0||bc0>2){ g_bytecap_rewritten=true; settings.set(radio::setting::ar8030_byte_cap,0); settings.flush();
-              printf("byte cap: stored %d out of domain {0,1,2} rewritten OFF LOUD (never HARD)\n",bc0); } }
+          if(bc0<0||bc0>2){ settings.set(radio::setting::ar8030_byte_cap,0); settings.flush();
+              loud("byte cap: stored %d out of domain {0,1,2} rewritten OFF LOUD (never HARD)\n",bc0); } }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
@@ -351,14 +361,21 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // /media/dvr never exists there, SD log silently RAM.
             settings.set(dvr::setting::dvr_dir,std::string("/mnt/sd/fpvos/recordings"));
             settings.flush();
-            printf("sd-log: dvr_dir /media/dvr migrated to /mnt/sd/fpvos/recordings loud (run101)\n");}
+            loud("%s","sd-log: dvr_dir /media/dvr migrated to /mnt/sd/fpvos/recordings loud (run101)\n");}
         sd_log::init(settings.get(dvr::setting::dvr_dir));
         sd_log::set_enabled(settings.get(hud::setting::hud_debug));
-        if(g_bytecap_rewritten) printf("byte cap: stored out-of-domain value rewritten OFF LOUD (never HARD)\n");
+        if(settings.get(hud::setting::hud_debug)&&!boot_loud.empty())
+            printf("boot loud lines reprinted for SD log (first printed before SD init):\n%s",boot_loud.c_str());
         if(settings.get(radio::setting::ar8030_byte_cap)==1) printf("byte cap: stored 1 was SHADOW, now SOFT actuating run102 LOUD - set OFF if not wanted; flash new ground+new air together, never pair old ground SHADOW with new air or new SOFT/HARD with old air\n");
-        printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
-               settings.get(hud::setting::hud_debug)?"ON":"OFF",
-               settings.get(hud::setting::hud_debug)?"enabled":"disabled");
+        { const bool dbg=settings.get(hud::setting::hud_debug);
+          const std::string sd_path=sd_log::current_path();
+          // Commanded is not writing (run104 L22): claim from the
+          // actual open log, fault loud when there is none.
+          if(dbg&&sd_path.empty())
+              printf("debug info startup ON: SD log FAULT commanded ON but NOT WRITING (retrying on sync tick, check card mount/space; one store hud_debug; air logs not commanded, air handler is a no-op)\n");
+          else
+              printf("debug info startup %s: SD log %s%s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
+                     dbg?"ON":"OFF",dbg?"writing ":"disabled",sd_path.c_str()); }
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
         o.link.tx_power_mw=o.link.tx_power_want_mw=settings.get(radio::setting::tx_power_mw);
@@ -690,8 +707,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 sd_log::set_enabled(on);
                 // Run99: model.debug follows live, not boot-latched.
                 { auto prefs = model.preferences(); prefs.debug = on; model.set_preferences(prefs); }
-                printf("debug info %s: SD log %s flush=%d (air logs not commanded)\n",on?"ON":"OFF",on?"started":"closed",flushed);
-                return std::string(on?"Debug Info ON - SD log started":"Debug Info OFF - SD log closed");
+                const std::string sd_path=sd_log::current_path();
+                if(on&&sd_path.empty()) {
+                    printf("debug info ON: SD log FAULT commanded ON but NOT WRITING (retrying on sync tick, check card mount/space) flush=%d (air logs not commanded)\n",flushed);
+                    return std::string("Debug Info ON - SD log NOT WRITING (retrying, check card)");
+                }
+                printf("debug info %s: SD log %s%s flush=%d (air logs not commanded)\n",on?"ON":"OFF",on?"writing ":"closed",sd_path.c_str(),flushed);
+                return std::string(on?"Debug Info ON - SD log writing":"Debug Info OFF - SD log closed");
             }
             if(id=="beam_race") {
                 if(value < 0 || value > 2) throw std::runtime_error("Beam racing mode out of range");
@@ -1131,7 +1153,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                         printf("codec clock goggle actual %d MHz%s, goggle SoC %d.%02d C (peak %d.%02d C, %d s raised)\n",decode_defer::codec_clock_actual_mhz().load(),soak.reverted()?" (reverted from the setting)":"",telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s());
                         break;
                     case ThermalSoak::Action::LogUnavailable:
-                        printf("codec clock goggle %d MHz: goggle SoC temperature unavailable - the 100 C revert is blind for goggle end\n",cc);
+                        printf("codec clock goggle %d MHz: goggle SoC temperature unavailable for %d s - the 100 C revert is blind for goggle end (%d s raised; re-warns on the 10 s cadence while blind)\n",cc,soak.blind_s(),soak.raised_s());
                         break;
                     case ThermalSoak::Action::None:
                         break;

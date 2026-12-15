@@ -19,10 +19,12 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <csignal>
 #include <set>
 #include <string>
 #include <vector>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -78,6 +80,26 @@ template <class F> static int in_child(F fn) {
     int st = 0;
     waitpid(pid, &st, 0);
     return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+// Like in_child, but fn's return is the child's exit code, so a child
+// can assert on sd_log's status API from inside.
+template <class F> static int in_child_rc(F fn) {
+    fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0) { alarm(30); _exit(fn()); }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+// Poll pred every 100 ms for up to ~8 s (several 2 s sync ticks).
+template <class F> static bool wait_for(F pred) {
+    for (int i = 0; i < 80; i++) {
+        if (pred()) return true;
+        usleep(100 * 1000);
+    }
+    return pred();
 }
 
 // The log is written to the card, synced while on, and closed when off.
@@ -163,6 +185,97 @@ static void test_prune_by_number(const std::string &dir) {
     for (const std::string &n : now) if (!before.count(n)) unlink((dir + "/" + n).c_str());
 }
 
+// Run104 L22: commanded on with no card is a fault state, not writing;
+// when the directory appears (late card insert) the writer's sync-tick
+// retry opens a log with no menu toggle, and text printed while not
+// writing was held and lands in it.
+static void test_late_dir_retry(const std::string &dir) {
+    const std::string blocker = dir + "/sdlog_blocker_" + std::to_string(getpid());
+    const std::string logdir = blocker + "/rec";
+    unlink(blocker.c_str());
+    if (FILE *f = fopen(blocker.c_str(), "w")) fclose(f);   // a file, not a dir
+    const int r = in_child_rc([&]() -> int {
+        sd_log::init(logdir);
+        sd_log::set_enabled(true);
+        if (!sd_log::enabled() || sd_log::writing() || !sd_log::current_path().empty())
+            return 2;   // commanded on, truthfully not writing
+        printf("sd_log_test held while no card\n");
+        fflush(stdout);
+        unlink(blocker.c_str());
+        mkdir(blocker.c_str(), 0755);          // the card "arrives"
+        if (!wait_for([] { return sd_log::writing(); })) return 3;
+        if (sd_log::current_path().empty()) return 4;
+        printf("sd_log_test after late card\n");
+        fflush(stdout);
+        sd_log::flush();   // reader drains the pipe into pending first
+        sd_log::set_enabled(false);
+        if (sd_log::enabled() || sd_log::writing()) return 5;
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  late-dir child exit %d\n", r);
+    const std::set<std::string> made = logs_in(logdir);
+    CHECK(made.size() == 1);
+    for (const std::string &n : made) {
+        const std::string text = read_file(logdir + "/" + n);
+        CHECK(text.find("SD LOG NOT WRITING") != std::string::npos);
+        CHECK(text.find("sd_log_test held while no card\n") != std::string::npos);
+        CHECK(text.find("sd-log: this log is also in") != std::string::npos);
+        CHECK(text.find("sd_log_test after late card\n") != std::string::npos);
+        CHECK(text.find("sd-log: off") != std::string::npos);
+        unlink((logdir + "/" + n).c_str());
+    }
+    rmdir(logdir.c_str());
+    rmdir(blocker.c_str());
+}
+
+// Run104 L22: a write failure (RLIMIT_FSIZE stands in for a full card)
+// closes the log loud and stops claiming to write; once writes can land
+// again the next sync tick reopens a new log and the unwritten remainder
+// is requeued into it, not silently discarded forever.
+static void test_write_failure_reopen(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const int r = in_child_rc([&]() -> int {
+        signal(SIGXFSZ, SIG_IGN);
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_FSIZE, &rl) != 0) return 2;
+        const rlim_t hard = rl.rlim_max;
+        rl.rlim_cur = 4096;
+        if (setrlimit(RLIMIT_FSIZE, &rl) != 0) return 2;
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (!sd_log::writing()) return 3;
+        for (int i = 0; i < 300; i++)
+            printf("sd_log_test fill line %d padding padding\n", i);
+        fflush(stdout);
+        if (!wait_for([] { return sd_log::enabled() && !sd_log::writing() &&
+                                  sd_log::current_path().empty(); }))
+            return 4;   // failure closed it; status stops claiming
+        rl.rlim_cur = hard;
+        if (setrlimit(RLIMIT_FSIZE, &rl) != 0) return 5;
+        if (!wait_for([] { return sd_log::writing(); })) return 6;
+        printf("sd_log_test recovered after full card\n");
+        fflush(stdout);
+        usleep(2600 * 1000);                   // one sync of the new log
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  write-failure child exit %d\n", r);
+    std::string all;
+    size_t made = 0;
+    for (const std::string &n : logs_in(dir)) if (!before.count(n)) {
+        made++;
+        all += read_file(dir + "/" + n);
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(made >= 2);                          // failed log + reopened log
+    CHECK(all.find("WARNING card write failed") != std::string::npos);
+    CHECK(all.find("sd_log_test fill line 299") != std::string::npos);
+    CHECK(all.find("sd_log_test recovered after full card\n") != std::string::npos);
+    CHECK(all.find("sd-log: off") != std::string::npos);
+}
+
 int main() {
     // Run 57: an idle frame-log pass must not fsync the card.
     CHECK(!frame_log::should_sync(0, 0));
@@ -186,6 +299,8 @@ int main() {
     CHECK(sd_log::prune_count(5, 1) == 5);
     CHECK(sd_log::prune_count(5, 0) == 5);
     test_log_reaches_card(dir);
+    test_late_dir_retry(dir);
+    test_write_failure_reopen(dir);
     test_clean_exit_with_writer_running(dir);
     test_prune_by_number(dir);
     printf(fails ? "sd_log_test: %d FAILED\n" : "sd_log_test: all passed\n", fails);

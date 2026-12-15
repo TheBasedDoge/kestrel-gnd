@@ -2,8 +2,9 @@
 // (base/thermal_soak.hpp, run 45): the 100 C revert latches (one
 // write, one line, however long the SoC stays hot), the soak line's
 // actual MHz stays truthful after it, peak/raised seconds track the
-// soak, a missing temperature is said once, and a setting change
-// clears the latch.
+// soak, a missing temperature is said at once and re-said on the
+// 10-tick cadence with blind seconds counting (run104 L26), and a
+// setting change clears the latch.
 #include <cstdio>
 
 #include "base/thermal_soak.hpp"
@@ -25,12 +26,19 @@ int main() {
     CHECK(s.peak_x100() == 7500);
     CHECK(s.raised_s() == 10);
 
-    // Missing temperature: said once, ticks do not advance the log
-    // cadence, and it is said again after a valid reading intervenes.
+    // Missing temperature: said at once, blind ticks do not advance
+    // the log cadence, and it is said again after a valid reading
+    // intervenes. Blind seconds count and reset on a valid reading;
+    // raised seconds keep counting while blind (clock still raised).
+    const int raised_before_blind = s.raised_s();
     CHECK(s.tick(500, false, 0) == Action::LogUnavailable);
+    CHECK(s.blind_s() == 1 && s.raised_s() == raised_before_blind + 1);
     CHECK(s.tick(500, false, 0) == Action::None);
+    CHECK(s.blind_s() == 2);
     CHECK(s.tick(500, true, 7600) == Action::None);
+    CHECK(s.blind_s() == 0);
     CHECK(s.tick(500, false, 0) == Action::LogUnavailable);
+    CHECK(s.blind_s() == 1);
 
     // 100 C exactly reverts, once: staying hot neither re-reverts
     // nor spams, and the actual clock reads 300 from then on.
@@ -56,6 +64,21 @@ int main() {
     for (int i = 0; i < 9; i++) CHECK(t.tick(300, true, 10000) == Action::None);
     CHECK(t.tick(300, true, 10000) == Action::Log);
     CHECK(t.actual_mhz() == 300 && !t.reverted() && t.raised_s() == 0);
+
+    // Long blind stretch: re-warn every 10 blind ticks (1, 11, 21),
+    // quiet between, blind_s exact; a setting change resets it.
+    ThermalSoak b;
+    for (int i = 1; i <= 21; i++) {
+        const Action a = b.tick(500, false, 0);
+        CHECK(a == (i % 10 == 1 ? Action::LogUnavailable : Action::None));
+        CHECK(b.blind_s() == i);
+    }
+    CHECK(b.raised_s() == 21);
+    CHECK(b.tick(500, true, 7000) == Action::None);
+    CHECK(b.blind_s() == 0);
+    CHECK(b.tick(500, false, 0) == Action::LogUnavailable);
+    CHECK(b.tick(0, false, 0) == Action::None);
+    CHECK(b.blind_s() == 0);
 
     if (fails) return 1;
     std::printf("thermal_soak_test: ok\n");

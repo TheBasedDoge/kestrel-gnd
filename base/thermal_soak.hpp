@@ -15,9 +15,13 @@
 // - Peak temperature and seconds spent raised ride the soak line, so
 //   a codec-500 soak verdict (still climbing? plateaued where?) is
 //   readable from the log instead of reconstructed from 10 s samples.
-// - A missing temperature reading while raised is said once. Before
-//   it was silent, which also meant the 100 C revert was blind and
-//   nothing in the log showed it.
+// - A missing temperature reading while raised is said at once and
+//   re-said on the existing 10-tick log cadence for as long as it
+//   stays missing, with blind_s() counting the blind seconds
+//   (run104 L26; before, warned once and raised_s froze, so a long
+//   blind stretch read as a moment). No auto-revert/time-cap: that
+//   constant is Alex's decision, not invented here. Raised seconds
+//   keep counting while blind - the clock is still raised.
 struct ThermalSoak {
     enum class Action { None, Log, Revert, LogUnavailable };
 
@@ -30,15 +34,17 @@ struct ThermalSoak {
             peak_x100_ = 0;
             raised_s_ = 0;
             log_ticks_ = 0;
-            unavailable_warned_ = false;
+            blind_s_ = 0;
         }
         if (setting_ <= 0) return Action::None;
         if (!temp_valid) {
-            if (unavailable_warned_) return Action::None;
-            unavailable_warned_ = true;
-            return Action::LogUnavailable;
+            if (setting_ > 300 && !reverted_) raised_s_++;
+            blind_s_++;
+            // First blind tick, then every 10th: the soak log cadence.
+            return blind_s_ % 10 == 1 ? Action::LogUnavailable
+                                      : Action::None;
         }
-        unavailable_warned_ = false;
+        blind_s_ = 0;
         if (temp_x100 > peak_x100_) peak_x100_ = temp_x100;
         if (temp_x100 >= 10000 && setting_ > 300 && !reverted_) {
             reverted_ = true;
@@ -61,11 +67,14 @@ struct ThermalSoak {
     void reset_latch() { reverted_ = false; setting_ = -1; }  // re-pick generation
     int peak_x100() const { return peak_x100_; }
     int raised_s() const { return raised_s_; }
+    // Consecutive seconds with no temperature reading while raised
+    // (0 when the last tick had one): the LogUnavailable line's age.
+    int blind_s() const { return blind_s_; }
 
 private:
     int setting_ = 0;
     bool reverted_ = false;
-    bool unavailable_warned_ = false;
+    int blind_s_ = 0;
     int peak_x100_ = 0;
     int raised_s_ = 0;
     int log_ticks_ = 0;

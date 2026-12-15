@@ -45,7 +45,11 @@ struct State {
     std::string pending;
     size_t dropped = 0;
     std::atomic<size_t> written{0};   // bytes onto the card, this log
-    std::atomic<bool> write_warned{false};
+    // Commanded (Debug Info on) vs writing (file_fd >= 0): run104 L22.
+    // Commanded with no fd is the fault state the writer retries out of.
+    std::atomic<bool> commanded{false};
+    std::atomic<bool> writer_started{false};
+    bool redirect_warned = false;     // under write_m
     std::mutex write_m;  // one writer on the card at a time (the thread, or turning off)
 };
 State& state = *new State();   // never deleted, on purpose
@@ -61,7 +65,8 @@ std::string& pending = state.pending;
 std::string& path_now = state.path;
 size_t& dropped = state.dropped;
 std::atomic<size_t>& written = state.written;
-std::atomic<bool>& write_warned = state.write_warned;
+std::atomic<bool>& commanded = state.commanded;
+std::atomic<bool>& writer_started = state.writer_started;
 std::mutex& write_m = state.write_m;
 
 // A log's number, from the line it starts with (0: a log from before they
@@ -109,28 +114,65 @@ unsigned prune(const std::string& dir, size_t* gone_out) {
     return next;
 }
 
-void write_out(int fd, const std::string& chunk, size_t lost) {
+// Writes chunk (and the dropped-bytes note) and fsyncs. False on any
+// write/fsync failure, with *consumed chunk bytes that did land and *err
+// the errno: the caller says the transition loud, closes, and requeues
+// the rest - a full/removed card must not silently discard forever
+// (run104 L22; before, warn-once and every later chunk was dropped).
+bool write_out(int fd, const std::string& chunk, size_t lost,
+               size_t* consumed, int* err) {
+    *consumed = 0;
+    *err = 0;
     if (lost) {
         char note[96];
         const int k = snprintf(note, sizeof note, "sd-log: %zu bytes not written, the card was behind\n", lost);
-        if (k > 0 && write(fd, note, (size_t)k) < 0) {}
+        if (k > 0) {
+            for (int w = 0; w < k;) {
+                const ssize_t r = write(fd, note + w, (size_t)(k - w));
+                if (r <= 0) {
+                    if (r < 0 && errno == EINTR) continue;
+                    *err = r < 0 ? errno : EIO;
+                    return false;
+                }
+                w += (int)r;
+            }
+        }
     }
     for (size_t w = 0; w < chunk.size();) {
         const ssize_t r = write(fd, chunk.data() + w, chunk.size() - w);
         if (r <= 0) {
             if (r < 0 && errno == EINTR) continue;
-            // Run 49: a full/failed card was silent (only the 1 MB pending
-            // overflow ever said so). Once per log, straight to the service
-            // log - printf here would queue into the log that just failed.
-            if (!write_warned.exchange(true) && out_fd >= 0)
-                dprintf(out_fd, "sd-log: WARNING card write failed (%s) - log truncated, "
-                                "check card space\n", r < 0 ? strerror(errno) : "short write");
-            break;
+            *err = r < 0 ? errno : EIO;
+            *consumed = w;
+            return false;
         }
         w += (size_t)r;
         written += (size_t)r;
+        *consumed = w;
     }
-    if (!chunk.empty() || lost) fsync(fd);
+    if ((!chunk.empty() || lost) && fsync(fd) != 0) {
+        *err = errno;
+        return false;
+    }
+    return true;
+}
+
+// Writing -> failed transition, loud once per failure (the next failure
+// is a new log's, after a reopen): say it, close, clear the path so
+// current_path() stops claiming, requeue what did not land ahead of
+// newer pending text. write_m held, m not held.
+void fail_close(int fd, const std::string& chunk, size_t consumed, int err) {
+    printf("sd-log: WARNING card write failed (%s) - SD LOG NOT WRITING, "
+           "closing and retrying on the sync tick, check card space/mount\n",
+           strerror(err));
+    {
+        std::lock_guard<std::mutex> lk(m);
+        if (file_fd == fd) { file_fd = -1; path_now.clear(); }
+        const std::string rest = chunk.substr(consumed);
+        if (rest.size() + pending.size() <= kMaxPending) pending = rest + pending;
+        else dropped += rest.size();
+    }
+    close(fd);
 }
 
 void reader(int pipe_fd) {
@@ -150,13 +192,15 @@ void reader(int pipe_fd) {
             w += r;
         }
         std::lock_guard<std::mutex> lk(m);
-        if (file_fd >= 0) {                               // else off
+        if (commanded) {   // held (capped) even while no log is open yet
             if (pending.size() + (size_t)n <= kMaxPending) pending.append(buf, (size_t)n);
             else dropped += (size_t)n;
         }
         reader_busy = false;
     }
 }
+
+bool try_open(bool loud_fail);   // below; write_m held
 
 void writer() {
     pthread_setname_np(pthread_self(), "sd-log-write");
@@ -167,6 +211,12 @@ void writer() {
             cv.wait_for(lk, std::chrono::milliseconds(kSyncMs));
         }
         std::lock_guard<std::mutex> wl(write_m);
+        if (!commanded) continue;
+        // Commanded on but no log (card absent at enable, or closed
+        // after a write failure): retry the open on this existing sync
+        // tick. Failures stay quiet - the fault was said loud at the
+        // transition into it; success says so in try_open.
+        if (file_fd < 0 && !try_open(false)) continue;
         std::string chunk;
         size_t lost = 0;
         int fd;
@@ -176,7 +226,11 @@ void writer() {
             lost = dropped; dropped = 0;
             fd = file_fd;
         }
-        if (fd >= 0) write_out(fd, chunk, lost);
+        if (fd < 0) continue;   // turned off between the checks
+        size_t consumed = 0;
+        int err = 0;
+        if (!write_out(fd, chunk, lost, &consumed, &err))
+            fail_close(fd, chunk, consumed, err);
     }
 }
 
@@ -188,55 +242,49 @@ bool redirect() {
     fflush(stdout); fflush(stderr);
     const int fd = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0);   // not for children
     if (fd < 0 || dup2(p[1], STDOUT_FILENO) < 0 || dup2(p[1], STDERR_FILENO) < 0) {
-        printf("sd-log: cannot redirect the output\n");
+        if (!state.redirect_warned) {
+            state.redirect_warned = true;
+            printf("sd-log: WARNING cannot redirect the output - SD LOG NOT WRITING\n");
+        }
         return false;
     }
     out_fd = fd;
     close(p[1]);
     pipe_fd = p[0];
     std::thread(reader, p[0]).detach();
-    std::thread(writer).detach();
     return true;
 }
 
 }  // namespace
 
-void init(const std::string& dir) { log_dir = dir; }
+void init(const std::string& dir) {
+    std::lock_guard<std::mutex> wl(write_m);
+    log_dir = dir;
+}
 
-void set_enabled(bool on) {
-    if (!on) {
-        // What is pending goes to the card, then the log is closed.
-        std::lock_guard<std::mutex> wl(write_m);
-        int fd;
-        std::string chunk;
-        size_t lost;
-        {
-            std::lock_guard<std::mutex> lk(m);
-            if (file_fd < 0) return;
-            fd = file_fd; file_fd = -1;
-            chunk.swap(pending);
-            lost = dropped; dropped = 0;
-        }
-        char kOff[128];
-        snprintf(kOff, sizeof kOff, "sd-log: off (HUD > Debug Info), %zu bytes this log\n",
-                 written.load());
-        chunk += kOff;
-        write_out(fd, chunk, lost);
-        close(fd);
-        printf("%s", kOff);
-        return;
+namespace {
+// One open attempt: mount check, prune, create, head, redirect.
+// write_m held, commanded on, no log open. loud_fail says why not (the
+// commanded transition); writer retries pass false so a missing card
+// does not spam every sync tick. Success is always loud - it is the
+// fail -> writing transition, and the line lands in the new log.
+bool try_open(bool loud_fail) {
+    if (log_dir.empty()) {
+        if (loud_fail)
+            printf("sd-log: WARNING no log directory set - SD LOG NOT WRITING, RAM only\n");
+        return false;
     }
-    {
-        std::lock_guard<std::mutex> lk(m);
-        if (file_fd >= 0 || log_dir.empty()) return;
-    }
+    // Redirect first: if it cannot, no log file is created for a log
+    // nothing can reach (and retries do not churn files on the card).
+    if (!redirect()) return false;
     // The partition, not the mount point S35dvrpart makes in any case: a
     // directory on the same device as its parent is not mounted (as the DVR
     // checks it).
     if (!mounted_dir::on_mounted_partition(log_dir) ||
         !mounted_dir::ensure_dir(log_dir)) {
-        printf("sd-log: WARNING %s is not a mounted recordings partition - SD LOG NOT WRITING, RAM only, check card mount\n", log_dir.c_str());
-        return;
+        if (loud_fail)
+            printf("sd-log: WARNING %s is not a mounted recordings partition - SD LOG NOT WRITING, RAM only, check card mount (retrying)\n", log_dir.c_str());
+        return false;
     }
     size_t rotated = 0;
     const unsigned number = prune(log_dir, &rotated);
@@ -256,17 +304,33 @@ void set_enabled(bool on) {
         fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0644);
         if (fd < 0 && errno != EEXIST) break;
     }
-    if (fd < 0) { printf("sd-log: cannot open %s: %s\n", path.c_str(), strerror(errno)); return; }
+    if (fd < 0) {
+        if (loud_fail)
+            printf("sd-log: WARNING cannot open %s: %s - SD LOG NOT WRITING, RAM only (retrying)\n",
+                   path.c_str(), strerror(errno));
+        return false;
+    }
     {
         char head[128];
         const int k = snprintf(head, sizeof head,
                                "sd-log: log #%u on this card (rotation deleted %zu old, newest %zu kept)\n",
                                number, rotated, kKeep);
-        if (k > 0 && write(fd, head, (size_t)k) < 0) {}
+        // Head-write failure is a failed open, checked (run104 L22):
+        // a log whose first line cannot land is not writing.
+        bool head_ok = k > 0;
+        for (int w = 0; head_ok && w < k;) {
+            const ssize_t r = write(fd, head + w, (size_t)(k - w));
+            if (r <= 0) {
+                if (r < 0 && errno == EINTR) continue;
+                head_ok = false;
+                if (loud_fail)
+                    printf("sd-log: WARNING head write to %s failed (%s) - SD LOG NOT WRITING, RAM only (retrying)\n",
+                           path.c_str(), r < 0 ? strerror(errno) : "short write");
+            } else w += (int)r;
+        }
+        if (!head_ok) { close(fd); unlink(path.c_str()); return false; }
     }
-    if (!redirect()) { close(fd); return; }
     written = 0;
-    write_warned = false;
     {
         std::lock_guard<std::mutex> lk(m);
         file_fd = fd;
@@ -274,12 +338,65 @@ void set_enabled(bool on) {
     }
     printf("sd-log: this log is also in %s (HUD > Debug Info is on, rotation deleted %zu old)\n",
            path.c_str(), rotated);
+    return true;
+}
+}  // namespace
+
+void set_enabled(bool on) {
+    std::lock_guard<std::mutex> wl(write_m);
+    if (!on) {
+        // What is pending goes to the card, then the log is closed.
+        int fd;
+        std::string chunk;
+        size_t lost;
+        bool was_commanded;
+        {
+            std::lock_guard<std::mutex> lk(m);
+            was_commanded = commanded.exchange(false);
+            fd = file_fd; file_fd = -1;
+            path_now.clear();
+            chunk.swap(pending);
+            lost = dropped; dropped = 0;
+        }
+        if (!was_commanded && fd < 0) return;
+        if (fd < 0) {
+            printf("sd-log: off (HUD > Debug Info), was commanded ON but NOT WRITING - no log was open\n");
+            return;
+        }
+        char kOff[128];
+        snprintf(kOff, sizeof kOff, "sd-log: off (HUD > Debug Info), %zu bytes this log\n",
+                 written.load());
+        chunk += kOff;
+        size_t consumed = 0;
+        int err = 0;
+        if (!write_out(fd, chunk, lost, &consumed, &err))
+            printf("sd-log: WARNING card write failed (%s) on close - log truncated, check card space/mount\n",
+                   strerror(err));
+        close(fd);
+        printf("%s", kOff);
+        return;
+    }
+    bool was_commanded;
+    {
+        std::lock_guard<std::mutex> lk(m);
+        was_commanded = commanded.exchange(true);
+        if (file_fd >= 0) return;
+    }
+    if (!writer_started.exchange(true)) std::thread(writer).detach();
+    // Redirect even if the card is absent: output still reaches the
+    // service log through the reader, and pending text is held for the
+    // log the writer's retry opens when a card appears.
+    redirect();
+    try_open(!was_commanded);
 }
 
 std::string current_path() {
     std::lock_guard<std::mutex> lk(m);
     return file_fd >= 0 ? path_now : std::string();
 }
+
+bool enabled() { return commanded.load(); }
+bool writing() { return file_fd.load() >= 0; }
 
 void restore_output() {
     const int fd = out_fd;
@@ -333,7 +450,12 @@ void flush(bool may_wait) {
         const size_t lost = dropped;
         dropped = 0;
         lk.unlock();
-        write_out(fd, chunk, lost);
+        size_t consumed = 0;
+        int err = 0;
+        if (!write_out(fd, chunk, lost, &consumed, &err)) {
+            fail_close(fd, chunk, consumed, err);
+            wait_drained(rd, 300);   // loud line reaches the service log before exec/exit
+        }
         return;
     }
     // No allocation here: the text as it is, then nothing pending.

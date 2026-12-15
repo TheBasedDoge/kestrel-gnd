@@ -182,7 +182,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     // commanded-not-running until linked with the capability
     // (stripoverlap=1 / bytecap=1), then sent. A persisted
     // non-default must never be invisible held state.
-    choice("Strip Overlap",e.strip_overlap,true,true,{{0,"16"},{1,"8"},{2,"0"}});
+    choice("Strip Overlap",e.strip_overlap,true,true,table(air::kArStripOverlapVals,air::kArStripOverlapLabels,air::kArStripOverlapCount));
     { auto& rc = controls_["Strip Overlap"];
       rc.known = true; rc.enabled = true;
       rc.reason = std::string("Rows coded past each strip join: 16 default/today, 8, or 0. Persisted; seam check is the verdict.")
