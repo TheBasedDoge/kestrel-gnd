@@ -762,11 +762,12 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_.pulse_done_count() != pulse_done_logged_) {
                 pulse_done_logged_ = clock_lock_.pulse_done_count();
                 const auto& ps = clock_lock_.last_pulse();
-                printf("screen lock: t=%.1f PULSE done reason %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u trim-written %.1f ppm commanded %.1f ppm\n",
+                printf("screen lock: t=%.1f PULSE done reason %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s err-at-fire %+.0f us evidence %+.0f us residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u trim-written %.1f ppm commanded %.1f ppm\n",
                        double(now) / 1e6,
                        display::ClockLock::pulse_reason_name(ps.reason),
                        ps.excess_us, ps.correction0_us, ps.peak_dev_ppm,
-                       ps.duration_s, ps.residual_err_us,
+                       ps.duration_s, ps.err_at_fire_us,
+                       ps.innov_at_fire_us, ps.residual_err_us,
                        ps.base_start_ppm, ps.base_end_ppm,
                        ps.history_n, ps.history_segments,
                        double(trim_written_ppb_) / 1000.0,
@@ -775,12 +776,13 @@ class Ar9311Screen final : public PlaneScreen {
             if (clock_lock_.pulse_cancel_count() != pulse_cancel_logged_) {
                 pulse_cancel_logged_ = clock_lock_.pulse_cancel_count();
                 const auto& ps = clock_lock_.last_cancel();
-                printf("screen lock: t=%.1f PULSE cancel reason %s cancel %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u\n",
+                printf("screen lock: t=%.1f PULSE cancel reason %s cancel %s excess %.0f us correction %.0f us peak-dev %.0f ppm duration %.2f s err-at-fire %+.0f us evidence %+.0f us residual-err %+.0f us base %+.1f->%+.1f ppm history n %u segments %u\n",
                        double(now) / 1e6,
                        display::ClockLock::pulse_reason_name(ps.reason),
                        display::ClockLock::pulse_cancel_name(ps.cancel),
                        ps.excess_us, ps.correction0_us, ps.peak_dev_ppm,
-                       ps.duration_s, ps.residual_err_us,
+                       ps.duration_s, ps.err_at_fire_us,
+                       ps.innov_at_fire_us, ps.residual_err_us,
                        ps.base_start_ppm, ps.base_end_ppm,
                        ps.history_n, ps.history_segments);
             }
@@ -1108,7 +1110,6 @@ class Ar9311Screen final : public PlaneScreen {
                            clock_lock_.pulse_reason()),
                        cand.evidence & display::ClockLock::kEvMedian ? "median " : "",
                        cand.evidence & display::ClockLock::kEvLevel ? "level " : "",
-                       cand.evidence & display::ClockLock::kEvCumulative ? "cumulative " : "",
                        cand.evidence & display::ClockLock::kEvLatched ? "latched" : "",
                        clock_lock_.last_jump_innov_us(),
                        clock_lock_.pending_jump_us(),

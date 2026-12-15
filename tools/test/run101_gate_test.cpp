@@ -10,6 +10,8 @@
 #include "display/late_fraction.hpp"
 #include "display/late_target.hpp"
 #include "display/tear_fallback.hpp"
+#include "display/config_landing.hpp"
+#include "display/clock_lock.hpp"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -28,6 +30,30 @@ static bool contains(const std::string& hay, const char* needle) {
     return hay.find(needle) != std::string::npos;
 }
 #endif
+
+using display::ClockLock;
+static ClockLock settled4() {
+    ClockLock q(-190); q.set_beam_race(true); q.set_beam_target_us(4000);
+    q.set_settle_mode(2); q.seed_saved_rate(-190);
+    for (int sec = 0; sec < 60; ++sec)
+        q.update(sec, 4000, 16667, true, 2, false);
+    return q;
+}
+static double plant4(ClockLock& q, int sec, double slack) {
+    double prev = q.trim_ppm();
+    double trim = q.update(sec, slack, 16667, true, 2, false);
+    for (int f = 0; f < 60; ++f) {
+        double tt = sec + f / 60.0;
+        double applied = q.pulse_active() ? q.pulse_servo(tt)
+            : prev + (trim - prev) * f / 60.0;
+        q.note_applied_trim(tt, applied);
+        slack += (applied + 190) / 60.0;
+    }
+    double end = q.pulse_active() ? q.pulse_servo(sec + 1.0) : trim;
+    q.note_applied_trim(sec + 1.0, end);
+    return slack;
+}
+
 int main() {
     using namespace display;
     CHECK(kBaseBeamTargetUs == 4000, "run101 base constant 4ms");
@@ -171,6 +197,116 @@ int main() {
           !contains(screen, "constant 6 ms"),
           "screen composes on named 4ms constant");
 #endif
+    // --- Link-drop landing: assumed constant ---
+    {
+        LandingTracker e{650};
+        CHECK(!e.observe(true, 650), "held boot no reset");
+        CHECK(!e.observe(false, 650), "boot first landing default no reset");
+        CHECK(!e.observe(false, 650), "steady landed no reset");
+        CHECK(!e.observe(true, 650) && !e.observe(false, 650),
+              "link drop/return same value zero resets");
+        bool flap_reset = false;
+        for (int i = 0; i < 5; ++i)
+            flap_reset |= e.observe(true, 650) || e.observe(false, 650);
+        CHECK(!flap_reset, "capability flapping same value zero resets");
+        CHECK(!e.observe(true, 700) && e.observe(false, 700),
+              "changed while held one reset on landing");
+        CHECK(!e.observe(false, 700), "no second reset after landing");
+        CHECK(!e.observe(true, 700) && !e.observe(false, 700),
+              "drop/return at new value zero resets");
+        LandingTracker c{0};
+        CHECK(c.observe(false, 500), "boot first landing non-default resets once");
+        CHECK(!c.observe(true, 500) && !c.observe(false, 500),
+              "codec drop/return same air MHz zero resets");
+        CHECK(!c.observe(true, 0) && c.observe(false, 0),
+              "codec changed while held one reset");
+#ifdef KESTREL_SOURCE_DIR
+        const std::string asc = slurp("app/ascent_main.cpp");
+        CHECK(contains(asc, "assumed constant - no config reset"),
+              "landing same-value log line present");
+        CHECK(!contains(asc, "capability landed - config reset"),
+              "old unconditional landing reset gone");
+#endif
+    }
+    // --- Pulse correction sized by measured err (Alex) ---
+    {
+        auto q = settled4(); double slack = 4600; int sec = 60;
+        for (int i = 0; i < 2; ++i, ++sec) slack = plant4(q, sec, slack);
+        slack += 2000;
+        for (int end = sec + 45; sec < end; ++sec)
+            slack = plant4(q, sec, slack);
+        std::printf("pulse prior-err slack %.0f corr %.0f err-fire %.0f innov %.0f jumps %u\n",
+                    slack, q.last_pulse().correction0_us,
+                    q.last_pulse().err_at_fire_us,
+                    q.last_pulse().innov_at_fire_us, q.jump_count());
+        CHECK(std::fabs(slack - 4000) < 400,
+              "step with prior err lands on target not prior err");
+        CHECK(q.last_pulse().correction0_us > 2300,
+              "correction capped at distance to target, exceeds innov");
+        CHECK(q.jump_count() == 1, "no stacking re-fire same error");
+    }
+    {
+        auto q = settled4(); double slack = 6000; int sec = 60;
+        for (int end = sec + 45; sec < end; ++sec)
+            slack = plant4(q, sec, slack);
+        CHECK(std::fabs(slack - 4000) < 400, "settled step lands target");
+        CHECK(std::fabs(q.last_pulse().correction0_us - 2000) < 300,
+              "settled correction ~= innov");
+    }
+    {
+        auto q = settled4();
+        q.update(60, 6000, 16667, true, 2, false);
+        CHECK(q.pulse_active() && q.jump_correction_us() != 0,
+              "crossing setup pulse active");
+        q.update(61, 3700, 16667, true, 2, false);
+        CHECK(q.jump_correction_us() == 0 &&
+              q.last_cancel().cancel == ClockLock::PulseCancel::Returned,
+              "err crossing stops spend");
+    }
+    {
+        auto q = settled4(); double slack = 6000; int sec = 60;
+        slack = plant4(q, sec++, slack);
+        slack = 4300; double extreme = slack;
+        for (int end = sec + 45; sec < end; ++sec) {
+            slack = plant4(q, sec, slack);
+            extreme = std::min(extreme, slack);
+        }
+        std::printf("pulse partial-return slack %.0f extreme %.0f\n",
+                    slack, extreme);
+        CHECK(extreme > 3700, "partial return no overshoot past target band");
+        CHECK(std::fabs(slack - 4000) < 500, "partial return settles near target");
+    }
+    {
+        // Overcorrection direction: prior err +600, step +2000
+        // => err -1400, correction 1400 < innov 2000.
+        auto q = settled4(); double slack = 3400; int sec = 60;
+        for (int i = 0; i < 2; ++i, ++sec) slack = plant4(q, sec, slack);
+        slack += 2000;
+        for (int end = sec + 45; sec < end; ++sec)
+            slack = plant4(q, sec, slack);
+        std::printf("pulse overcorr slack %.0f corr %.0f\n",
+                    slack, q.last_pulse().correction0_us);
+        CHECK(q.last_pulse().correction0_us < 1700,
+              "correction capped below innov when prior err opposite");
+        CHECK(std::fabs(slack - 4000) < 400,
+              "overcorrection direction lands on target");
+    }
+    {
+        // Stacking: second step during pulse replaces future
+        // spend with measured err, never adds remainder.
+        auto q = settled4(); double slack = 6000; int sec = 60;
+        slack = plant4(q, sec++, slack);
+        slack += 1500;
+        double extreme = slack;
+        for (int end = sec + 45; sec < end; ++sec) {
+            slack = plant4(q, sec, slack);
+            extreme = std::min(extreme, slack);
+        }
+        std::printf("pulse stacking slack %.0f extreme %.0f jumps %u\n",
+                    slack, extreme, q.jump_count());
+        CHECK(extreme > 3600, "stacking fire no remainder overshoot");
+        CHECK(std::fabs(slack - 4000) < 400, "stacking lands on target");
+    }
     std::printf(fails ? "run101 gate FAIL %d\n" : "run101 gate PASS\n", fails);
     return fails ? 1 : 0;
 }

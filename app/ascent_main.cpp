@@ -8,6 +8,7 @@
 #include "base/thermal_soak.hpp"
 #include "base/video_pool.hpp"
 #include "display/mode_trial.hpp"
+#include "display/config_landing.hpp"
 #include "display/osd_overlay.hpp"
 #include "dvr/format_card.hpp"
 #include "display/settings.hpp"
@@ -61,6 +62,10 @@
 #include <utility>
 
 namespace {
+// Run101 landing trackers (display/config_landing.hpp):
+// menu/thermal paths note the new commanded value so the
+// landing that follows does not reset a second time.
+display::LandingTracker g_early_land{650}, g_codec_land{0};
 volatile sig_atomic_t interrupted = 0, menu_requested = 0;
 // Copies each UI frame's damage to the overlay plane on the other core while
 // LVGL draws the next frame into its other buffer. The only overlay producer.
@@ -873,10 +878,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             if (id=="Video Mode") receiver.screen->note_pipeline_config_change(1);
             else if (id=="Codec Clock") {
                 codec_clock_split::thermal_reverted().store(false);
+                g_codec_land.last_landed=codec_clock_split::air_mhz(
+                    codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                g_codec_land.known=true;
                 receiver.screen->note_pipeline_config_change(2);
             }
             else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
-            else if (id=="Early Strip") receiver.screen->note_pipeline_config_change(4);
+            else if (id=="Early Strip") {
+                g_early_land.last_landed=settings.get(radio::setting::ar8030_early_strip_frac);
+                g_early_land.known=true;
+                receiver.screen->note_pipeline_config_change(4);
+            }
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
             return applied;
         };
@@ -1078,6 +1090,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                               printf("codec clock thermal revert persisted: state %s -> %s flush=%d (re-pick to re-apply)\n",
                                      codec_clock_split::name(cur), codec_clock_split::name(down), flushed);
                           }
+                          g_codec_land.last_landed=codec_clock_split::air_mhz(
+                              codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                          g_codec_land.known=true;
                           receiver.screen->note_pipeline_config_change(2);
                           printf("codec clock goggle %d MHz at %d.%02d C: thermal revert write %s readback %d MHz (re-pick setting to re-apply, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,ok?"ok":"REFUSED actual-unknown",rb,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s()); }
                         break;
@@ -1135,20 +1150,34 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             model.backend.service.connected = o.radio;
             model.backend.service.provider_connected = telemetry.fresh(now);
             controls.update(model.backend, now);
-            {   // Run96 capability-landing config reset: Early/
-                // Codec actually landing steps geometry then,
-                // not at command time.
-                static bool early_held=true, codec_held=true;
+            {   // Run101: capability landing config-resets only
+                // when the commanded value actually changed
+                // since last landing (Alex: settings assumed
+                // constant until an update changes them; link
+                // drop/return alone resets nothing).
                 auto held=[&](const char* id){
                     auto it=model.backend.controls.find(id);
                     return it==model.backend.controls.end() ||
                            it->second.reason.find("HELD")!=std::string::npos; };
                 const bool eh=held("Early Strip"), ch=held("Codec Clock");
-                if(early_held && !eh){ receiver.screen->note_pipeline_config_change(4);
-                    printf("display: early strip capability landed - config reset\n"); }
-                if(codec_held && !ch){ receiver.screen->note_pipeline_config_change(2);
-                    printf("display: codec clock capability landed - config reset\n"); }
-                early_held=eh; codec_held=ch;
+                static uint32_t seen_restart_n=0;
+                const uint32_t restart_n=radio_model.air_unit().state().restart_n;
+                if(restart_n!=seen_restart_n){ seen_restart_n=restart_n;
+                    g_early_land.invalidate(); g_codec_land.invalidate();
+                    printf("display: air restarted - landing trackers invalidated\n"); }
+                const int early_val=settings.get(radio::setting::ar8030_early_strip_frac);
+                const int codec_val=codec_clock_split::air_mhz(
+                    codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                static bool early_was_held=true, codec_was_held=true;
+                if(g_early_land.observe(eh,early_val)){ receiver.screen->note_pipeline_config_change(4);
+                    printf("display: early strip landed changed %d - config reset\n",early_val); }
+                else if(early_was_held && !eh)
+                    printf("display: early strip landed same %d assumed constant - no config reset\n",early_val);
+                if(g_codec_land.observe(ch,codec_val)){ receiver.screen->note_pipeline_config_change(2);
+                    printf("display: codec clock landed changed air %dMHz - config reset\n",codec_val); }
+                else if(codec_was_held && !ch && codec_val!=0)
+                    printf("display: codec clock landed same air %dMHz assumed constant - no config reset\n",codec_val);
+                early_was_held=eh; codec_was_held=ch;
             }
             auto& screen_control=model.backend.controls["screen_mode"];
             screen_control={}; screen_control.known=true; screen_control.enabled=true;

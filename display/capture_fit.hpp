@@ -48,12 +48,12 @@ struct CaptureFit {
     // Run98 pure offset step (Alex: do NOT drop rate history):
     // retain samples, new intercept segment (strip x segment
     // fixed effects), slope common. Detection can lag ~3 s
-    // (level/cumulative), so caller passes candidate
+    // (level), so caller passes candidate
     // since-time (goggle clock us, end of first step second)
     // and fire time: samples after fire are REASSIGNED to the
     // new segment and retained; the transition second plus
     // intermediate-level samples between since and fire
-    // (cumulative/gradual steps, mixed levels) are excluded -
+    // (gradual steps, mixed levels) are excluded -
     // retaining those biased slope ~60-85 ppm in probes.
     // Pre-step history is retained untouched.
     // 0 = unknown: boundary is latest sample, same rule.

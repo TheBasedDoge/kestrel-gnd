@@ -127,7 +127,8 @@ class ClockLock {
     // Percentiles are margin/logging only, never SCHED.
     enum class CandidateState { Idle = 0, Armed, Confirmed, Fired, Cancelled };
     static constexpr unsigned kEvMedian = 1, kEvLevel = 2,
-                              kEvCumulative = 4, kEvLatched = 8;
+                              kEvCumulative = 4,  // reserved, deleted run101 (log compat)
+                              kEvLatched = 8;
     struct CandidateInfo {
         CandidateState state = CandidateState::Idle;
         double offset_us = 0;
@@ -140,6 +141,7 @@ class ClockLock {
         PulseCancel cancel = PulseCancel::None;
         double excess_us = 0, correction0_us = 0, peak_dev_ppm = 0;
         double duration_s = 0, residual_err_us = 0;
+        double err_at_fire_us = 0, innov_at_fire_us = 0;
         double base_start_ppm = 0, base_end_ppm = 0;
         unsigned history_n = 0, history_segments = 0;
     };
@@ -288,6 +290,8 @@ class ClockLock {
           pulse_reason_(o.pulse_reason_), pulse_start_t_(o.pulse_start_t_),
           pulse_peak_dev_(o.pulse_peak_dev_), pulse_excess_(o.pulse_excess_),
           pulse_correction0_(o.pulse_correction0_),
+          pulse_err_at_fire_(o.pulse_err_at_fire_),
+          pulse_innov_at_fire_(o.pulse_innov_at_fire_),
           pulse_base_start_(o.pulse_base_start_),
           pulse_done_count_(o.pulse_done_count_),
           pulse_cancel_count_(o.pulse_cancel_count_),
@@ -368,6 +372,8 @@ class ClockLock {
         pulse_reason_ = o.pulse_reason_; pulse_start_t_ = o.pulse_start_t_;
         pulse_peak_dev_ = o.pulse_peak_dev_; pulse_excess_ = o.pulse_excess_;
         pulse_correction0_ = o.pulse_correction0_;
+        pulse_err_at_fire_ = o.pulse_err_at_fire_;
+        pulse_innov_at_fire_ = o.pulse_innov_at_fire_;
         pulse_base_start_ = o.pulse_base_start_;
         pulse_done_count_ = o.pulse_done_count_;
         pulse_cancel_count_ = o.pulse_cancel_count_;
@@ -483,9 +489,9 @@ class ClockLock {
             // state machine, two evidence channels (median
             // innovation, sustained level), one fire path, one
             // segment tag per candidate. Strong median fires at
-            // once; gating median arms (latched); cumulative is
-            // median innovation accumulation; level is sustained
-            // confirmation both directions. A pure
+            // once; gating median arms (latched); level is
+            // sustained measured-err confirmation both ways
+            // (cumulative deleted run101, see below). A pure
             // offset is an intercept step, not a rate change:
             // history is retained, fit is common-slope/separate-
             // intercept, only transition seconds are excluded.
@@ -508,19 +514,40 @@ class ClockLock {
             // back beyond the model by >600 us.
             bool level_cancelled = false;
             bool level_return_strong = false;
-            if (pulse_reason_ == PulseReason::Level &&
+            bool jump_returned = false;
+            // Run101 (Alex): pulse correction is based on
+            // measured error, not changes. Termination is
+            // measured too: err crossing target, or (Jump)
+            // err reaching the +-250 us band, stops spending
+            // instead of completing a precomputed integral.
+            const double dev_now = trim_ - base_;
+            const double predicted_final_err = err_now -
+                std::copysign(dev_now * dev_now / (2.0 * kJumpSlewPpmPerS),
+                              dev_now);
+            if (pulse_reason_ != PulseReason::None &&
                 jump_correction_us_ != 0 && qualified &&
                 ((err_now * jump_correction_us_ < 0 &&
                   std::fabs(err_now) >= 250.0) ||
-                 (innov * jump_correction_us_ > 0 &&
+                 (pulse_reason_ == PulseReason::Jump &&
+                  std::fabs(err_now) <= 750.0 &&
+                  (std::fabs(predicted_final_err) <= 250.0 ||
+                   predicted_final_err * jump_correction_us_ < 0)) ||
+                 (pulse_reason_ == PulseReason::Level &&
+                  innov * jump_correction_us_ > 0 &&
                   std::fabs(innov) > 600.0 &&
                   std::fabs(err_now) <= 500.0))) {
+                last_err_us_ = err_now;  // residual = terminating sample
+                const bool was_level =
+                    pulse_reason_ == PulseReason::Level;
                 cancel_pulse(PulseCancel::Returned, t, false);
+                if (!was_level) jump_returned = true;
                 // Consume only a plain return: a strong step-back
                 // is a median jump and must fire this second,
                 // not strand deficit on slow drift.
-                level_cancelled = std::fabs(innov) <= kJumpInnovUs;
-                level_return_strong = !level_cancelled;
+                if (was_level) {
+                    level_cancelled = std::fabs(innov) <= kJumpInnovUs;
+                    level_return_strong = !level_cancelled;
+                }
             }
             auto segment_step = [&]() {
                 if (cand_.segment_tagged) return;  // one per step
@@ -543,27 +570,29 @@ class ClockLock {
                 }
                 candidate_idle();
             };
-            // One fire path into the existing pulse. offset_us is
-            // the measured level step; correction_us is what the
-            // pulse spends (level fires stop at residual buffer).
+            // One fire path. offset_us is evidence step;
+            // correction_us is FUTURE spend set directly from
+            // measured err (Jump: err_now; Level: err-buffer).
+            // Stacking replaces unspent remainder, never adds
+            // to it (that overshot by the remainder).
             auto fire_candidate = [&](double offset_us, double correction_us,
                                       double evidence_us, PulseReason reason) {
                 if (cand_.state == CandidateState::Fired) return;
                 cand_.state = CandidateState::Confirmed;
                 if (!cand_.counted) { ++jump_count_; cand_.counted = true; }
                 last_jump_innov_us_ = evidence_us;
-                jump_correction_us_ = std::clamp(
-                    wrap_phase_us(jump_correction_us_ - correction_us,
-                                  refresh_us),
+                jump_correction_us_ = std::clamp(correction_us,
                     -refresh_us / 2, refresh_us / 2);
                 segment_step();
-                if (cand_.evidence & (kEvCumulative | kEvLevel))
+                if (cand_.evidence & kEvLevel)
                     for (auto& sm : history_)
                         if (sm.t >= cand_.since_t - 1.0) sm.excluded = true;
                 cand_.state = CandidateState::Fired;
                 last_candidate_ = {CandidateState::Fired, offset_us,
                     cand_.evidence, cand_.settled_prior, true};
                 ++candidate_fire_count_;
+                pulse_err_at_fire_ = err_now;
+                pulse_innov_at_fire_ = evidence_us;
                 start_pulse(reason, std::fabs(offset_us), t);
                 candidate_idle();
                 far_streak_ = 0;
@@ -571,7 +600,8 @@ class ClockLock {
             const bool settled_prior = have_err_ &&
                 std::fabs(last_err_us_) <= 1500 && err_ema_valid_ &&
                 std::fabs(err_ema_us_) <= 1500;
-            bool fired_this_second = level_cancelled;
+            bool fired_this_second = level_cancelled ||
+                (jump_returned && std::fabs(innov) <= kJumpInnovUs);
             if (level_cancelled) {
                 candidate_cancel();
             } else if (event_switch) {
@@ -590,11 +620,6 @@ class ClockLock {
                     cand_.evidence & kEvLatched &&
                     t - cand_.since_t > 10.0)
                     candidate_cancel();
-                if (cand_.state == CandidateState::Armed &&
-                    (cand_.evidence & kEvCumulative) &&
-                    !(cand_.evidence & kEvLevel) &&
-                    t - cand_.since_t > 3.5)
-                    candidate_cancel();  // stale cumulative, no leak
                 bool latch_partial_consumed = false;
                 // Latched candidate confirmation / return-cancel.
                 // Partial return only shrinks the offset estimate;
@@ -628,6 +653,7 @@ class ClockLock {
                     cand_.state == CandidateState::Armed &&
                     (cand_.evidence & kEvLatched) && qualified && track &&
                     estimated_ && cand_.settled_prior &&
+                    pending_target_step_us_.load() == 0 &&
                     err_now * cand_.offset_us < 0 &&
                     std::fabs(err_now) >=
                         std::min(500.0, std::fabs(cand_.offset_us) / 4)) {
@@ -637,7 +663,7 @@ class ClockLock {
                         candidate_cancel();  // returned before pulse
                         slope_freeze_s_ = 5;
                     } else if (std::fabs(innov) <= kJumpInnovUs) {
-                        fire_candidate(cand_.offset_us, cand_.offset_us,
+                        fire_candidate(cand_.offset_us, err_now,
                                        cand_.offset_us, PulseReason::Jump);
                         fired_this_second = true;
                     }
@@ -675,6 +701,8 @@ class ClockLock {
                         last_jump_innov_us_ = innov;
                     } else if (strong_median && estimated_ && track &&
                                qualified &&
+                               pending_target_step_us_.load() == 0 &&
+                               std::fabs(err_now) > 500.0 &&
                                (settled_prior ||
                                 jump_correction_us_ * innov > 0)) {
                         if (cand_.state != CandidateState::Armed) {
@@ -687,37 +715,21 @@ class ClockLock {
                         // err was nonzero: correction is err-based
                         // (bring err to target), not full innov,
                         // which would overshoot by the prior err.
-                        fire_candidate(innov,
-                                       level_return_strong ? -err_now
-                                                           : innov,
+                        // Run101: correction = -err_now always
+                        // (measured error); innov is evidence /
+                        // segmentation only. Settled prior:
+                        // err ~= -innov, behaviour unchanged.
+                        fire_candidate(innov, err_now,
                                        innov, PulseReason::Jump);
                     } else if (qualified && track) {
-                        // Cumulative + level evidence into the same
-                        // candidate. Cumulative: same-sign innovs
-                        // each >300 within 3.5 s, three of them.
-                        if (std::fabs(innov) > 300.0 &&
-                            !(cand_.evidence & kEvLatched)) {
-                            if (cand_.state == CandidateState::Armed &&
-                                (cand_.evidence & kEvCumulative) &&
-                                cand_.offset_us * innov > 0 &&
-                                t - cand_.since_t <= 3.5) {
-                                cand_.offset_us += innov;
-                                ++cand_.innov_count;
-                            } else if (!(cand_.evidence & kEvLevel) ||
-                                       cand_.offset_us * innov > 0) {
-                                const unsigned ev = cand_.evidence;
-                                const double since = cand_.since_t;
-                                cand_.state = CandidateState::Armed;
-                                cand_.offset_us = innov;
-                                cand_.innov_count = 1;
-                                cand_.since_t = (ev & kEvLevel) ? since : t;
-                                cand_.evidence = ev | kEvCumulative;
-                            }
-                            cand_.evidence |= kEvMedian | kEvCumulative;
-                        } else if (cand_.evidence & kEvCumulative &&
-                                   !(cand_.evidence & kEvLevel)) {
-                            candidate_cancel();
-                        }
+                        // Run101: cumulative candidate DELETED
+                        // (Alex: avg err 2 s >=2 ms total or
+                        // delete). Implemented, it collapsed into
+                        // Level: 2 s avg >=1000 pre-empts Level's
+                        // 3 s >=700 streak with full correction
+                        // and no residual buffer. One sustained-
+                        // err channel (Level) remains; innovation
+                        // accumulation is gone with it.
                         // Level: sustained excess slack, excess side
                         // only, provisional bench constants above.
                         const bool level_ok = estimated_ &&
@@ -738,33 +750,21 @@ class ClockLock {
                                 cand_.since_t = t;
                             }
                             cand_.evidence |= kEvLevel;
-                            if (!(cand_.evidence & kEvCumulative))
-                                cand_.offset_us = -err_now;
+                            cand_.offset_us = -err_now;
                         } else {
                             level_streak_ = 0;
-                            if (cand_.evidence & kEvLevel &&
-                                !(cand_.evidence & kEvCumulative))
+                            if (cand_.evidence & kEvLevel)
                                 candidate_cancel();
                             else
                                 cand_.evidence &= ~kEvLevel;
                         }
-                        const bool cumulative_fire = estimated_ &&
-                            cand_.state == CandidateState::Armed &&
-                            (cand_.evidence & kEvCumulative) &&
-                            cand_.innov_count >= 3 &&
-                            std::fabs(cand_.offset_us) > kJumpInnovUs &&
-                            settled_prior;
                         while (!level_trigger_times_.empty() &&
                                t - level_trigger_times_.front() > 60.0)
                             level_trigger_times_.pop_front();
                         const bool level_fire = level_ok &&
                             level_streak_ >= kLevelStreakS &&
                             level_trigger_times_.size() < kLevelMaxPer60S;
-                        if (cumulative_fire) {
-                            fire_candidate(cand_.offset_us, cand_.offset_us,
-                                           cand_.offset_us,
-                                           PulseReason::Jump);
-                        } else if (level_fire) {
+                        if (level_fire) {
                             level_armed_ = false;
                             level_streak_ = 0;
                             level_trigger_times_.push_back(t);
@@ -773,8 +773,8 @@ class ClockLock {
                             // (fire subtracts it): spend dev integral
                             // = err - sign(err)*buffer, both ways.
                             fire_candidate(-err_now,
-                                           -err_now - std::copysign(
-                                               kLevelResidualUs, -err_now),
+                                           err_now - std::copysign(
+                                               kLevelResidualUs, err_now),
                                            -err_now, PulseReason::Level);
                         }
                     }
@@ -918,11 +918,10 @@ class ClockLock {
                 // catch-up: reset streak, inhibit 10 s provisional.
                 level_streak_ = 0;
                 level_inhibit_until_t_ = t + 10.0;
-                if ((cand_.evidence & kEvLevel) &&
-                    !(cand_.evidence & kEvCumulative))
+                if (cand_.evidence & kEvLevel)
                     cand_ = OffsetCandidate{};
                 else
-                    cand_.evidence &= ~kEvLevel;
+                    cand_.evidence &= ~kEvLevel;  // latched step survives
             }
         }
         history_.push_back({t, phase_ - integral_, seg_id_,
@@ -1388,7 +1387,9 @@ class ClockLock {
         if (jump_correction_us_ == 0 && dev == 0.0) {
             last_pulse_ = {pulse_reason_, PulseCancel::None,
                 pulse_excess_, pulse_correction0_, pulse_peak_dev_,
-                t - pulse_start_t_, last_err_us_, pulse_base_start_,
+                t - pulse_start_t_, last_err_us_,
+                pulse_err_at_fire_, pulse_innov_at_fire_,
+                pulse_base_start_,
                 base_, history_n(), history_segments()};
             ++pulse_done_count_;
             // Completion re-arms level: an under-corrected
@@ -1694,7 +1695,8 @@ class ClockLock {
         last_cancel_ = {pulse_reason_, why, pulse_excess_,
             pulse_correction0_, pulse_peak_dev_,
             pulse_start_t_ >= 0 ? t - pulse_start_t_ : 0,
-            last_err_us_, pulse_base_start_, base_,
+            last_err_us_, pulse_err_at_fire_, pulse_innov_at_fire_,
+            pulse_base_start_, base_,
             history_n(), history_segments()};
         ++pulse_cancel_count_;
         jump_correction_us_ = 0;
@@ -1869,7 +1871,6 @@ class ClockLock {
         bool settled_prior = false;
         bool segment_tagged = false;
         bool counted = false;
-        unsigned innov_count = 0;
     };
     OffsetCandidate cand_;
     CandidateInfo last_candidate_{};
@@ -1889,6 +1890,7 @@ class ClockLock {
     PulseReason pulse_reason_ = PulseReason::None;
     double pulse_start_t_ = -1, pulse_peak_dev_ = 0;
     double pulse_excess_ = 0, pulse_correction0_ = 0;
+    double pulse_err_at_fire_ = 0, pulse_innov_at_fire_ = 0;
     double pulse_base_start_ = 0;
     unsigned pulse_done_count_ = 0, pulse_cancel_count_ = 0;
     PulseStats last_pulse_{}, last_cancel_{};

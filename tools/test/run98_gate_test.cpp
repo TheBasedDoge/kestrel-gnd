@@ -235,13 +235,14 @@ int main() {
             slack = plant_second(q, sec, slack);
         CHECK(q.level_trigger_count() == 1,
               "median deficit level fire");
+        // Run101: cumulative deleted (collapsed into Level);
+        // gradual err is Level's channel, no cumulative bit.
         auto c = settled(); double sl = 6000;
-        for (int sec = 60; sec < 63; ++sec) {
-            sl -= 500; c.update(sec, sl, 16667, true, 2, false);
+        for (int sec = 60; sec < 75 && !c.level_trigger_count(); ++sec) {
+            sl -= 200; sl = plant_second(c, sec, sl);
         }
-        CHECK(c.jump_count() >= 1 &&
-              (c.candidate_info().evidence & ClockLock::kEvCumulative),
-              "cumulative fire evidence %u", c.candidate_info().evidence);
+        CHECK(!(c.candidate_info().evidence & ClockLock::kEvCumulative),
+              "cumulative deleted evidence %u", c.candidate_info().evidence);
         auto e = settled();
         e.update(60, 3000, 16667, true, 1, false);
         e.update(61, 3000, 16667, true, 1, false);

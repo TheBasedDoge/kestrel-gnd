@@ -122,6 +122,7 @@ struct UnitState {
     // Its standby mode (TLV 0x12) as it reports it, with how many times it has:
     // whether it goes to standby disarmed.
     uint32_t standby_n = 0;
+    uint32_t restart_n = 0;  // kestrel-air restarts (run= token change)
     bool standby = false;
 };
 

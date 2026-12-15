@@ -55,7 +55,8 @@ void Ar8030Link::clear_air_info() {
         air_info_seen_ = false;
     }
     air_strips_now_ = air_strips_max_ = 0;
-    air_run_.clear();
+    // air_run_ kept across link down: run= change on relink
+    // distinguishes battery swap/restart from a brief drop.
     // Run93 relink resend: clear every capability bool + UnitState
     // flag so relink info false->true transitions resend saved
     // Early/Codec/Ring/etc (battery swap silently reverted air).
@@ -1501,6 +1502,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
         } else if (it->first == "run") {
             if (!air_run_.empty() && it->second != air_run_) {
                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
+                model_.update_unit([](air::UnitState &a) { ++a.restart_n; });
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
                 if (air_info_feat_ & kAirFeatAntiFlicker) request_setting(CAM_ANTIFLICKER, antiflicker_hz.load());
