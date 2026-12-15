@@ -1115,19 +1115,25 @@ class Ar9311Screen final : public PlaneScreen {
                        clock_lock_.late_segment_count(),
                        clock_lock_.settle_track() ? "TRACK" : "ACQUIRE");
             }
+            // Run103 adversarial fix: Late segment check is NOT
+            // gated on jump_count - a latched crossing bumps
+            // jump_count at latch, the confirm fire bumps only
+            // late_segment_count, so gating on jump_count delayed
+            // the reset to the next unrelated jump.
+            const bool late_seg =
+                clock_lock_.late_segment_count() != late_seg_logged_;
+            late_seg_logged_ = clock_lock_.late_segment_count();
+            if (late_seg) {
+                late_.segment_reset(display::LateFraction::ResetReason::Jump);
+                if (pending_early_pts_)
+                    late_.add_missing(double(now) / 1e6, late_.expected_strips());
+                pending_early_pts_ = 0;
+                if (clock_lock_.jump_count() == jump_logged_)
+                    printf("screen lock: t=%.1f late window segmented (fired confirm of latched candidate, no new jump count)\n",
+                           double(now) / 1e6);
+            }
             if (clock_lock_.jump_count() != jump_logged_) {
                 jump_logged_ = clock_lock_.jump_count();
-                // Run103: Late segments only on confirmed/fired
-                // candidate; latched/consumed crossings keep buckets.
-                const bool late_seg =
-                    clock_lock_.late_segment_count() != late_seg_logged_;
-                late_seg_logged_ = clock_lock_.late_segment_count();
-                if (late_seg) {
-                    late_.segment_reset(display::LateFraction::ResetReason::Jump);
-                    if (pending_early_pts_)
-                        late_.add_missing(double(now) / 1e6, late_.expected_strips());
-                    pending_early_pts_ = 0;
-                }
                 const auto cand = clock_lock_.candidate_info();
                 printf("screen lock: t=%.1f JUMP #%u reason %s evidence %s%s%s disposition %s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window %s\n",
                        double(now) / 1e6, jump_logged_,

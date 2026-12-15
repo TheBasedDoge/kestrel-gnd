@@ -64,7 +64,7 @@ namespace {
 // Run101 landing trackers (display/config_landing.hpp):
 // menu/thermal paths note the new commanded value so the
 // landing that follows does not reset a second time.
-display::LandingTracker g_early_land{650}, g_codec_land{0};
+display::LandingTracker g_early_land{650}, g_codec_land{0}, g_overlap_land{0}, g_bytecap_land{0};
 volatile sig_atomic_t interrupted = 0, menu_requested = 0;
 // Copies each UI frame's damage to the overlay plane on the other core while
 // LVGL draws the next frame into its other buffer. The only overlay producer.
@@ -316,7 +316,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
           bool gone=true; for(const char* k:kScrub) gone=gone&&!settings.has_key(k);
           printf("run96 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit (pre-run95 rollback validator ignores 6000, walk resurrects - stated, old binary cannot be fixed)%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
         }
-        if(settings.get(radio::setting::ar8030_byte_cap)==1) printf("byte cap: stored 1 was SHADOW, now SOFT actuating run102 LOUD - set OFF if not wanted\n");
+        { const int bc0=settings.get(radio::setting::ar8030_byte_cap);
+          if(bc0<0||bc0>2){ settings.set(radio::setting::ar8030_byte_cap,0); settings.flush();
+              printf("byte cap: stored %d out of domain {0,1,2} rewritten OFF LOUD (never HARD)\n",bc0); } }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
@@ -350,6 +352,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             printf("sd-log: dvr_dir /media/dvr migrated to /mnt/sd/fpvos/recordings loud (run101)\n");}
         sd_log::init(settings.get(dvr::setting::dvr_dir));
         sd_log::set_enabled(settings.get(hud::setting::hud_debug));
+        if(settings.get(radio::setting::ar8030_byte_cap)==1) printf("byte cap: stored 1 was SHADOW, now SOFT actuating run102 LOUD - set OFF if not wanted; flash new ground+new air together, never pair old ground SHADOW with new air or new SOFT/HARD with old air\n");
         printf("debug info startup %s: SD log %s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
                settings.get(hud::setting::hud_debug)?"ON":"OFF",
                settings.get(hud::setting::hud_debug)?"enabled":"disabled");
@@ -902,6 +905,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
             else if (id=="Strip Overlap") receiver.screen->note_pipeline_config_change(11);
+            else if (id=="Diagnostics" && value==0) {
+                receiver.screen->note_pipeline_config_change(13);
+                printf("bytecap mode change: t=%.1f commanded OFF (0) via Diagnostics OFF - segment OFF/SOFT/HARD A/B here\n",
+                       kestrel_ui::monotonic_us()/1e6);
+            }
             else if (id=="Byte Cap") {
                 receiver.screen->note_pipeline_config_change(13);
                 const int bc=settings.get(radio::setting::ar8030_byte_cap);
@@ -1202,16 +1210,28 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 else if(codec_was_held && !ch && codec_val!=0)
                     printf("display: codec clock landed same air %dMHz assumed constant - no config reset\n",codec_val);
                 early_was_held=eh; codec_was_held=ch;
+                { const bool oh=held("Strip Overlap"), bh=held("Byte Cap");
+                  const int ov=settings.get(radio::setting::ar8030_strip_overlap);
+                  const int bv=settings.get(radio::setting::ar8030_byte_cap);
+                  if(g_overlap_land.observe(oh,ov)){ receiver.screen->note_pipeline_config_change(11);
+                      printf("display: strip overlap landed changed profile %d - config reset\n",ov); }
+                  if(g_bytecap_land.observe(bh,bv)){ receiver.screen->note_pipeline_config_change(13);
+                      printf("bytecap mode change: t=%.1f commanded %s (%d) landed - segment OFF/SOFT/HARD A/B here\n",
+                             now/1e6, bv==2?"HARD":bv==1?"SOFT":"OFF", bv); } }
                 static int seen_race_rung=-2; static uint64_t last_fallback_inform=0;
-                static int pending_fallback_rung=-1;
+                static int pending_fallback_rung=-1, informed_rung=-2;
                 const int rr=radio_model.encoder().state().race_rung;
                 if(rr!=seen_race_rung){
                     // Run103: defer-not-drop inside 5 s coalesce -
-                    // latest rung informs once window opens.
-                    if(seen_race_rung!=-2 && rr>=0) pending_fallback_rung=rr;
+                    // latest rung informs once window opens; a flip
+                    // back to the informed rung (or OFF) cancels.
+                    if(seen_race_rung!=-2 && rr>=0 && rr!=informed_rung)
+                        pending_fallback_rung=rr;
+                    else pending_fallback_rung=-1;
                     seen_race_rung=rr; }
                 if(pending_fallback_rung>=0 && now-last_fallback_inform>=5000000){
                     receiver.screen->note_link_fallback_step(pending_fallback_rung);
+                    informed_rung=pending_fallback_rung;
                     last_fallback_inform=now; pending_fallback_rung=-1; }
             }
             auto& screen_control=model.backend.controls["screen_mode"];

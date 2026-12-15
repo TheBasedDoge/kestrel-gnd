@@ -274,9 +274,9 @@ void Ar8030Link::apply(const radio::Command& c) {
         predict_mcs = a->profile == 1 ? 1 : 0;
         request_setting(CAM_PREDICT, predict_mcs.load());
     } else if (const auto* a = std::get_if<cmd::ByteCap>(&c)) {
-        // Shadow only (run 68): OFF today exactly, SHADOW log-only
-        // air-side. No actuation profile exists to send.
-        byte_cap = a->profile < 0 ? 0 : a->profile > 2 ? 2 : a->profile;
+        // Actuating (run102): 0 OFF, 1 SOFT, 2 HARD. Identity-or-0:
+        // out-of-domain garbage normalizes to OFF, never HARD.
+        byte_cap = (a->profile >= 0 && a->profile <= 2) ? a->profile : 0;
         request_setting(CAM_BYTE_CAP, byte_cap.load());
     } else if (const auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
         // Ground only: the strips thread's shadow counters. No

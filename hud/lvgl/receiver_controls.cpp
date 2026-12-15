@@ -212,8 +212,9 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         if(controls_["Diagnostics"].enabled)
             controls_["Diagnostics"].reason=
                 "SHADOW sets Queue Reorder, Predictive MCS and Decode Defer to "
-                "SHADOW and E2E Timestamps to LOG (OSD kept); OFF turns all five off. "
-                "Log-only either way. CUSTOM: set individually.";
+                "SHADOW and E2E Timestamps to LOG (OSD kept); it never arms Byte Cap. "
+                "OFF turns all five off AND clears actuating Byte Cap SOFT/HARD to OFF. "
+                "CUSTOM: set individually.";
     }
     // TEMPORARY HTS Poke: only where the air unit takes it
     // (htspoke=1, sc231ai only). Session-only; the reason carries
