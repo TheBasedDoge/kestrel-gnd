@@ -1249,8 +1249,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     static radio::OverlapEcho overlap_echo;
                     const int64_t obs_us=radio::overlap_observed_us().load();
                     const bool fresh=obs_us>0 && (int64_t)now-obs_us<2000000;
+                    // Observed strip mode, not the setting
+                    // (adversarial N2): whole-picture / air
+                    // clamped to 1 strip stamps ov=0 by
+                    // construction and must not fault.
                     const bool applicable=!oh &&
-                        settings.get(radio::setting::ar8030_strips)>1;
+                        radio::overlap_observed_strips().load()>1;
                     const auto ev=overlap_echo.check(applicable,ov,
                         fresh?radio::overlap_observed_rows().load():-1,
                         (int64_t)now);

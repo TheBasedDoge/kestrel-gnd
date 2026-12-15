@@ -11,14 +11,21 @@
 // report field is added by decision.
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
+#include "system/air/setting_descriptors.hpp"
 
 namespace radio {
 
-// Profile -> rows coded past each join (descriptor domain
-// {0:"16", 1:"8", 2:"0"}; garbage profile reads 16, matching
-// normalize/air identity-else-0).
+// Profile -> rows coded past each join, derived from the
+// descriptor domain labels ({0:"16", 1:"8", 2:"0"}) so this
+// is not a third copy of the domain; garbage profile reads
+// the default profile's rows, matching identity-else-0.
 inline int overlap_rows_for_profile(int profile) {
-    return profile == 1 ? 8 : profile == 2 ? 0 : 16;
+    const auto& d = air::setting_desc::by_id(
+        air::setting_desc::Id::StripOverlap);
+    const char* label = air::setting_desc::label_for(d, profile);
+    if (!label) label = air::setting_desc::label_for(d, d.default_value);
+    return label ? std::atoi(label) : 16;
 }
 
 struct OverlapEcho {
@@ -71,8 +78,13 @@ inline std::atomic<int64_t>& overlap_observed_us() {
     static std::atomic<int64_t> us{0};
     return us;
 }
-inline void overlap_observe(int rows, int64_t now_us) {
+inline std::atomic<int>& overlap_observed_strips() {
+    static std::atomic<int> strips{0};
+    return strips;
+}
+inline void overlap_observe(int rows, int strips, int64_t now_us) {
     overlap_observed_rows().store(rows, std::memory_order_relaxed);
+    overlap_observed_strips().store(strips, std::memory_order_relaxed);
     overlap_observed_us().store(now_us, std::memory_order_relaxed);
 }
 

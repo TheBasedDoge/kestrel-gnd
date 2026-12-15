@@ -558,9 +558,25 @@ class ClockLock {
             // unexplained remainder (invariant: credit =
             // sum of known steps - sum of explained follows).
             if (t >= step_credit_until_t_) step_credit_us_ = 0;
-            const double credit_avail = step_credit_us_ +
+            const double pending_step =
                 wrap_phase_us(pending_target_step_us_.load(),
-                              refresh_us) - pending_explained_us_;
+                              refresh_us);
+            if (pending_step == 0 && pending_explained_us_ != 0) {
+                // Net-zero pending (adversarial F1): steps noted
+                // and reversed before consumption, follow partly
+                // explained against the first. The reversal's
+                // follow is still known-step innov, but only
+                // inside the same 10 s window: convert the
+                // remainder to expiring stored credit instead of
+                // a phantom pending_explained_ that would mask
+                // an unrelated opposite jump indefinitely and
+                // tax the next genuine step.
+                step_credit_us_ = -pending_explained_us_;
+                step_credit_until_t_ = t + 10.0;
+                pending_explained_us_ = 0;
+            }
+            const double credit_avail = step_credit_us_ +
+                pending_step - pending_explained_us_;
             double explained = 0;
             if (credit_avail * innov > 0)
                 explained = std::copysign(

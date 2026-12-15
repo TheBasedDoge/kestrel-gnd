@@ -50,6 +50,11 @@ struct State {
     std::atomic<bool> commanded{false};
     std::atomic<bool> writer_started{false};
     bool redirect_warned = false;     // under write_m
+    // Rotation once per commanded-on period (adversarial N1):
+    // write-fail/reopen cycles on a full card must not prune
+    // one retained log per cycle and eat the history.
+    bool pruned_this_enable = false;  // under write_m
+    unsigned last_number = 0;         // under write_m
     std::mutex write_m;  // one writer on the card at a time (the thread, or turning off)
 };
 State& state = *new State();   // never deleted, on purpose
@@ -287,7 +292,13 @@ bool try_open(bool loud_fail) {
         return false;
     }
     size_t rotated = 0;
-    const unsigned number = prune(log_dir, &rotated);
+    unsigned number;
+    if (!state.pruned_this_enable) {
+        number = prune(log_dir, &rotated);
+        state.pruned_this_enable = true;
+    } else {
+        number = state.last_number + 1;  // reopen: no rotation
+    }
     // Named as the recordings are (DVR::format_timestamped_filename: local
     // time, fpvOS_YYYYMMDD_HHMMSS), so a flight's log sorts with its videos.
     // A name already there gets _1, _2...: with the clock reset (see
@@ -331,6 +342,7 @@ bool try_open(bool loud_fail) {
         if (!head_ok) { close(fd); unlink(path.c_str()); return false; }
     }
     written = 0;
+    state.last_number = number;
     {
         std::lock_guard<std::mutex> lk(m);
         file_fd = fd;
@@ -353,6 +365,7 @@ void set_enabled(bool on) {
         {
             std::lock_guard<std::mutex> lk(m);
             was_commanded = commanded.exchange(false);
+            state.pruned_this_enable = false;
             fd = file_fd; file_fd = -1;
             path_now.clear();
             chunk.swap(pending);

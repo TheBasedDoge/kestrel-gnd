@@ -1180,6 +1180,28 @@ int main() {
                 q.jump_correction_us() < -1000,
                 "L8 excess over credit fires: jump %u corr %.0f",
                 q.jump_count(), q.jump_correction_us()); }
+        { auto q = settled95();  // reversal before consumption (F1)
+          // +2000 noted, follow +1500 explained while pending,
+          // step reversed -2000 before any consumption: net
+          // pending 0. Return follow inside the window is
+          // explained; the same opposite innov after expiry is
+          // an unexplained jump (no phantom credit).
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 7500, 16667, false, 2, false);  // unqualified follow
+          q.note_target_step(-2000); q.set_beam_target_us(6000);
+          q.update(61, 7500, 16667, true, 2, false);   // net-zero seen
+          q.update(62, 6000, 16667, true, 2, false);   // return -1500
+          CHECK(q.jump_count() == 0 && q.late_segment_count() == 0 &&
+                q.last_innov_sample().explained_us < -1400,
+                "L8 reversal return explained: jump %u expl %.0f",
+                q.jump_count(), q.last_innov_sample().explained_us);
+          for (int sec = 63; sec <= 72; ++sec)
+              q.update(sec, 6000, 16667, true, 2, false);
+          q.update(73, 4500, 16667, true, 2, false);   // innov -1500
+          CHECK(q.jump_count() == 1 &&
+                q.last_innov_sample().explained_us == 0,
+                "L8 no phantom credit after expiry: jump %u expl %.0f",
+                q.jump_count(), q.last_innov_sample().explained_us); }
         { auto q = settled95();  // credit expiry: late follow unexplained
           unsigned seg0 = q.segment_id();
           q.note_target_step(2000); q.set_beam_target_us(8000);

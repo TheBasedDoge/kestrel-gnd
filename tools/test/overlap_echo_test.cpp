@@ -47,9 +47,10 @@ int main() {
     CHECK(e.check(true, 1, -1, t0 + 41000000) == Event::None);
     CHECK(e.check(true, 1, -1, t0 + 50000000) == Event::None);
     // Observation singleton round-trips.
-    radio::overlap_observe(8, 123456);
+    radio::overlap_observe(8, 4, 123456);
     CHECK(radio::overlap_observed_rows().load() == 8);
     CHECK(radio::overlap_observed_us().load() == 123456);
+    CHECK(radio::overlap_observed_strips().load() == 4);
 
     if (fails) std::printf("%d overlap_echo checks FAILED\n", fails);
     return fails ? 1 : 0;

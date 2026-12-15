@@ -166,9 +166,7 @@ static const int kArHtsPokeCount = 8;
 // recreates the air encoder channel. Sent only to an air unit
 // that says stripoverlap=1, held loud in the menu until then.
 // Menu table derived from setting_descriptors.hpp (tranche 1);
-// receiver_controls still carries an inline copy of these three
-// choices - switching it to this table is a one-line follow-up
-// for that file's owner, golden-pinned by the descriptor test.
+// receiver_controls uses this table (run104, inline copy gone).
 inline constexpr auto kArStripOverlapMenu =
     setting_desc::menu_table(setting_desc::kStripOverlapDomain);
 inline constexpr const int* kArStripOverlapVals = kArStripOverlapMenu.vals;
