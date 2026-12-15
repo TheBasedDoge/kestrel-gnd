@@ -1104,13 +1104,14 @@ class Ar9311Screen final : public PlaneScreen {
                     late_.add_missing(double(now) / 1e6, late_.expected_strips());
                 pending_early_pts_ = 0;
                 const auto cand = clock_lock_.candidate_info();
-                printf("screen lock: t=%.1f JUMP #%u reason %s evidence %s%s%s%s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
+                printf("screen lock: t=%.1f JUMP #%u reason %s evidence %s%s%s disposition %s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
                        double(now) / 1e6, jump_logged_,
                        display::ClockLock::pulse_reason_name(
                            clock_lock_.pulse_reason()),
                        cand.evidence & display::ClockLock::kEvMedian ? "median " : "",
                        cand.evidence & display::ClockLock::kEvLevel ? "level " : "",
                        cand.evidence & display::ClockLock::kEvLatched ? "latched" : "",
+                       display::ClockLock::step_disposition_name(cand.disposition),
                        clock_lock_.last_jump_innov_us(),
                        clock_lock_.pending_jump_us(),
                        clock_lock_.jump_correction_us(),

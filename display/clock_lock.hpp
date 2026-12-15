@@ -129,12 +129,24 @@ class ClockLock {
     static constexpr unsigned kEvMedian = 1, kEvLevel = 2,
                               kEvCumulative = 4,  // reserved, deleted run101 (log compat)
                               kEvLatched = 8;
+    enum class StepDisposition { None = 0, Fired, Merged,
+                                 Latched, ConsumedReturn };
+    static const char* step_disposition_name(StepDisposition d) {
+        switch (d) {
+            case StepDisposition::Fired: return "fired";
+            case StepDisposition::Merged: return "merged";
+            case StepDisposition::Latched: return "latched";
+            case StepDisposition::ConsumedReturn: return "consumed-return";
+            default: return "none";
+        }
+    }
     struct CandidateInfo {
         CandidateState state = CandidateState::Idle;
         double offset_us = 0;
         unsigned evidence = 0;
         bool settled_prior = false;
         bool segment_tagged = false;
+        StepDisposition disposition = StepDisposition::None;
     };
     struct PulseStats {
         PulseReason reason = PulseReason::None;
@@ -303,6 +315,7 @@ class ClockLock {
           last_note_ppm_(o.last_note_ppm_), have_note_(o.have_note_),
           transition_exclude_(o.transition_exclude_),
           cand_(o.cand_), last_candidate_(o.last_candidate_),
+          last_disposition_(o.last_disposition_),
           candidate_fire_count_(o.candidate_fire_count_),
           candidate_cancel_count_(o.candidate_cancel_count_),
           level_inhibit_until_t_(o.level_inhibit_until_t_),
@@ -385,6 +398,7 @@ class ClockLock {
         last_note_ppm_ = o.last_note_ppm_; have_note_ = o.have_note_;
         transition_exclude_ = o.transition_exclude_;
         cand_ = o.cand_; last_candidate_ = o.last_candidate_;
+        last_disposition_ = o.last_disposition_;
         candidate_fire_count_ = o.candidate_fire_count_;
         candidate_cancel_count_ = o.candidate_cancel_count_;
         level_inhibit_until_t_ = o.level_inhibit_until_t_;
@@ -588,8 +602,11 @@ class ClockLock {
                     for (auto& sm : history_)
                         if (sm.t >= cand_.since_t - 1.0) sm.excluded = true;
                 cand_.state = CandidateState::Fired;
+                last_disposition_ = pulse_active_
+                    ? StepDisposition::Merged : StepDisposition::Fired;
                 last_candidate_ = {CandidateState::Fired, offset_us,
-                    cand_.evidence, cand_.settled_prior, true};
+                    cand_.evidence, cand_.settled_prior, true,
+                    last_disposition_};
                 ++candidate_fire_count_;
                 pulse_err_at_fire_ = err_now;
                 pulse_innov_at_fire_ = evidence_us;
@@ -652,7 +669,7 @@ class ClockLock {
                 if (!fired_this_second &&
                     cand_.state == CandidateState::Armed &&
                     (cand_.evidence & kEvLatched) && qualified && track &&
-                    estimated_ && cand_.settled_prior &&
+                    estimated_ &&
                     pending_target_step_us_.load() == 0 &&
                     err_now * cand_.offset_us < 0 &&
                     std::fabs(err_now) >=
@@ -671,7 +688,11 @@ class ClockLock {
                 if (!fired_this_second && !latch_partial_consumed) {
                     const bool strong_median =
                         std::fabs(innov) > kJumpInnovUs;
-                    if (strong_median && (!qualified || !track)) {
+                    if (strong_median && (!qualified || !track ||
+                        !estimated_ ||
+                        pending_target_step_us_.load() != 0)) {
+                        // Latch, never drop: ACQUIRE / unqualified /
+                        // target-step second steps fire on confirm.
                         // Latched arm while gating; same-sign steps
                         // accumulate into the one candidate.
                         if (cand_.state == CandidateState::Armed &&
@@ -699,18 +720,26 @@ class ClockLock {
                         }
                         cand_.evidence |= kEvMedian | kEvLatched;
                         last_jump_innov_us_ = innov;
+                        last_disposition_ = StepDisposition::Latched;
                     } else if (strong_median && estimated_ && track &&
                                qualified &&
                                pending_target_step_us_.load() == 0 &&
-                               std::fabs(err_now) > 500.0 &&
-                               (settled_prior ||
-                                jump_correction_us_ * innov > 0)) {
+                               std::fabs(err_now) > 500.0) {
+                        // Run101 (Alex): a detected step is NEVER
+                        // ignored regardless of lock action.
+                        // Opposite-sign step during a pulse merges:
+                        // future spend re-sized to measured err.
+                        // No settled-prior gate on actuation.
                         if (cand_.state != CandidateState::Armed) {
                             cand_.state = CandidateState::Armed;
                             cand_.since_t = t;
                         }
                         cand_.evidence |= kEvMedian;
                         cand_.settled_prior = settled_prior;
+                        if (cand_.counted) {  // new step, reused cand
+                            ++jump_count_;
+                            cand_.segment_tagged = false;
+                        }
                         // After a level-return cancel the prior
                         // err was nonzero: correction is err-based
                         // (bring err to target), not full innov,
@@ -721,6 +750,32 @@ class ClockLock {
                         // err ~= -innov, behaviour unchanged.
                         fire_candidate(innov, err_now,
                                        innov, PulseReason::Jump);
+                    } else if (strong_median && qualified && track &&
+                               std::fabs(err_now) <= 500.0) {
+                        // Step returned err to band: recorded,
+                        // segmented, counted, consumed - not silent.
+                        if (cand_.state != CandidateState::Armed) {
+                            cand_.state = CandidateState::Armed;
+                            cand_.since_t = t;
+                        }
+                        cand_.evidence |= kEvMedian;
+                        cand_.offset_us = innov;
+                        if (!cand_.counted) { ++jump_count_; cand_.counted = true; }
+                        last_jump_innov_us_ = innov;
+                        if (pulse_active_) {
+                            // Merge: re-size remaining spend to
+                            // measured err, never keep stale total.
+                            jump_correction_us_ = err_now;
+                            last_disposition_ = StepDisposition::Merged;
+                        } else {
+                            last_disposition_ =
+                                StepDisposition::ConsumedReturn;
+                        }
+                        segment_step();
+                        last_candidate_ = {CandidateState::Cancelled,
+                            innov, cand_.evidence, settled_prior, true,
+                            last_disposition_};
+                        candidate_idle();
                     } else if (qualified && track) {
                         // Run101: cumulative candidate DELETED
                         // (Alex: avg err 2 s >=2 ms total or
@@ -1435,7 +1490,8 @@ class ClockLock {
     CandidateInfo candidate_info() const {
         if (cand_.state == CandidateState::Armed)
             return {cand_.state, cand_.offset_us, cand_.evidence,
-                    cand_.settled_prior, cand_.segment_tagged};
+                    cand_.settled_prior, cand_.segment_tagged,
+                    last_disposition_};
         return last_candidate_;
     }
     unsigned history_n() const { return unsigned(history_.size()); }
@@ -1874,6 +1930,7 @@ class ClockLock {
     };
     OffsetCandidate cand_;
     CandidateInfo last_candidate_{};
+    StepDisposition last_disposition_ = StepDisposition::None;
     unsigned candidate_fire_count_ = 0, candidate_cancel_count_ = 0;
     unsigned seg_id_ = 0;
     double last_segment_step_t_ = 0, last_segment_fire_t_ = 0;

@@ -307,6 +307,37 @@ int main() {
         CHECK(extreme > 3600, "stacking fire no remainder overshoot");
         CHECK(std::fabs(slack - 4000) < 400, "stacking lands on target");
     }
+    {
+        // Big opposite-sign jump during small pulse: merged,
+        // never ignored, lands on target.
+        auto q = settled4(); double slack = 5500; int sec = 60;
+        slack = plant4(q, sec++, slack);  // small pulse err -1500
+        slack -= 4000;  // opposite step, err now large positive
+        double extreme = slack;
+        for (int end = sec + 45; sec < end; ++sec) {
+            slack = plant4(q, sec, slack);
+            extreme = std::max(extreme, slack);
+        }
+        std::printf("step-merge slack %.0f jumps %u disp %s\n", slack,
+                    q.jump_count(),
+                    ClockLock::step_disposition_name(
+                        q.candidate_info().disposition));
+        CHECK(q.jump_count() >= 2, "opposite step during pulse recorded");
+        CHECK(std::fabs(slack - 4000) < 500,
+              "opposite step during pulse lands on target");
+    }
+    {
+        // Two steps during one pulse, opposite signs.
+        auto q = settled4(); double slack = 6000; int sec = 60;
+        slack = plant4(q, sec++, slack);
+        slack += 2000; slack = plant4(q, sec++, slack);
+        slack -= 3000;
+        for (int end = sec + 45; sec < end; ++sec)
+            slack = plant4(q, sec, slack);
+        std::printf("two-steps slack %.0f jumps %u\n", slack, q.jump_count());
+        CHECK(q.jump_count() >= 3, "both mid-pulse steps recorded");
+        CHECK(std::fabs(slack - 4000) < 500, "two steps land on target");
+    }
     std::printf(fails ? "run101 gate FAIL %d\n" : "run101 gate PASS\n", fails);
     return fails ? 1 : 0;
 }
