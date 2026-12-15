@@ -311,6 +311,7 @@ struct LatePending {
     std::atomic<int> pending{-1};
     std::atomic<int> running{0};  // controller truth, menu row
     bool command(int pct) {
+        watchdog_disarmed_.store(false);
         if (!valid_late_target_pct(pct)) pct = 0;
         commanded.store(pct);
         // Re-pick after watchdog/link-loss disarm must re-pend
@@ -330,7 +331,18 @@ struct LatePending {
     }
     void note_disarm() {
         commanded.store(0); running.store(0); mismatch_s_.store(0);
+        watchdog_disarmed_.store(false);
     }
+    // Link loss: running reverts, commanded (persisted) kept.
+    void note_link_loss() { running.store(0); mismatch_s_.store(0); }
+    // Watchdog: running disarmed loud, commanded/persisted
+    // kept; no auto re-arm this session, menu shows state,
+    // mismatch counter suppressed (known state, not wiring).
+    void note_watchdog_disarm() {
+        running.store(0); mismatch_s_.store(0);
+        watchdog_disarmed_.store(true);
+    }
+    bool watchdog_disarmed() const { return watchdog_disarmed_.load(); }
     // Re-pick during a watchdog disarm ramp: command() sees
     // pct == running and swallows it while the ramp disarms
     // underneath. Force the pending so the re-pick lands.
@@ -350,18 +362,20 @@ struct LatePending {
         // consumer never ran (run90/91 shape): that counts.
         // The tick consumes before noting, so a landed command
         // has pending clear and commanded == running here.
-        const bool mismatch =
+        const bool mismatch = !watchdog_disarmed_.load() && (
             commanded.load() != running.load() ||
-            running.load() != lt.mode_pct();
+            running.load() != lt.mode_pct());
         if (!mismatch) { mismatch_s_.store(0); return false; }
         return mismatch_s_.fetch_add(1) + 1 > 2;
     }
     unsigned mismatch_s() const { return mismatch_s_.load(); }
     bool wiring_fault(const LateTarget& lt) const {
-        return mismatch_s_.load() > 2 ||
-            running.load() != lt.mode_pct();
+        return !watchdog_disarmed_.load() &&
+            (mismatch_s_.load() > 2 ||
+             running.load() != lt.mode_pct());
     }
   private:
     std::atomic<unsigned> mismatch_s_{0};
+    std::atomic<bool> watchdog_disarmed_{false};
 };
 }  // namespace display

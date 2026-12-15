@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <algorithm>
 #include "base/time_util.h"
+#include "base/mounted_dir.hpp"
 #include "display/display.hpp"
 #include "display/screen_tap.hpp"
 #include "hal/picture.hpp"   // DecodedUnit, for the RGA recorder
@@ -823,9 +824,7 @@ void DvrRecorder::configure(Settings& settings, VideoCodec codec, int framerate,
         std::thread([d] {
             pthread_setname_np(pthread_self(), "dvr-recover");
             setpriority(PRIO_PROCESS, 0, 19);   // this thread only, on Linux
-            struct stat st, parent;
-            if (stat(d.c_str(), &st) != 0 || stat((d + "/..").c_str(), &parent) != 0 ||
-                st.st_dev == parent.st_dev)
+            if (!mounted_dir::on_mounted_partition(d))
                 return;                          // no recordings partition mounted
             dvr_recover_recordings(d, [] { return DvrRecorder::instance().current_file(); });
         }).detach();
@@ -945,10 +944,8 @@ bool DvrRecorder::start_recording() {
     // with the parent directory instead: identical means dir is just a
     // plain directory sitting on whatever filesystem holds its parent, not a
     // separate mounted partition.
-    struct stat st, parent_st;
-    if (stat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
-        stat((dir + "/..").c_str(), &parent_st) != 0 ||
-        parent_st.st_dev == st.st_dev) {
+    if (!mounted_dir::on_mounted_partition(dir) ||
+        !mounted_dir::ensure_dir(dir)) {
         printf("DVR: %s is not a mounted recordings partition - not recording\n", dir.c_str());
         return false;
     }

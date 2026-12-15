@@ -747,7 +747,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 }
                 receiver.screen->set_late_target_pct(value);
                 settings.set(display::setting::late_target_pct,value);
-                settings.flush();
+                const bool late_flushed=settings.flush();
                 // Run99: toast claims RUNNING only after verifying
                 // the controller actually consumed the command.
                 const int running = receiver.screen->late_target_pct();
@@ -757,6 +757,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                         std::to_string(value) + "% != RUNNING " +
                         std::to_string(running) +
                         "% - WIRING FAULT, check log";
+                if (!late_flushed)
+                    return std::string("Late target RUNNING but settings flush FAILED - will not persist, check log");
                 return std::string(value == 0 ? "Late target OFF RUNNING - offset step noted at composition"
                     : "Late target " + std::to_string(value) + "% ARMED RUNNING persisted residual-quantile, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
             }
@@ -772,8 +774,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 }
                 session_phase_ms = value;
                 settings.set(display::setting::phase_target_ms,value);
-                settings.flush();
+                const bool phase_flushed=settings.flush();
                 receiver.screen->set_phase_target_ms(value);
+                if (!phase_flushed)
+                    return std::string("Phase target applied but settings flush FAILED - will not persist, check log");
                 return std::string("Phase target (persisted) ") +
                     (value > 0 ? "+" : "") + std::to_string(value) +
                     " ms - persisted across power cycles; extremes are escape-zone/non-settling";
@@ -901,16 +905,20 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             if (id=="Video Mode") receiver.screen->note_pipeline_config_change(1);
             else if (id=="Codec Clock") {
                 codec_clock_split::thermal_reverted().store(false);
-                g_codec_land.last_landed=codec_clock_split::air_mhz(
-                    codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
-                g_codec_land.known=true;
-                receiver.screen->note_pipeline_config_change(2);
+                if (!g_codec_land.was_held) {
+                    g_codec_land.last_landed=codec_clock_split::air_mhz(
+                        codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                    g_codec_land.known=true;
+                    receiver.screen->note_pipeline_config_change(2);
+                }  // held: landing compares vs old value, resets once there
             }
             else if (id=="Strips") receiver.screen->note_pipeline_config_change(3);
             else if (id=="Early Strip") {
-                g_early_land.last_landed=settings.get(radio::setting::ar8030_early_strip_frac);
-                g_early_land.known=true;
-                receiver.screen->note_pipeline_config_change(4);
+                if (!g_early_land.was_held) {
+                    g_early_land.last_landed=settings.get(radio::setting::ar8030_early_strip_frac);
+                    g_early_land.known=true;
+                    receiver.screen->note_pipeline_config_change(4);
+                }  // held: landing resets once vs old landed value
             }
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
             return applied;
@@ -1113,10 +1121,12 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                               printf("codec clock thermal revert persisted: state %s -> %s flush=%d (re-pick to re-apply)\n",
                                      codec_clock_split::name(cur), codec_clock_split::name(down), flushed);
                           }
-                          g_codec_land.last_landed=codec_clock_split::air_mhz(
-                              codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
-                          g_codec_land.known=true;
-                          receiver.screen->note_pipeline_config_change(2);
+                          if (!g_codec_land.was_held) {
+                              g_codec_land.last_landed=codec_clock_split::air_mhz(
+                                  codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state);
+                              g_codec_land.known=true;
+                              receiver.screen->note_pipeline_config_change(2);
+                          }
                           printf("codec clock goggle %d MHz at %d.%02d C: thermal revert write %s readback %d MHz (re-pick setting to re-apply, peak %d.%02d C after %d s raised)\n",cc,telemetry.cpu_temperature_x100/100,telemetry.cpu_temperature_x100%100,ok?"ok":"REFUSED actual-unknown",rb,soak.peak_x100()/100,soak.peak_x100()%100,soak.raised_s()); }
                         break;
                     case ThermalSoak::Action::Log:
@@ -1250,7 +1260,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             // ignored-gated).
             phase_target_control.enabled=settings.get(display::setting::beam_race)==2;
             phase_target_control.reason=phase_target_control.enabled ?
-                "BENCH session-only, resets 0 at power cycle; extremes escape-zone/non-settling." :
+                "Persisted across power cycles; extremes escape-zone/non-settling." :
                 "Phase Target (bench) applies in TEAR front-buffer mode only.";
             phase_target_control.value=session_phase_ms;
             phase_target_control.text=(phase_target_control.value > 0 ? "+" : "") +
@@ -1263,16 +1273,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             late_control={}; late_control.known=true;
             late_control.enabled=settings.get(display::setting::beam_race)==2;
             late_control.reason=late_control.enabled ?
-                "Session-only residual-quantile, default OFF; manual Phase 0 mutually exclusive; holds on pulse/missing-heavy." :
+                "Persisted residual-quantile, default OFF; manual Phase 0 mutually exclusive; holds on pulse/missing-heavy." :
                 "Late Target applies in TEAR front-buffer mode only.";
             // Running truth: screen may watchdog/link-loss disarm.
-            session_late_pct=receiver.screen->late_target_pct();
+            session_late_pct=settings.get(display::setting::late_target_pct);
             late_control.value=session_late_pct;
             { char lb[64];
               std::snprintf(lb,sizeof(lb),"%d%% ARMED off %+.1fms",
                   session_late_pct,
                   receiver.screen->late_target_offset_us()/1000.0);
-              late_control.text=session_late_pct==0 ? "OFF" : lb; }
+              late_control.text=session_late_pct==0 ? "OFF" :
+                  receiver.screen->late_target_pct()==0 ? "DISARMED (watchdog, re-pick)" : lb; }
             late_control.choices={{0,"OFF"},{1,"1% ARMED"},{2,"2% ARMED"},{5,"5% ARMED"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;

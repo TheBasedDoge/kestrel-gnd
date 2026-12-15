@@ -12,6 +12,7 @@
 #include "display/tear_fallback.hpp"
 #include "display/config_landing.hpp"
 #include "display/clock_lock.hpp"
+#include "base/mounted_dir.hpp"
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -342,6 +343,27 @@ int main() {
         std::printf("two-steps slack %.0f jumps %u\n", slack, q.jump_count());
         CHECK(q.jump_count() >= 3, "both mid-pulse steps recorded");
         CHECK(std::fabs(slack - 4000) < 500, "two steps land on target");
+    }
+    {
+        // Adversarial fixes: nested dir on mounted card counts
+        // mounted; rootfs dir does not. Landing held-change
+        // resets once on landing, same-value does not.
+        CHECK(!mounted_dir::on_mounted_partition("/usr"),
+              "rootfs dir not mounted partition");
+        display::LandingTracker lt{65};
+        CHECK(lt.observe(false, 65) == false, "landing default no reset");
+        CHECK(lt.observe(true, 80) == false, "held no reset");
+        CHECK(lt.observe(false, 80) == true, "held change resets on landing");
+        CHECK(lt.observe(true, 80) == false, "held again");
+        CHECK(lt.observe(false, 80) == false, "same value landing no reset");
+        display::LatePending lp; lp.command(2);
+        display::LateTarget ltg; lp.consume(ltg);
+        lp.note_watchdog_disarm();
+        CHECK(lp.commanded.load() == 2 && lp.running.load() == 0 &&
+              lp.watchdog_disarmed() && !lp.wiring_fault(ltg),
+              "watchdog disarm keeps commanded, no wiring fault");
+        lp.note_link_loss();
+        CHECK(lp.commanded.load() == 2, "link loss keeps commanded");
     }
     std::printf(fails ? "run101 gate FAIL %d\n" : "run101 gate PASS\n", fails);
     return fails ? 1 : 0;

@@ -648,6 +648,9 @@ class ClockLock {
                     innov * cand_.offset_us < 0 &&
                     std::fabs(innov) > 600.0 &&
                     std::fabs(err_now) <= 500.0) {
+                    last_disposition_ = StepDisposition::ConsumedReturn;
+                    last_jump_innov_us_ = innov;
+                    ++jump_count_;  // disposition logged, Late segmented
                     candidate_cancel();  // returned: consume, no re-fire
                     slope_freeze_s_ = 5;
                     fired_this_second = true;
@@ -706,6 +709,7 @@ class ClockLock {
                             // segment biased slope ~22 ppm).
                             cand_.segment_tagged = false;
                             cand_.since_t = t;
+                            ++jump_count_;  // second step counted+logged
                             segment_step();
                         } else {
                             candidate_idle();
@@ -760,7 +764,8 @@ class ClockLock {
                         }
                         cand_.evidence |= kEvMedian;
                         cand_.offset_us = innov;
-                        if (!cand_.counted) { ++jump_count_; cand_.counted = true; }
+                        if (cand_.counted) cand_.segment_tagged = false;
+                        ++jump_count_; cand_.counted = true;  // every step counted
                         last_jump_innov_us_ = innov;
                         if (pulse_active_) {
                             // Merge: re-size remaining spend to

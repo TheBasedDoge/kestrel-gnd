@@ -704,20 +704,22 @@ class Ar9311Screen final : public PlaneScreen {
             now - late_last_judged_us_ > 10000000 &&
             (late_target_.mode_pct() != 0 || phase_target_ms_.load() != 0)) {
             const double delta = late_target_.link_loss();
-            late_pending_.note_disarm();
             late_offset_us_.store(0);
-            // Run99: manual Phase auto-zeroes on the same
-            // link-loss gap that disarms Late; a dormant bench
-            // dial must not resurrect on the next pack.
-            const int phase_was = phase_target_ms_.exchange(0);
-            printf("display: late target DISARMED link-loss gap - offset step %+.0f us, manual Phase %+d ms auto-zeroed, re-arm required (target step noted at composition)\n",
-                   delta, phase_was);
+            // Run101: Late % and Phase are persisted operating
+            // points (Alex). Link loss reverts running offset
+            // loud and re-arms from commanded on return; it
+            // does not zero the persisted dials.
+            const int commanded = late_pending_.commanded.load();
+            late_pending_.note_link_loss();
+            if (commanded != 0) late_pending_.force_command(commanded);
+            printf("display: late target link-loss gap - offset step %+.0f us reverted, re-arming commanded %d%%, manual Phase %+d ms persisted retained (target step noted at composition)\n",
+                   delta, commanded, phase_target_ms_.load());
         }
         double delta = 0;
         if (const int lp = late_pending_.consume(late_target_, &delta); lp >= 0) {
             late_offset_us_.store(late_target_.offset_us());
             late_segment_pending_.store(true);
-            printf("display: late target %s RUNNING (controller mode %d%%, session-only, offset step %+.0f us noted at composition, window discard pending tick)\n",
+            printf("display: late target %s RUNNING (controller mode %d%%, persisted, offset step %+.0f us noted at composition, window discard pending tick)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
                    late_target_.mode_pct(), delta);
         }
@@ -1583,7 +1585,7 @@ class Ar9311Screen final : public PlaneScreen {
                     if (lout.disarm) {
                         std::lock_guard<std::mutex> lk(late_mu_);
                         if (late_pending_.pending.load() < 0)
-                            late_pending_.note_disarm();
+                            late_pending_.note_watchdog_disarm();
                         printf("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
                                lout.hold_reason);
                     } else if (lout.clamp_hit &&
@@ -2290,7 +2292,7 @@ class Ar9311Screen final : public PlaneScreen {
             late_pending_.force_command(pct);
         }
         apply_late_pending(clock_us());  // unlinked arm lands now
-        printf("display: late target commanded %d%% RUNNING %d%% (session-only, default OFF)\n",
+        printf("display: late target commanded %d%% RUNNING %d%% (persisted, default OFF)\n",
                late_mode_pct_.load(), late_pending_.running.load());
     }
     int late_target_pct() const override { return late_pending_.running.load(); }

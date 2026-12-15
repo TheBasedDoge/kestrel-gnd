@@ -1,4 +1,5 @@
 #include "base/sd_log.hpp"
+#include "base/mounted_dir.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -232,9 +233,8 @@ void set_enabled(bool on) {
     // The partition, not the mount point S35dvrpart makes in any case: a
     // directory on the same device as its parent is not mounted (as the DVR
     // checks it).
-    struct stat st, parent;
-    if (stat(log_dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) ||
-        stat((log_dir + "/..").c_str(), &parent) != 0 || parent.st_dev == st.st_dev) {
+    if (!mounted_dir::on_mounted_partition(log_dir) ||
+        !mounted_dir::ensure_dir(log_dir)) {
         printf("sd-log: WARNING %s is not a mounted recordings partition - SD LOG NOT WRITING, RAM only, check card mount\n", log_dir.c_str());
         return;
     }
