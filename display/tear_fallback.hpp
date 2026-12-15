@@ -3,6 +3,22 @@
 // (display/ar9311_screen.cpp), as pure logic so the maths is tested
 // without a display (tools/test/tear_fallback_test.cpp).
 //
+// Run101 update: base beam target is now constant 4 ms (was
+// 6 ms through run100; Alex 2026-12-14 Phase -2 flight). The
+// derivations below are the historical record at the 6 ms base:
+// adopt margin shifts 2 ms more negative at 4 ms (structural,
+// logged, never trips by itself), severe threshold -8 ms is
+// absolute and unchanged, Span Target pricing is deleted, and
+// the Phase dial clamp 0.5..14 ms is unchanged (+8 on the 4 ms
+// base lands on 12 ms, Phase -2 on 2 ms). Risk stated
+// plainly: margin p50 shifts to about -4.5..-6.3 ms, so the
+// absolute -8 ms severe line sits 1.7-3.5 ms below p50 (was
+// 3.7-5.5 ms) and severe rate / degraded duty rise by
+// construction until measured otherwise; gated mode also
+// drops 6 -> 4 ms (dial ignored) with no flight evidence
+// yet. Severe/s + degraded duty at base 4 are gating bench
+// numbers, not assumptions.
+//
 // Why: at 1080p the measured strip span (strip 0 decoded to last
 // strip decoded) is 10.1-11.6 ms, not the 6.8 ms the beam target was
 // designed for. With the constant 6 ms target the adopt margin
@@ -298,7 +314,16 @@ inline int clamp_phase_target_ms(int ms) {
 // Run98: the dead Slack Floor walk/tick is deleted completely.
 // Base beam target is this named constant; Late offset or the
 // manual Phase dial compose on it exactly as before.
-inline constexpr double kBaseBeamTargetUs = 6000.0;
+// Run101: base 6 -> 4 ms (Alex 2026-12-14: Phase 0 at 6 ms
+// tore, strips too early; Phase -2 = 4 ms target felt much
+// better, p50 slack 3.99 ms on target). Phase 0 is now that
+// operating point; Phase -2 composes to 2 ms, +8 to 12 ms
+// (0.5..14 ms dial clamp unchanged). Adopt margin shifts
+// 2 ms more negative vs the 6 ms header math above (structural,
+// logged); severe threshold -8 ms is absolute (half refresh)
+// and unchanged. Late escape clamp 2.5..10 ms unchanged, so
+// Late negative authority at base 4 is -1.5 ms effective.
+inline constexpr double kBaseBeamTargetUs = 4000.0;
 
 // The live beam target: base level, plus the session bench
 // Phase dial only in TEAR front mode, clamped to 0.5..14 ms.

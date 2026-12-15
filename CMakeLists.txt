@@ -307,6 +307,8 @@ if(KESTREL_TESTS)
     target_compile_definitions(run99_gate_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     kestrel_test(run100_gate_test)   # Late residual independent of lock parking offset
     target_compile_definitions(run100_gate_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    kestrel_test(run101_gate_test)   # base beam target 4ms + knock-ons
+    target_compile_definitions(run101_gate_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     add_test(NAME pruned_symbols COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR} -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
     add_test(NAME pruned_symbols_selftest COMMAND ${CMAKE_COMMAND} -DSRC=${PROJECT_SOURCE_DIR}/tools/test/pruned_fixture -P ${PROJECT_SOURCE_DIR}/tools/check_pruned.cmake)
     set_tests_properties(pruned_symbols_selftest PROPERTIES WILL_FAIL TRUE)

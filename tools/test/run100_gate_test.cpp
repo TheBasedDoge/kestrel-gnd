@@ -30,7 +30,11 @@ static int fails = 0;
 using display::LateFraction;
 using display::LateTarget;
 
-static const double kMed[4] = {4500, 4000, 3500, 3000};
+// Run101: medians shifted -1000 so desired (~-970) sits
+// inside the -1500 tightening authority at base 4ms; the
+// old fixture desired -1970 saturated and masked parking
+// dependence (adversarial blocker).
+static const double kMed[4] = {3500, 3000, 2500, 2000};
 static double jitter(int i) { return ((i * 37) % 21 - 10) * 100.0; }
 
 // Ten judged seconds of strip population at phase level
@@ -69,8 +73,8 @@ int main() {
     CHECK(base.lock_offset_valid && base.lock_offset_n == 10,
           "lock offset sample count");
     CHECK(std::fabs(base.lock_offset_us) < 1, "baseline L zero");
-    CHECK(base.residual_raw_offset_us[0] > -2400 &&
-          base.residual_raw_offset_us[0] < -1600,
+    CHECK(base.residual_raw_offset_us[0] > -1400 &&
+          base.residual_raw_offset_us[0] < -600,
           "baseline raw inside clamps (test validity)");
 
     // Lock parks +700 high: phases and L both shift.
@@ -228,14 +232,16 @@ int main() {
                     max_excursion_after_step,
                     delta_sign_flips_after_settle);
         // Desired is -(priced level + quantile) at x=0, about
-        // -1970 for this fixture, independent of e.
-        CHECK(settled_offset < -1600 && settled_offset > -2400,
+        // -970 for this fixture, independent of e and inside
+        // the run101 -1500 tightening authority, so parking
+        // dependence cannot hide behind saturation.
+        CHECK(settled_offset < -700 && settled_offset > -1300,
               "closed loop settles at priced desired despite e=+800");
         CHECK(delta_sign_flips_after_settle <= 1,
               "no oscillation after settle");
         CHECK(max_excursion_after_step < 600,
               "parking-error step does not drag settled offset");
-        CHECK(lt.offset_us() < -1600 && lt.offset_us() > -2400 &&
+        CHECK(lt.offset_us() < -700 && lt.offset_us() > -1300 &&
               std::fabs(lt.offset_us() - settled_offset) < 300,
               "re-arm reconverges to same desired");
     }

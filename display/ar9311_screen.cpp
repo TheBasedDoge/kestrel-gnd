@@ -495,7 +495,7 @@ class Ar9311Screen final : public PlaneScreen {
     // Racing is live: the mode is on and degraded mode has not suspended
     // it. The decoder thread reads this in queue_frame.
     bool racing_live() const { return beam_race_.load() && !beam_degraded_.load(); }
-    // Run98: base beam target is the named constant 6 ms
+    // Run98/101: base beam target is the named constant 4 ms
     // (display/tear_fallback.hpp kBaseBeamTargetUs); the dead
     // Slack Floor walk/tick/p01 gate is deleted completely.
     // Only Late offset / manual Phase compose on the constant.
@@ -668,7 +668,7 @@ class Ar9311Screen final : public PlaneScreen {
         // default, so re-apply the remembered one (whole-picture only --
         // while racing the lock runs at beam_slack_us).
         if (!racing) clock_lock_.set_target_us(slack_target_us_.load());
-        // Fresh lock beam target: constant 6 ms base, recomposed
+        // Fresh lock beam target: constant 4 ms base, recomposed
         // with Late/Phase at the next tick.
         clock_lock_.set_beam_target_us(display::kBaseBeamTargetUs);
         live_target_applied_ = -1;  // fresh lock: no phantom target step
@@ -986,7 +986,7 @@ class Ar9311Screen final : public PlaneScreen {
             set_in_order(false);
         }
         if (in_order_) ++in_order_s_;
-        // Beam target: constant 6 ms base, plus the
+        // Beam target: constant 4 ms base, plus the
         // session-only bench Phase dial in TEAR front mode only.
         // Span Target and Phase AUTO pricing are deleted; no
         // inferred setpoint moves this target. Tear Fallback
@@ -1528,6 +1528,8 @@ class Ar9311Screen final : public PlaneScreen {
                             lin.fit_n = lw10.strip_n;
                             lin.fit_lock_offset_n = lw10.lock_offset_n;
                             lin.fit_missing_frac = lw10.strip_missing_frac;
+                            lin.fit_unreachable =
+                                lw10.residual_unreachable[ci];
                             lin.fit_fill = lw10.strip_fill;
                         }
                         // Run100: the old lock error field (just
@@ -1537,7 +1539,7 @@ class Ar9311Screen final : public PlaneScreen {
                         // and priced-level = worst-median -
                         // lock-offset. NaN when undefined, never
                         // a faked zero.
-                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-offset %+.0f lock-n %u priced-level %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d update5s fit10s residual fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
+                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-offset %+.0f lock-n %u priced-level %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d unreachable %d update5s fit10s residual fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
                                late_target_.mode_pct(),
                                have_fit ? lw10.residual_quantile_us[shadow_ci] : std::nan(""),
                                have_fit ? lw10.lock_worst_median_us
@@ -1555,6 +1557,7 @@ class Ar9311Screen final : public PlaneScreen {
                                lw10.strip_missing, lw10.strip_missing_frac,
                                lw10.strip_fill,
                                have_fit && lw10.strip_raw_clamped[shadow_ci] ? 1 : 0,
+                               have_fit && lw10.residual_unreachable[shadow_ci] ? 1 : 0,
                                lin.fit_valid ? 1 : 0, ci < 0 ? 1 : 0,
                                lw10.strip_n_by[0], lw10.strip_n_by[1],
                                lw10.strip_n_by[2], lw10.strip_n_by[3],
@@ -2261,7 +2264,7 @@ class Ar9311Screen final : public PlaneScreen {
     }
     // Phase Target: the tick shifts the beam target by the dial
     // in TEAR front mode and applies it within a second either
-    // way (0 returns the target to the constant 6 ms base at
+    // way (0 returns the target to the constant 4 ms base at
     // the next tick). Gated/OFF modes ignore it.
     // Out-of-range values clamp, so a hand-edited settings value
     // cannot run the target past the dial.
@@ -2274,7 +2277,7 @@ class Ar9311Screen final : public PlaneScreen {
                ms == 0 ? "today's TEAR front phase, live within 1 s"
                : ms == display::kPhaseTargetLegacyOnMs
                    ? "TEAR front beam target +3 ms, strip 0 earlier - the old Front Phase ON, live within 1 s"
-                   : "TEAR front beam target shifted by the dial (clamped 0.5..14 ms), strip 0 earlier if positive, later if negative, live within 1 s");
+                   : "TEAR front beam target shifted by the dial on 4 ms base (clamped 0.5..14 ms, +8 lands 12 ms), strip 0 earlier if positive, later if negative, live within 1 s");
     }
     void set_late_target_pct(int pct) override {
         if (!late_pending_.command(pct)) {

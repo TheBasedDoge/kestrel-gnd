@@ -80,7 +80,8 @@ class PlaneScreen : public hal::FrameSink {
     // Race Mode's Degraded Hold (seconds): the ladder may
     // shorten it at R2. Other screens ignore it. (Race slack
     // raise deleted run98: 4 ms under constant 6 ms base could
-    // never actuate.)
+    // never actuate; at run101 4 ms base it would equal base,
+    // still dead.)
     virtual void set_degraded_hold_s(int) {}
     virtual std::string phase_status() const { return ""; } // run83 AUTO block/banding, loud
     struct VideoStats {

@@ -402,7 +402,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // TEAR front video makes no commit and waits no 2 ms,
         // but slack is measured to vblank-lead and the lock
         // holds target, so lead is phase geometry (lead 2 +
-        // target 6 = ready 8 ms before vblank); zeroing it at
+        // target 4 = ready 6 ms before vblank, run101); zeroing it at
         // the same target would be Phase -2, not free latency.
         // Gated/whole/degraded/UI commits use it as the real
         // deadline (cliff 0.8 ms). Persisted 1.2 loudly
@@ -410,7 +410,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // late-fraction target lands with proven equivalence.
         // Run99: commit_lead_us key scrubbed above; lead is the fixed internal constant.
         // slack_floor_us: rollback tombstone only (scrub above
-        // writes explicit 6000); no consumer, constant 6 ms base.
+        // writes explicit 6000 for pre-run95 rollback semantics);
+        // no consumer, base is constant 4 ms (run101). The 6000
+        // tombstone value is NOT the base and resurrects nothing
+        // in this binary.
         // Phase Target: session-only bench override (run 88),
         // default 0 every power cycle; persisted dial tombstone-
         // rewritten above. Escape-zone extremes labelled in menu.
@@ -1100,7 +1103,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=6000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(bench-session) late-target=%d%%(session-gated,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
@@ -1108,7 +1111,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                   settings.get(radio::setting::ar8030_strips),
                   settings.get(radio::setting::ar8030_early_strip_frac),
                   codec_clock_split::name(codec),codec_clock_split::air_mhz(codec),codec_clock_split::goggle_mhz(codec),decode_defer::codec_clock_actual_mhz().load());
-                  printf("phase ownership: CURRENT/SCHED trim owns slope/inner phase to constant 6ms target; Late Target (armed TEAR Phase0) sole slow offset mover; severe/degraded only suspends racing, never moves the 6ms base; one offset candidate pulse, step-aware history retained, no ACQUIRE on jump; manual Phase bench override disarms Late; AUTO/Span/slack-walk tightening deleted; Camera Lock pruned; air-LSQ period feeds capture base, skew shadow\n"); }
+                  printf("phase ownership: CURRENT/SCHED trim owns slope/inner phase to constant 4ms target; Late Target (armed TEAR Phase0) sole slow offset mover; severe/degraded only suspends racing, never moves the 4ms base; one offset candidate pulse, step-aware history retained, no ACQUIRE on jump; manual Phase bench override disarms Late; AUTO/Span/slack-walk tightening deleted; Camera Lock pruned; air-LSQ period feeds capture base, skew shadow\n"); }
               was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.
             telemetry.mcs = telemetry.connected ? state.link.rx_mcs_val : -1;

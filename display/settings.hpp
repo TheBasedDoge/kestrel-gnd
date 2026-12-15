@@ -74,9 +74,11 @@ inline constexpr Setting<int> slack_target_us{"slack_target_us", 7000};
 inline constexpr Setting<int> clock_lock_fast_settle{"clock_lock_fast_settle", 2};  // run93 SCHED pinned default
 // slack_floor_us: ROLLBACK TOMBSTONE ONLY (run98). The Slack
 // Floor walk/tick is deleted; base beam target is the constant
-// 6 ms (display/tear_fallback.hpp). This key stays explicitly
-// written 6000 (ascent scrub) so rollback to a pre-run95 binary
-// does not resurrect the walk from an absent/lower value. No
+// 4 ms (run101, display/tear_fallback.hpp). This key stays explicitly
+// written 6000 (ascent scrub): absent/lower would resurrect
+// the walk on rollback; 6000 itself is ignored by the old
+// validator (walk resurrects there regardless - stated in
+// the scrub log, old binary cannot be fixed). No
 // menu row, no consumer in this binary.
 inline constexpr Setting<int> slack_floor_us{"slack_floor_us", 6000};
 // Span Target (DISPLAY > ADVANCED): derive the beam-racing slack

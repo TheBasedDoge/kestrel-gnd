@@ -1552,7 +1552,7 @@ class ClockLock {
         else c_.target_slack_us.store(us);
     }
     // The beam target itself, whichever target is live: constant
-    // 6 ms base (display/tear_fallback.hpp) plus Late/Phase,
+    // 4 ms base (display/tear_fallback.hpp) plus Late/Phase,
     // written by the tick including while degraded mode has the
     // racing flag off and set_target_us would write the
     // whole-picture target instead.

@@ -75,15 +75,18 @@ int main() {
     CHECK(near(effective_beam_target_us(4000, true, -99), 500), "dial clamps -6");
     CHECK(near(effective_beam_target_us(4000, false, 8), 4000), "gated ignores dial");
     CHECK(near(effective_beam_target_us(4000, false, -6), 4000), "gated ignores -6");
-    // Run98 constant base: Late off/Phase 0 = 6000 exactly;
-    // Phase dial composes on 6000, gated/degraded ignores dial;
-    // race raise (deleted, was 4000) cannot move it.
-    CHECK(kBaseBeamTargetUs == 6000, "base constant 6ms");
-    CHECK(near(effective_beam_target_us(), 6000), "constant base");
-    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 0), 6000), "phase0 constant");
-    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 3), 9000), "phase+3 on constant");
-    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, -3), 3000), "phase-3 on constant");
-    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, false, 3), 6000), "gated constant");
+    // Run101 constant base 4ms: Late off/Phase 0 = 4000 exactly
+    // (= run100 Phase -2 operating point); Phase dial composes
+    // on 4000, gated/degraded ignores dial; race raise
+    // (deleted, was 4000) equals base, cannot move it.
+    CHECK(kBaseBeamTargetUs == 4000, "base constant 4ms run101");
+    CHECK(near(effective_beam_target_us(), 4000), "constant base");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 0), 4000), "phase0 constant");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, -2), 2000), "phase-2 on 4ms base");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 3), 7000), "phase+3 on constant");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, -3), 1000), "phase-3 on constant");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, true, 8), 12000), "phase+8 on 4ms base");
+    CHECK(near(effective_beam_target_us(kBaseBeamTargetUs, false, 3), 4000), "gated constant");
 
     // Dial clamp + stored-setting migration: explicit stored
     // value wins (0 included), legacy Front Phase ON -> +3,

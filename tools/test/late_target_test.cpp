@@ -113,17 +113,19 @@ int main() {
             in.inner_settled=true; lf.tick(in);}
         CHECK(lf.mode_pct()==2, "disturbance freeze disarmed");
     }
-    {   // Run95 quantile direct: fit10s raw -2600, update5s
+    {   // Run95 quantile direct: fit10s raw -1000 (run101:
+        // inside -1500 authority so travel, not saturation,
+        // is what is proven), update5s
         // asymmetric tighten 500/tick, in-flight accounting.
         LateTarget lt; lt.set_mode(1);
         double t=0;
         for(int i=0;i<24;++i){auto in=good();in.now_s=t;t+=5;
             in.fit_valid=true;in.fit_n=2400;in.fit_fill=1.0;in.fit_quantile_us=2600;in.late_frac=0.0;
-            in.fit_raw_offset_us = -2600 - lt.offset_us();  // closed loop
+            in.fit_raw_offset_us = -1000 - lt.offset_us();  // closed loop
             auto o=lt.tick(in);
             std::printf("quantile t%.0f offset %.0f delta %.0f\n",in.now_s,o.offset_us,o.delta_us);}
-        CHECK(lt.offset_us() < -2000, "quantile travel pack seconds");
-        CHECK(lt.offset_us() > -3000, "quantile no clamp windup");
+        CHECK(lt.offset_us() < -800, "quantile travel pack seconds");
+        CHECK(lt.offset_us() > -1200, "quantile settles at desired, no windup");
     }
 
     {   // Run96 denominator: 600 good + 600 superseded pictures

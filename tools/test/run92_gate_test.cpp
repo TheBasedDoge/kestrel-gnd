@@ -22,10 +22,10 @@ int main(){
  auto w=lf.window(60,60);
  std::printf("pop total %u adopted %u superseded %u fill %.2f valid %d\n",w.total,w.adopted,w.superseded,w.fill,w.valid);
  CHECK(w.adopted>0 && w.fill>0.9,"population adopted/fill");
- // Base beam target constant 6ms (Slack Floor deleted run98)
- CHECK(display::kBaseBeamTargetUs==6000 &&
-       display::effective_beam_target_us()==6000,
-       "base beam target constant 6ms");
+ // Base beam target constant 4ms (run101; Slack Floor deleted run98)
+ CHECK(display::kBaseBeamTargetUs==4000 &&
+       display::effective_beam_target_us()==4000,
+       "base beam target constant 4ms run101");
 
  // Run93 real pending consumer wiring
  { display::LatePending lp; display::LateTarget c;

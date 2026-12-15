@@ -48,7 +48,8 @@ enum class Mode { Off = 0, Auto = 1, Race = 2 };
 // What a rung actuates. share_permille is of the MCS-table throughput
 // (the air unit derates it at MCS -1/-2, never raises above today);
 // mcs_cap -1 and width_cap_mhz 0 mean no race cap. (Race slack
-// raise deleted run98: 4 ms under constant 6 ms base was dead.)
+// raise deleted run98: 4 ms under constant 6 ms base was dead;
+// at run101 4 ms base it would equal base, still dead.)
 struct Actuation {
     int share_permille;
     int ring_cap_ms;

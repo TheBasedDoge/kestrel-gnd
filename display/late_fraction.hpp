@@ -201,6 +201,13 @@ struct LateFraction {
         double strip_missing_frac = 0;
         double strip_fill = 0;  // strip_total / expected slots
         bool strip_raw_clamped[4] = {};
+        // Run101 missing-floor truth: pp<=0 means missing strips
+        // alone meet/exceed the candidate late budget, so the
+        // target is mathematically unreachable at any offset.
+        // residual_raw still reads +6000 (unchanged pricing
+        // surface), but the controller must HOLD on this flag,
+        // never demand the +6 ms. Reachable pricing unchanged.
+        bool residual_unreachable[4] = {};
         bool raw_clamped[4] = {};
         bool raw_valid[4] = {};
     };
@@ -289,6 +296,7 @@ struct LateFraction {
                     w.residual_quantile_us[c] = -kOffsetClampHiUs;
                     w.residual_raw_offset_us[c] = kOffsetClampHiUs;
                     w.strip_raw_clamped[c] = true;
+                    w.residual_unreachable[c] = true;
                     continue;
                 }
                 if (pp >= 1) {

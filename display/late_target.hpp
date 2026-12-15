@@ -11,7 +11,7 @@
 // loss reverts to manual point and requires re-arm.
 //
 // Ownership: CURRENT/SCHED trim owns inner phase/slope;
-// constant 6 ms base (walk tightening deleted run92); this integral owns
+// constant 4 ms base (run101; walk tightening deleted run92); this integral owns
 // only a slow offset on that level in TEAR front mode; Tear
 // Fallback owns suspension. Freeze outside settled inner
 // state. Candidates 1/2/5% (Alex toggle), chosen
@@ -31,7 +31,17 @@ inline int late_target_candidate_index(int pct) {
 }
 
 struct LateTarget {
-    static constexpr double kOffsetClampUs = 3000.0;  // +-3 ms
+    // Run101: offset authority asymmetric at base 4 ms.
+    // Escape floor 2.5 ms is absolute (below it measurement
+    // degrades), so tightening authority is 2500-4000 =
+    // -1500 us; deriving the lower clamp from the floor keeps
+    // controller state == applied target move (a -3000 state
+    // would log -3000 while the target moved only -1500, and
+    // in-flight would credit 1500 us that moved nothing).
+    // Raising authority stays +3000 (ceiling 10 ms, headroom
+    // 6 ms, so +3000 remains the authority limit).
+    static constexpr double kOffsetClampLoUs = -1500.0;
+    static constexpr double kOffsetClampHiUs = 3000.0;
     static constexpr double kSlewLowerUsPerTick = 100.0;  // tighten slower
     static constexpr double kSlewRaiseUsPerTick = 200.0;  // raise 2x (Alex)
     static constexpr double kGainLowerUsPerPpTick = 200.0;
@@ -81,6 +91,10 @@ struct LateTarget {
         // than silently pricing on the pre-run100 definition.
         unsigned fit_lock_offset_n = 0;
         double fit_missing_frac = 0;  // missing strips / all slots
+        // Run101: missing-frac >= target % (pp<=0 in
+        // late_fraction): target unreachable at any offset.
+        // Hold loud, offset unchanged, never demand +6 ms.
+        bool fit_unreachable = false;
         double fit_fill = 0;          // slots / expected slots
         const char* inner_hold_reason = "inner-not-settled";
     };
@@ -90,7 +104,7 @@ struct LateTarget {
         // Run99 logging truth: what the fit wanted, what is
         // still in flight inside the fit window, and the
         // pre-slew delta. Desired is post-clamp; clamp_hit
-        // says the unclamped desire was beyond +-3 ms.
+        // says the unclamped desire was beyond -1.5/+3 ms.
         double desired_us = 0, in_flight_us = 0, want_delta_us = 0;
         double error_pp = 0, deadband_pp = 0;
         bool clamp_hit = false, disarm = false;
@@ -151,6 +165,15 @@ struct LateTarget {
         // dead code claiming a safety net that did not exist.
         // Holding is loud via state + hold_reason in the log.
         auto hold = [&](const char* why) {
+            // Run101: in-flight decays across holds too (fit
+            // window 10 s / fallback 60 s), so hold/resume
+            // flap at the missing floor does not freeze credit
+            // then lump-expire it on resume.
+            if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
+                in_flight_us_ *= std::max(0.0, 1.0 -
+                    (in.now_s - last_tick_s_) /
+                        (in.fit_valid ? 10.0 : 60.0));
+            if (in.now_s > 0) last_tick_s_ = in.now_s;
             out.state = State::Holding; out.hold_reason = why;
             out.offset_us = offset_us_;
             out.desired_us = offset_us_;
@@ -162,6 +185,13 @@ struct LateTarget {
         if (!in.inner_settled) return hold(in.inner_hold_reason);
         if (in.manual_phase_ms != 0) return hold("manual-phase");
         if (in.fit_valid) {
+            // Run101 missing-floor hold, before population
+            // gates: unreachable is the named truth even when
+            // fill/population also fail. Watchdog above still
+            // runs first (late>+2pp with negative offset disarms
+            // toward more slack, the safe direction).
+            if (in.fit_unreachable)
+                return hold("fit-unreachable-missing");
             // Run96 population gates, no forced valid/fill:
             // slots must cover half the expected population and
             // missing strips stay <=10% or the fit holds loud.
@@ -185,18 +215,17 @@ struct LateTarget {
             const double desired_raw =
                 offset_us_ + in.fit_raw_offset_us - in_flight_us_;
             const double desired = std::clamp(
-                desired_raw, -kOffsetClampUs, kOffsetClampUs);
+                desired_raw, kOffsetClampLoUs, kOffsetClampHiUs);
             const double want_delta = desired - offset_us_;
             out.desired_us = desired;
             out.in_flight_us = in_flight_us_;
             out.want_delta_us = want_delta;
             // Run99 clamp truth: saturation is CLAMPED, never
-            // masked as deadband. Missing-frac >= target makes
-            // the quantile unreachable, desired_raw pins beyond
-            // the clamp, and the offset sits at +-3 ms forever;
-            // that must read CLAMPED with clamp_hit set so the
-            // event line fires on the fit path too.
-            out.clamp_hit = std::fabs(desired_raw) > kOffsetClampUs;
+            // masked as deadband. (Run101: missing-frac >=
+            // target now holds fit-unreachable-missing above
+            // instead of pinning desired_raw beyond the clamp.)
+            out.clamp_hit = desired_raw < kOffsetClampLoUs ||
+                            desired_raw > kOffsetClampHiUs;
             if (std::fabs(want_delta) <= 150.0) {
                 out.state = out.clamp_hit ? State::Clamped
                                           : State::Deadband;
@@ -213,7 +242,8 @@ struct LateTarget {
             out.delta_us = delta; out.offset_us = offset_us_;
             out.in_flight_us = in_flight_us_;
             out.state = (out.clamp_hit ||
-                         std::fabs(offset_us_) >= kOffsetClampUs)
+                         offset_us_ <= kOffsetClampLoUs ||
+                         offset_us_ >= kOffsetClampHiUs)
                 ? State::Clamped : State::Slewing;
             if (out.state == State::Clamped) {
                 out.clamp_hit = true; ++clamp_hits_;
@@ -240,14 +270,15 @@ struct LateTarget {
         delta /= (1.0 + std::fabs(in_flight_us_) / 500.0);
         const double before = offset_us_;
         offset_us_ = std::clamp(offset_us_ + delta,
-                                -kOffsetClampUs, kOffsetClampUs);
+                                kOffsetClampLoUs, kOffsetClampHiUs);
         out.delta_us = offset_us_ - before;
         in_flight_us_ += out.delta_us;
         out.offset_us = offset_us_;
         out.want_delta_us = delta;
         out.desired_us = offset_us_;
         out.in_flight_us = in_flight_us_;
-        if (std::fabs(offset_us_) >= kOffsetClampUs) {
+        if (offset_us_ <= kOffsetClampLoUs ||
+            offset_us_ >= kOffsetClampHiUs) {
             // Clamp-hold, never disarm-ramp (run99 deleted the
             // dead kMaxClampTicks counter that claimed to).
             out.clamp_hit = true; ++clamp_hits_;
@@ -268,7 +299,7 @@ struct LateTarget {
 inline double late_effective_target_us(double level_us,
                                        double offset_us) {
     if (offset_us == 0) return level_us;
-    // Escape-zone guard: slack target out of <=2.5 / >=14 ms.
+    // Escape-zone guard: slack target clamped 2.5..10 ms.
     return std::clamp(level_us + offset_us, 2500.0, 10000.0);
 }
 
