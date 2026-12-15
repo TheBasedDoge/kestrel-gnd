@@ -15,6 +15,7 @@
 
 #include "system/air/camera.hpp"
 #include "system/air/power.hpp"
+#include "system/air/setting_descriptors.hpp"
 
 namespace radio {
 
@@ -402,28 +403,40 @@ inline void normalize(Command& c) {
         // The menu's four profiles only: CURRENT..BOTH.
         a->profile = a->profile >= 1 && a->profile <= 3 ? a->profile : 0;
     } else if (auto* a = std::get_if<cmd::StripOverlap>(&c)) {
-        // The menu's three profiles only: 16, 8, 0. Identity for
-        // 0/1/2; anything else normalizes to 0 (16, today) - loud
-        // by this comment and model_test, never clamped to 2.
-        a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
+        // Descriptor domain (16/8/0): identity for 0/1/2, else 0
+        // (16, today), never clamped to 2.
+        a->profile = air::setting_desc::coerce(
+            air::setting_desc::by_id(air::setting_desc::Id::StripOverlap),
+            a->profile);
     } else if (auto* a = std::get_if<cmd::ChromaQp>(&c)) {
         // The menu's three profiles only: CURRENT, +6, +12.
         a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
     } else if (auto* a = std::get_if<cmd::QueueReorder>(&c)) {
-        // OFF / SHADOW only: no actuation profile exists yet.
-        a->profile = a->profile == 1 ? 1 : 0;
+        // Descriptor domain OFF/SHADOW: no actuation profile exists.
+        a->profile = air::setting_desc::coerce(
+            air::setting_desc::by_id(air::setting_desc::Id::QueueReorder),
+            a->profile);
     } else if (auto* a = std::get_if<cmd::PredictMcs>(&c)) {
-        a->profile = a->profile == 1 ? 1 : 0;
+        a->profile = air::setting_desc::coerce(
+            air::setting_desc::by_id(air::setting_desc::Id::PredictMcs),
+            a->profile);
     } else if (auto* a = std::get_if<cmd::ByteCap>(&c)) {
-        // OFF / SOFT / HARD (actuating; legacy stored 1 = SOFT).
-        // Identity for 0/1/2; anything else normalizes to 0 (OFF)
-        // - loud by this comment and model_test, never clamped.
-        a->profile = a->profile == 1 || a->profile == 2 ? a->profile : 0;
+        // Descriptor domain OFF/SOFT/HARD (actuating; legacy
+        // stored 1 = SOFT): identity for 0/1/2, else 0 (OFF),
+        // never clamped to HARD.
+        a->profile = air::setting_desc::coerce(
+            air::setting_desc::by_id(air::setting_desc::Id::ByteCap),
+            a->profile);
     } else if (auto* a = std::get_if<cmd::DecodeDefer>(&c)) {
-        a->mode = a->mode == 1 ? 1 : 0;
+        a->mode = air::setting_desc::coerce(
+            air::setting_desc::by_id(air::setting_desc::Id::DecodeDefer),
+            a->mode);
     } else if (auto* a = std::get_if<cmd::E2eTs>(&c)) {
-        // OFF / LOG / OSD (run92 QA: OSD was silently normalized to OFF).
-        a->mode = a->mode == 1 || a->mode == 2 ? a->mode : 0;
+        // Descriptor domain OFF/LOG/OSD (run92 QA: OSD was
+        // silently normalized to OFF by a hand-copied domain).
+        a->mode = air::setting_desc::coerce(
+            air::setting_desc::by_id(air::setting_desc::Id::E2eTs),
+            a->mode);
     } else if (auto* a = std::get_if<cmd::Binned544>(&c)) {
         a->on = a->on ? 1 : 0;
     } else if (auto* a = std::get_if<cmd::Debug540>(&c)) {

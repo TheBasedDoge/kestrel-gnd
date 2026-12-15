@@ -4,6 +4,7 @@
 // the strips it sends each picture in.
 #include <cstdint>
 
+#include "system/air/setting_descriptors.hpp"
 #include "system/part.hpp"
 
 namespace air {
@@ -165,6 +166,15 @@ static const int kArHtsPokeCount = 8;
 // overlap - the seam check is the verdict). Persisted; a change
 // recreates the air encoder channel. Sent only to an air unit
 // that says stripoverlap=1, held loud in the menu until then.
+// Menu table derived from setting_descriptors.hpp (tranche 1);
+// receiver_controls still carries an inline copy of these three
+// choices - switching it to this table is a one-line follow-up
+// for that file's owner, golden-pinned by the descriptor test.
+inline constexpr auto kArStripOverlapMenu =
+    setting_desc::menu_table(setting_desc::kStripOverlapDomain);
+inline constexpr const int* kArStripOverlapVals = kArStripOverlapMenu.vals;
+inline constexpr const char* const* kArStripOverlapLabels = kArStripOverlapMenu.labels;
+inline constexpr int kArStripOverlapCount = kArStripOverlapMenu.count;
 // Chroma QP (run 65): PPS chroma QP offsets (ar8030_chroma_qp;
 // CURRENT: untouched, byte-for-byte). +6/+12 starve chroma; RC
 // re-spends the bits on luma at fixed kbps, so the bench gates on
@@ -174,37 +184,47 @@ static const int kArHtsPokeCount = 8;
 // Queue Reorder (run 66, shadow Q0): OFF is today exactly, SHADOW
 // logs ring-composition snapshots air-side, FIFO untouched. No
 // actuation cell exists in this build. Only qreorder=1.
-static const int kArQueueReorderVals[]     = { 0, 1 };
-static const char* kArQueueReorderLabels[] = { "OFF", "SHADOW" };
-static const int kArQueueReorderCount = 2;
+inline constexpr auto kArQueueReorderMenu =
+    setting_desc::menu_table(setting_desc::kQueueReorderDomain);
+inline constexpr const int* kArQueueReorderVals = kArQueueReorderMenu.vals;
+inline constexpr const char* const* kArQueueReorderLabels = kArQueueReorderMenu.labels;
+inline constexpr int kArQueueReorderCount = kArQueueReorderMenu.count;
 // Predictive MCS (run 66, shadow P1): OFF is today exactly, SHADOW
 // scores margin/slope rules ground-side, log-only. No bitrate or
 // MCS-cap cell exists in this build. Only predict=1.
-static const int kArPredictMcsVals[]     = { 0, 1 };
-static const char* kArPredictMcsLabels[] = { "OFF", "SHADOW" };
-static const int kArPredictMcsCount = 2;
+inline constexpr auto kArPredictMcsMenu =
+    setting_desc::menu_table(setting_desc::kPredictMcsDomain);
+inline constexpr const int* kArPredictMcsVals = kArPredictMcsMenu.vals;
+inline constexpr const char* const* kArPredictMcsLabels = kArPredictMcsMenu.labels;
+inline constexpr int kArPredictMcsCount = kArPredictMcsMenu.count;
 // Byte Cap: OFF is today exactly, SOFT/HARD actuate the
 // queue-aware per-picture byte cap air-side (legacy stored
 // 1 = SOFT). Diagnostics SHADOW never arms it. Sent only to
 // an air unit that says bytecap=1, held loud until then.
-static const int kArByteCapVals[]     = { 0, 1, 2 };
-static const char* kArByteCapLabels[] = { "OFF", "SOFT", "HARD" };
-static const int kArByteCapCount = 3;
+inline constexpr auto kArByteCapMenu =
+    setting_desc::menu_table(setting_desc::kByteCapDomain);
+inline constexpr const int* kArByteCapVals = kArByteCapMenu.vals;
+inline constexpr const char* const* kArByteCapLabels = kArByteCapMenu.labels;
+inline constexpr int kArByteCapCount = kArByteCapMenu.count;
 // Decode Defer (run 68, shadow): ground-only gate
 // (ar8030_decode_defer; OFF: today's behaviour exactly,
 // SHADOW: deferrable-bottom + centre-reap overlap line in the
 // ground log). Nothing sent to the air unit either way.
-static const int kArDecodeDeferVals[]     = { 0, 1 };
-static const char* kArDecodeDeferLabels[] = { "OFF", "SHADOW" };
-static const int kArDecodeDeferCount = 2;
+inline constexpr auto kArDecodeDeferMenu =
+    setting_desc::menu_table(setting_desc::kDecodeDeferDomain);
+inline constexpr const int* kArDecodeDeferVals = kArDecodeDeferMenu.vals;
+inline constexpr const char* const* kArDecodeDeferLabels = kArDecodeDeferMenu.labels;
+inline constexpr int kArDecodeDeferCount = kArDecodeDeferMenu.count;
 // E2E Timestamps (run 64 stage 1, run 67 OSD): ground-only
 // gate (ar8030_e2e_ts; OFF: today's behaviour exactly, LOG:
 // the renderer's 5 s per-strip stage line, OSD: LOG plus the
 // stats-screen glass/stage block). Nothing sent to the air
 // unit either way.
-static const int kArE2eTsVals[] = { 0, 1, 2 };
-static const char* kArE2eTsLabels[] = { "OFF", "LOG", "OSD" };
-static const int kArE2eTsCount = 3;
+inline constexpr auto kArE2eTsMenu =
+    setting_desc::menu_table(setting_desc::kE2eTsDomain);
+inline constexpr const int* kArE2eTsVals = kArE2eTsMenu.vals;
+inline constexpr const char* const* kArE2eTsLabels = kArE2eTsMenu.labels;
+inline constexpr int kArE2eTsCount = kArE2eTsMenu.count;
 
 // Diagnostics profile (run 71 grouping, Fast Encode / Strip
 // Profile rows and their record tuples deleted run103): derived

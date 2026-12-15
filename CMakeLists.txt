@@ -334,6 +334,8 @@ if(KESTREL_TESTS)
     kestrel_test(osd_overlay_test)    # display/osd_overlay.hpp: header only
     kestrel_test(hevc_repair_test dvr)
     kestrel_test(model_test radio)
+    kestrel_test(setting_descriptors_test SOURCES radio/model.cpp base/settings.cpp)
+    target_compile_definitions(setting_descriptors_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     kestrel_test(mode_pick_test)
     kestrel_test(sky_modes_test radio)   # the modes an air unit lists (its info's modes=)
     # The strip joiner with RGA and the DRM device stubbed (see the source).

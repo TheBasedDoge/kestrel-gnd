@@ -17,9 +17,15 @@ function(kestrel_gate_tests)
             run98_gate_test run99_gate_test run100_gate_test run101_gate_test run102_gate_test run103_gate_test strip_phase_test
             capture_fit_test air_lsq_test thermal_soak_test
             late_strip_test decode_defer_test panel_period_test
-            clock_lock_test pacing_stats_test)
+            clock_lock_test pacing_stats_test setting_descriptors_test)
         if(NOT TARGET ${gate_test})
-            add_executable(${gate_test} tools/test/${gate_test}.cpp)
+            # setting_descriptors_test drives Model::post/save/link,
+            # so it carries model+settings sources (no kg_radio).
+            set(gate_sources tools/test/${gate_test}.cpp)
+            if(gate_test STREQUAL setting_descriptors_test)
+                list(APPEND gate_sources radio/model.cpp base/settings.cpp)
+            endif()
+            add_executable(${gate_test} ${gate_sources})
             target_include_directories(${gate_test} PRIVATE ${PROJECT_SOURCE_DIR})
             target_compile_definitions(${gate_test} PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
             target_link_libraries(${gate_test} PRIVATE pthread)
