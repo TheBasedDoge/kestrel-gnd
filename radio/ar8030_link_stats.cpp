@@ -157,6 +157,7 @@ void Ar8030Link::publish_link_stats() {
         stat_lfs_snr_.store((uint32_t)st.lfs_lo_snr | (uint32_t)st.lfs_hi_snr << 16);
         st.fec_error = info.self.ldpc_num_err_ratio / 10000.0f;
         link_fallback_fec_x10000_.store(info.self.ldpc_num_err_ratio);
+        link_fallback_fec_ms_.store(now_ms());  // FEC age gate (run 109)
         st.fec_total = info.self.ldpc_tlv_err_ratio / 10000.0f;
         st.active     = true;
     } else if (keep(0)) {

@@ -1824,6 +1824,17 @@ void Ar8030Link::link_fallback_housekeeping() {
         return;
     }
     const bool linked = link_state_.load() == 2;
+    // Log margin only while the producer stamp is fresh (run 109):
+    // a stale SNR/label pair must not print as the margin at a step.
+    auto margin_log = [&]() {
+        const uint64_t stamp = link_fallback_snr_ms_.load();
+        const int label = link_fallback_mcs_label_.load();
+        const int snr_x10 = link_fallback_snr_x10_.load();
+        return linked && radio_fw == 1 && stamp && t >= stamp &&
+                       t - stamp <= 2000 && label >= -1 && snr_x10 > 0
+                   ? link_fallback::margin_db(snr_x10 / 10.0, label)
+                   : 99.0;
+    };
     auto actuate = [&](const link_fallback::Ladder::Event& e) {
         link_fallback_rung_ = link_fallback_ladder_.rung();
         // R2b width cap is ladder state now (run 37): sync the
@@ -1837,8 +1848,7 @@ void Ar8030Link::link_fallback_housekeeping() {
                 printf("ar8030: link fallback R2a -> R2b width cap 20 MHz (%s, manual %d, score %.0f slow %.0f margin %.1f dB)\n",
                        e.why, max_bw_mhz.load(), link_fallback_ladder_.fast_score(),
                        link_fallback_ladder_.slow_score(),
-                       link_fallback_mcs_label_.load() > -90 && link_fallback_snr_x10_.load() > 0
-                           ? link_fallback::margin_db(link_fallback_snr_x10_.load() / 10.0, link_fallback_mcs_label_.load()) : 99.0);
+                       margin_log());
                 request_setting(CAM_MAX_BW, 20);
             } else {
                 printf("ar8030: link fallback R2b width cap released (%s)\n", e.why);
@@ -1850,12 +1860,11 @@ void Ar8030Link::link_fallback_housekeeping() {
             // margin at the step is what tells a predictive
             // thin-margin step from a loss-driven one in the
             // range-walk log. 99 = absent/bogus inputs.
-            printf("ar8030: link fallback R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %u down_confirm %u)%s\n",
+            printf("ar8030: link fallback R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %.1f r2_confirm %.1f)%s\n",
                    e.from, e.to, e.why, link_fallback_ladder_.fast_score(), link_fallback_ladder_.slow_score(),
                    link_fallback_ladder_.resent_rate() * 100, link_fallback_ladder_.stall_rate() * 100,
-                   link_fallback_mcs_label_.load() > -90 && link_fallback_snr_x10_.load() > 0
-                       ? link_fallback::margin_db(link_fallback_snr_x10_.load() / 10.0, link_fallback_mcs_label_.load()) : 99.0,
-                   link_fallback_ladder_.r2_confirm(), link_fallback_ladder_.down_confirm(),
+                   margin_log(),
+                   link_fallback_ladder_.confirm_x10() / 10.0, link_fallback_ladder_.r2_confirm_x10() / 10.0,
                    air_takes_link_fallback_ ? "" : " [air unit does not take Link Fallback: not actuated]");
         if (air_takes_link_fallback_ && link_fallback_ladder_.rung() >= 0) link_fallback_send_ = link_fallback_ladder_.rung();
         caps_now(true);
@@ -1884,6 +1893,8 @@ void Ar8030Link::link_fallback_housekeeping() {
         const int fec_raw = link_fallback_fec_x10000_.load();
         s.fec_valid = fec_raw >= 0 && fec_raw < 9900;  // ~100% = absent/bogus
         s.fec_error = s.fec_valid ? fec_raw / 10000.0 : 0;
+        const uint64_t fec_stamp = link_fallback_fec_ms_.load();
+        s.fec_age_ms = fec_stamp && t >= fec_stamp ? t - fec_stamp : 99999;
     }
     {   // Run103: margin arrives even with no resend map.
         // Freshness is the producer stamp (rf stores only when
@@ -1899,6 +1910,7 @@ void Ar8030Link::link_fallback_housekeeping() {
         s.margin_valid = linked && radio_fw == 1 && fresh &&
                          label >= -1 && snr_x10 > 0;
         s.margin_db = s.margin_valid ? link_fallback::margin_db(snr_x10 / 10.0, label) : 99;
+        s.margin_age_ms = stamp && t >= stamp ? t - stamp : 99999;
     }
     const bool prev_was_valid = link_fallback_prev_valid_;
     link_fallback_prev_blocks_ = blocks; link_fallback_prev_known_ = known; link_fallback_prev_stalls_ = stalls;
@@ -1916,10 +1928,11 @@ void Ar8030Link::link_fallback_housekeeping() {
     const auto e = link_fallback_ladder_.tick(s, linked, t);
     if (e.burst_ended) {
         if (e.burst_ignored) burst_ignored_total++;
-        printf("ar8030: link fallback burst episode %s ticks %u peak_resent %.1f%% peak_stall %.1f%% min_margin %.1f dB peak_want R%d inhibited %d burst_ignored_total %u\n",
+        printf("ar8030: link fallback burst episode %s ticks %u peak_resent %.1f%% peak_stall %.1f%% min_margin %.1f dB peak_want R%d peak_confirm %.1f inhibited %d burst_ignored_total %u\n",
                e.burst_ignored ? "ignored" : "not ignored", e.burst_ticks,
                e.burst_peak_resent_rate * 100, e.burst_peak_stall_rate * 100,
                e.burst_min_margin_db, e.burst_peak_want,
+               e.burst_peak_confirm_x10 / 10.0,
                e.burst_inhibited ? 1 : 0, burst_ignored_total);
     }
     link_fallback_rung_ = link_fallback_ladder_.rung();
@@ -1942,7 +1955,7 @@ void Ar8030Link::link_fallback_housekeeping() {
     if (t - link_fallback_log_ms_ >= 5000) {
         link_fallback_log_ms_ = t;
         const int rung = link_fallback_ladder_.rung();
-        printf("ar8030: link fallback %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s burst_ignored %u absent=%s\n",
+        printf("ar8030: link fallback %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s burst_ignored %u confirm %.1f absent=%s\n",
                mode == 2 ? "LOCK R0" : "AUTO", rung,
                link_fallback_ladder_.width_capped() ? "b" : rung == 2 ? "a" : "",
                link_fallback_score_.load(), link_fallback_ladder_.slow_score(),
@@ -1952,11 +1965,11 @@ void Ar8030Link::link_fallback_housekeeping() {
                link_fallback_fec_x10000_.load() >= 0 && link_fallback_fec_x10000_.load() < 9900
                    ? link_fallback_fec_x10000_.load() / 100.0 : -1.0,
                link_fallback_snr_x10_.load() > 0 ? link_fallback_snr_x10_.load() / 10.0 : -1.0,
-               link_fallback_mcs_label_.load() > -90 && link_fallback_snr_x10_.load() > 0
-                   ? link_fallback::margin_db(link_fallback_snr_x10_.load() / 10.0, link_fallback_mcs_label_.load()) : 99.0,
+               margin_log(),
                link_fallback_eff_profile(), link_fallback_eff_max_mcs(), link_fallback_eff_max_bw(),
                air_takes_link_fallback_ ? "linkfallback=1" : "no-linkfallback", rec_stream_.load() ? "whole" : "off",
-               burst_ignored_total, absent_why);
+               burst_ignored_total, link_fallback_ladder_.confirm_x10() / 10.0,
+               absent_why);
     }
 }
 

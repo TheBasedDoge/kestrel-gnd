@@ -376,6 +376,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         uint64_t link_fallback_tick_ms_ = 0, link_fallback_log_ms_ = 0, link_fallback_refresh_ms_ = 0;
         bool link_fallback_rec_warned_ = false;
         std::atomic<int> link_fallback_fec_x10000_{0};   // held LDPC error ratio
+        std::atomic<uint64_t> link_fallback_fec_ms_{0}; // producer stamp of last FEC update (run 109)
         std::atomic<int> link_fallback_snr_x10_{0};      // q_words mean SNR, dB x10
         std::atomic<int> link_fallback_mcs_label_{-99};  // q_words newest MCS label
         std::atomic<uint64_t> link_fallback_snr_ms_{0}; // producer stamp (now_ms) of last SNR/label update
