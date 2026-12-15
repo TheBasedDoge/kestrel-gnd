@@ -19,6 +19,9 @@ static Sample lossy(uint32_t resent, uint32_t stall = 0) {
     Sample s; s.valid = true; s.d_known = 30; s.d_resent = resent; s.d_stall = stall;
     return s;
 }
+static Sample with_margin(double m) { Sample s = clean(); s.margin_db = m; return s; }
+// Valid margin, no delivery sample (resend map absent).
+static Sample margin_only(double m) { Sample s; s.margin_db = m; return s; }
 // Tick clean samples for ms of simulated time from t; returns new t.
 static uint64_t run_clean(Ladder& l, uint64_t t, uint64_t ms) {
     for (uint64_t end = t + ms; t < end; t += 100) l.tick(clean(), true, t);
@@ -249,6 +252,150 @@ int main() {
         for (uint64_t tt = fail_t + 30200; tt < fail_t + 70000; tt += 100)
             l.tick(lossy(5), true, tt);
         CHECK(l.dwell_ms() == 10000);       // floor holds
+    }
+    // Margin floor per-band sustain: 1.9 s at 1.5 dB then 0.4 dB
+    // earns only the R1 floor at 2 s; R2 needs the <0.5 dB band's
+    // own 2 s. Confirm + rung-change inhibit still apply.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        t = run_clean(l, t, 5100);          // R0, inhibit served
+        CHECK(l.rung() == 0 && l.margin_floor() == 0);
+        const uint64_t s = t;
+        for (uint64_t tt = s; tt < s + 1900; tt += 100)
+            l.tick(with_margin(1.5), true, tt);
+        l.tick(with_margin(0.4), true, s + 1900);  // R2 band starts
+        CHECK(l.margin_floor() == 0 && l.rung() == 0);
+        l.tick(with_margin(0.4), true, s + 2000);  // R1 band sustained
+        CHECK(l.margin_floor() == 1 && l.rung() == 1);  // not instant R2
+        for (uint64_t tt = s + 2100; tt < s + 3900; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.margin_floor() == 1 && l.rung() == 1);
+        l.tick(with_margin(0.4), true, s + 3900);  // R2 band sustained
+        CHECK(l.margin_floor() == 2 && l.rung() == 1);  // confirming/inhibited
+        for (uint64_t tt = s + 4000; tt <= s + 7000; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.rung() == 2);               // inhibit lifted
+    }
+    // Margin recovery clears floor + timers: low margin must
+    // re-sustain from scratch, and no stale floor blocks up-step.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        t = run_clean(l, t, 5100);
+        const uint64_t s = t;
+        for (uint64_t tt = s; tt <= s + 2000; tt += 100)
+            l.tick(with_margin(1.5), true, tt);
+        CHECK(l.margin_floor() == 1 && l.rung() == 1);
+        l.tick(with_margin(6.0), true, s + 2100);  // recovered
+        CHECK(l.margin_floor() == 0 && l.rung() == 1);
+        for (uint64_t tt = s + 2200; tt <= s + 4100; tt += 100)
+            l.tick(with_margin(1.5), true, tt);
+        CHECK(l.margin_floor() == 0);       // timer restarted
+        l.tick(with_margin(1.5), true, s + 4200);
+        CHECK(l.margin_floor() == 1);
+        l.tick(with_margin(6.0), true, s + 4300);
+        CHECK(l.margin_floor() == 0);
+        // Down-step failed the R0 up-step (<15 s), so dwell
+        // doubled: up-step at s+2000+20000.
+        t = run_clean(l, s + 4400, 17700);
+        CHECK(l.rung() == 0);               // up-step not floor-blocked
+    }
+    // Leaving the R2 band drops floor to R1 and clears the R2
+    // timer; invalid margin clears floor + both timers (absent
+    // evidence, not low margin), bogus margin never scores.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        t = run_clean(l, t, 5100);
+        const uint64_t s = t;
+        for (uint64_t tt = s; tt <= s + 2200; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.margin_floor() == 2 && l.rung() == 2);  // confirm served
+        l.tick(with_margin(1.5), true, s + 2300);
+        CHECK(l.margin_floor() == 1 && l.rung() == 2);
+        for (uint64_t tt = s + 2400; tt <= s + 4300; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.margin_floor() == 1);       // R2 timer restarted
+        l.tick(with_margin(0.4), true, s + 4400);
+        CHECK(l.margin_floor() == 2);
+        Sample inv = clean(); inv.margin_db = -5; inv.margin_valid = false;
+        l.tick(inv, true, s + 4500);
+        CHECK(l.margin_floor() == 0 && l.rung() == 2 && l.fast_score() == 0);
+        for (uint64_t tt = s + 4600; tt <= s + 6500; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.margin_floor() == 0);       // timers were cleared
+        l.tick(with_margin(0.4), true, s + 6600);
+        CHECK(l.margin_floor() == 2);
+        Sample inv_only = margin_only(-5); inv_only.margin_valid = false;
+        l.tick(inv_only, true, s + 6700);
+        CHECK(l.margin_floor() == 0);
+    }
+    // Margin-only sample (valid=false, margin_valid=true) floors
+    // and down-steps with score untouched; from link-up it also
+    // holds R2 against the score-absent release.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        t = run_clean(l, t, 5100);
+        const uint64_t s = t;
+        CHECK(l.rung() == 0 && l.fast_score() == 0 && l.slow_score() == 0);
+        for (uint64_t tt = s; tt <= s + 1900; tt += 100)
+            l.tick(margin_only(0.4), true, tt);
+        CHECK(l.margin_floor() == 0 && l.rung() == 0);
+        for (uint64_t tt = s + 2000; tt <= s + 2200; tt += 100)
+            l.tick(margin_only(0.4), true, tt);
+        CHECK(l.margin_floor() == 2 && l.rung() == 2);  // confirm served
+        CHECK(l.fast_score() == 0 && l.slow_score() == 0);  // no corruption
+    }
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        for (uint64_t tt = 100; tt <= 6100; tt += 100)
+            l.tick(margin_only(0.4), true, tt);
+        CHECK(l.rung() == 2 && l.margin_floor() == 2);  // no absent release
+        CHECK(!l.score_valid() && l.fast_score() == 0 && l.slow_score() == 0);
+        l.tick(margin_only(6.0), true, 6200);   // margin recovers
+        CHECK(l.margin_floor() == 0);
+        l.tick(margin_only(6.0), true, 6300);
+        CHECK(l.rung() == 1);               // absent release now applies
+    }
+    // Mode/link reset clears floor + timers; no stale R2 floor
+    // blocks the post-reset up-step.
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        uint64_t t = run_clean(l, 100, 20200);
+        t = run_clean(l, t, 5100);
+        const uint64_t s = t;
+        for (uint64_t tt = s; tt <= s + 2200; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.margin_floor() == 2 && l.rung() == 2);
+        l.link_up(s + 2300);
+        CHECK(l.rung() == 2 && l.margin_floor() == 0);
+        for (uint64_t tt = s + 2400; tt <= s + 4300; tt += 100)
+            l.tick(with_margin(0.4), true, tt);
+        CHECK(l.margin_floor() == 0);       // timers restarted
+        t = run_clean(l, s + 4400, 8000);   // dwell from link-up served
+        CHECK(l.rung() == 1);               // up-step not floor-blocked
+    }
+    {
+        Ladder l;
+        l.set_mode(Mode::Auto, 0);
+        for (uint64_t tt = 100; tt <= 2100; tt += 100)
+            l.tick(margin_only(0.4), true, tt);
+        CHECK(l.margin_floor() == 2 && l.rung() == 2);
+        l.set_mode(Mode::Race, 2200);
+        CHECK(l.margin_floor() == 0 && l.rung() == 0);
+        l.set_mode(Mode::Auto, 2300);
+        CHECK(l.margin_floor() == 0 && l.rung() == 2);
+        for (uint64_t tt = 2400; tt <= 4300; tt += 100)
+            l.tick(margin_only(0.4), true, tt);
+        CHECK(l.margin_floor() == 0);       // timers restarted
     }
     // Actuation table is the design's R0-R2.
     CHECK(race::kRungs[0].share_permille == 500 && race::kRungs[0].retx_cap_frames == 2);

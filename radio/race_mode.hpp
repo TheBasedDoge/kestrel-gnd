@@ -133,6 +133,21 @@ inline constexpr unsigned kUpStallMaxToR0 = 1;
 // floor kUpDwellMs; failures at a live boundary keep refreshing
 // the timer, so anti-flap behaviour there is unchanged.
 inline constexpr uint64_t kDwellDecayMs = 30000;
+// Link Fallback margin floor (run 102, per-band sustain fixed
+// after): margin under kMarginR1Db sustained kMarginSustainMs
+// floors the ladder at R1, under kMarginR2Db sustained its OWN
+// kMarginSustainMs floors at R2 - crossing 1.9 -> 0.4 dB earns
+// only the R1 floor until the <0.5 dB band has itself sustained.
+// The R1 timer runs through the R2 band (<0.5 is also <2);
+// leaving the R2 band (0.5..2 dB) clears only the R2 timer.
+// Recovery (>= kMarginR1Db) and invalid margin both clear both
+// timers and the floor: invalid is absent evidence, not low
+// margin, and a stale floor must not block up-steps. A valid
+// margin floors even when the delivery sample is invalid (no
+// resend map): absent score is not bad score and is untouched.
+inline constexpr double kMarginR1Db = 2.0;
+inline constexpr double kMarginR2Db = 0.5;
+inline constexpr uint64_t kMarginSustainMs = 2000;
 
 // One 100 ms sample of the ground's counters. Deltas since the last
 // sample; fec_error is the held LDPC error ratio (0..1, updated at
@@ -180,6 +195,7 @@ class Ladder {
     unsigned r2_confirm() const { return r2_confirm_; }  // run 34 confirmation count
     double stall_rate() const { return stall_rate_; }
     bool width_capped() const { return width_capped_; }  // R2b (run 37)
+    int margin_floor() const { return margin_floor_; }  // Link Fallback floor rung, 0 = none
     uint64_t dwell_ms() const { return dwell_ms_; }
     unsigned stall_count_1s() const {
         unsigned n = 0;
@@ -260,39 +276,26 @@ class Ladder {
             dwell_ms_ = std::max(kUpDwellMs, dwell_ms_ / 2);
             last_fail_ms_ = now_ms;  // next halving needs another quiet span
         }
-        if (!have_score_ || now_ms - last_valid_ms_ > kScoreAbsentMs) {
-            r2_confirm_ = 0;
-            r2_bad_since_ms_ = 0;
-            // Absent != bad: hold; persistent absence moves toward R1
-            // (releases R2 width/MCS caps, leaves blind R0), never R0.
-            if (rung_ != 1 && now_ms - last_valid_ms_ > kScoreAbsentReleaseMs &&
-                !inhibited) {
-                e = {true, rung_, 1, "score absent release"};
-                e.width_changed = width_capped_;
-                width_capped_ = false;
-                rung_ = 1;
-                last_change_ms_ = now_ms;
-            }
-            return e;
-        }
+        // Link Fallback margin floor: evaluated on valid margin
+        // alone, before the score-absent path, so a margin-only
+        // sample (delivery/resend map absent) can still floor
+        // the ladder without touching fast/slow score. Recovery
+        // or invalid margin clears timers + floor (see constants).
+        update_margin(s, now_ms);
+        const bool score_absent =
+            !have_score_ || now_ms - last_valid_ms_ > kScoreAbsentMs;
         // Down-steps: skipping allowed, R2 confirmed over
         // kR2ConfirmTicks consecutive windows, any change
         // inhibited for kRungChangeInhibitMs after the last
         // (run 34). Confirmation counts during the inhibit.
-        int want = fast_ >= kDownToR2 || stall_rate_ > kStallR2 ? 2
+        // Absent score contributes no want of its own (absent
+        // != bad); only the margin floor can down-step then.
+        int want = score_absent ? margin_floor_
+                 : fast_ >= kDownToR2 || stall_rate_ > kStallR2 ? 2
                  : fast_ >= kDownToR1 ? 1 : 0;
-        // Run102 Link Fallback (Alex): sustained low margin
-        // steps down even with clean delivery - longer range
-        // is the point. Margin <2 dB for 2 s floors want at
-        // R1, <0.5 dB for 2 s floors at R2. Aggressive test
-        // values, bench-tunable from range-walk logs.
-        if (s.valid && s.margin_valid && s.margin_db < 2.0) {
-            if (!margin_low_since_ms_) margin_low_since_ms_ = now_ms;
-            if (now_ms - margin_low_since_ms_ >= 2000) {
-                margin_floor_ = s.margin_db < 0.5 ? 2 : 1;
-                if (margin_floor_ > want) { want = margin_floor_; margin_want_ = true; }
-            }
-        } else { margin_low_since_ms_ = 0; margin_want_ = false; margin_floor_ = 0; margin_floor_ = 0; }
+        margin_want_ = margin_floor_ > 0 &&
+                       (score_absent || margin_floor_ > want);
+        if (margin_floor_ > want) want = margin_floor_;
         // R2b evidence (run 37): continuous want==R2. A bad window
         // clears the initial-R2 flag (link formed into collapse);
         // a clean initial R2 never accumulates sustain.
@@ -326,6 +329,23 @@ class Ladder {
             last_up_ms_ = 0;
             return e;
         }
+        if (score_absent) {
+            // Absent != bad: hold; persistent absence moves toward
+            // R1 (releases R2 width/MCS caps, leaves blind R0),
+            // never R0, and never below a live margin floor: an
+            // R2 floor holds R2 / keeps confirming or waiting out
+            // the inhibit above instead of releasing to R1.
+            if (rung_ != 1 && margin_floor_ <= 1 &&
+                now_ms - last_valid_ms_ > kScoreAbsentReleaseMs &&
+                !inhibited) {
+                e = {true, rung_, 1, "score absent release"};
+                e.width_changed = width_capped_;
+                width_capped_ = false;
+                rung_ = 1;
+                last_change_ms_ = now_ms;
+            }
+            return e;
+        }
         // Up-steps: one rung per dwell, slow score under the
         // hysteresis threshold, no recent stalls.
         if (rung_ > 0 && !inhibited && now_ms - last_change_ms_ >= dwell_ms_ &&
@@ -348,6 +368,36 @@ class Ladder {
     }
 
   private:
+    void clear_margin() {
+        margin_r1_timing_ = margin_r2_timing_ = false;
+        margin_floor_ = 0;
+        margin_want_ = false;
+    }
+    // Per-band sustain timers (see kMarginR1Db comment). Invalid
+    // margin (incl. NaN) clears timers + floor, same as recovery.
+    void update_margin(const Sample& s, uint64_t now_ms) {
+        if (!s.margin_valid || !(s.margin_db < kMarginR1Db)) {
+            clear_margin();
+            return;
+        }
+        if (!margin_r1_timing_) {
+            margin_r1_timing_ = true;
+            margin_r1_since_ms_ = now_ms;
+        }
+        if (s.margin_db < kMarginR2Db) {
+            if (!margin_r2_timing_) {
+                margin_r2_timing_ = true;
+                margin_r2_since_ms_ = now_ms;
+            }
+        } else {
+            margin_r2_timing_ = false;  // R2 band left; R1 timer runs on
+        }
+        margin_floor_ =
+            margin_r2_timing_ &&
+                    now_ms - margin_r2_since_ms_ >= kMarginSustainMs
+                ? 2
+            : now_ms - margin_r1_since_ms_ >= kMarginSustainMs ? 1 : 0;
+    }
     void reset(uint64_t now_ms) {
         fast_ = slow_ = 0;
         have_score_ = false;
@@ -360,7 +410,7 @@ class Ladder {
         width_capped_ = false;
         initial_r2_ = false;
         r2_bad_since_ms_ = 0;
-        margin_low_since_ms_ = 0; margin_want_ = false;
+        clear_margin();  // no stale floor/timers across mode/link reset
         last_fail_ms_ = 0;
         for (unsigned i = 0; i < kStallWindowTicks; i++) stall_ring_[i] = 0;
         stall_ring_pos_ = 0;
@@ -377,7 +427,9 @@ class Ladder {
     bool width_capped_ = false;    // R2b substate (run 37)
     bool initial_r2_ = false;      // link-up/set-mode R2, no bad window yet
     uint64_t r2_bad_since_ms_ = 0; // continuous want==R2 since
-    uint64_t margin_low_since_ms_ = 0; bool margin_want_ = false; int margin_floor_ = 0;
+    uint64_t margin_r1_since_ms_ = 0, margin_r2_since_ms_ = 0;
+    bool margin_r1_timing_ = false, margin_r2_timing_ = false;
+    bool margin_want_ = false; int margin_floor_ = 0;
     uint64_t last_fail_ms_ = 0;    // last failed up-step (dwell decay)
     uint32_t stall_ring_[kStallWindowTicks] = {};
     unsigned stall_ring_pos_ = 0;
