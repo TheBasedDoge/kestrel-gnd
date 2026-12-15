@@ -464,6 +464,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // Tear Fallback (saved setting, default ON = today):
         // OFF never suspends racing into whole-picture timing.
         receiver.screen->set_tear_fallback(settings.get(display::setting::tear_fallback) != 0);
+        // Strip Hold (saved setting, default ON = run105): OFF
+        // is run104 behaviour, strips land as they decode.
+        receiver.screen->set_tear_hold(settings.get(display::setting::tear_hold) != 0);
         // OSD Overlay (saved setting, default ON = today): OFF
         // is the plane price cell; the loop below forces the
         // plane on in UI scenes, so a stored OFF still shows
@@ -797,6 +800,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 receiver.screen->set_tear_fallback(on);
                 return std::string(on ? "Tear fallback on - live within 1 s: 2 bad seconds suspend racing into whole-picture timing for the hold (no trip in the first 10 s after link-up)"
                                       : "Tear fallback off - live within 1 s: racing never suspends, however deep the severe tears; severe counting/logging continue");
+            }
+            if(id=="tear_hold") {
+                const bool on = value != 0;
+                settings.set(display::setting::tear_hold, on ? 1 : 0);
+                const bool hold_flushed=settings.flush();
+                receiver.screen->set_tear_hold(on);
+                if (!hold_flushed)
+                    return std::string("Strip hold applied live but settings flush FAILED - will not persist, check log");
+                return std::string(on ? "Strip hold on - live: too-early strips wait for vblank, picture shows clean next refresh; bottom-tail rows delay one refresh"
+                                      : "Strip hold off - live: held strips released, strips land as they decode (pre-hold behaviour)");
             }
             if(id=="osd_overlay") {
                 const bool on = value != 0;
@@ -1173,9 +1186,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(persisted) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) bytecap=%s(%d,commanded) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap-profile=%d(0=16,1=8,2=0,commanded),loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(persisted) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d tear-hold=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) bytecap=%s(%d,commanded) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap-profile=%d(0=16,1=8,2=0,commanded),loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
+                  settings.get(display::setting::tear_hold),
                   settings.get(display::setting::osd_overlay),
                   settings.get(display::setting::slack_target_us),
                   settings.get(radio::setting::ar8030_strips),
@@ -1366,6 +1380,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             tear_fallback_control.value=settings.get(display::setting::tear_fallback) != 0 ? 1 : 0;
             tear_fallback_control.text=tear_fallback_control.value ? "ON" : "OFF";
             tear_fallback_control.choices={{0,"OFF"},{1,"ON"}};
+            auto& tear_hold_control=model.backend.controls["tear_hold"];
+            tear_hold_control={}; tear_hold_control.known=true;
+            tear_hold_control.enabled=settings.get(display::setting::beam_race)==2;
+            if(!tear_hold_control.enabled)
+                tear_hold_control.reason="Strip Hold applies in TEAR front-buffer mode only.";
+            tear_hold_control.value=settings.get(display::setting::tear_hold) != 0 ? 1 : 0;
+            tear_hold_control.text=tear_hold_control.value ? "ON" : "OFF";
+            tear_hold_control.choices={{0,"OFF"},{1,"ON"}};
             auto& osd_overlay_control=model.backend.controls["osd_overlay"];
             osd_overlay_control={}; osd_overlay_control.known=true;
             osd_overlay_control.enabled=true;

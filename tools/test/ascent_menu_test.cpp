@@ -2,6 +2,7 @@
 #include "radio/ar8030_sky.hpp"
 #include "region/settings.hpp"
 #include "hud/lvgl/controller.hpp"
+#include "display/settings.hpp"
 #include <cstdio>
 #include <stdexcept>
 #include <unistd.h>
@@ -80,6 +81,21 @@ int main() {
       // the longest fits the menu's 20-line help area at ~60 chars a
       // line (the old 10-line cap cut Phase Target/Estimator/Slack
       // Floor before their rollback tail, silently).
+      // Strip Hold (run106): default ON, row beside Tear Fallback
+      // group in DISPLAY > ADVANCED, OFF/ON choices only.
+      check(settings.get(display::setting::tear_hold)==1,"Strip Hold defaults ON");
+      check(model.focus_row("tear_hold",now) && model.rows(now)[model.selected].id=="tear_hold" &&
+            model.rows(now)[model.selected].name=="Strip Hold","Strip Hold row present");
+      { auto& c=model.backend.controls["tear_hold"];
+        c.known=true; c.enabled=true; c.value=1; c.text="ON";
+        c.choices={{0,"OFF"},{1,"ON"}};
+        check(model.focus_row("tear_hold",now),"Strip Hold row focusable with control");
+        const auto row=model.rows(now)[model.selected];
+        check(row.editable && row.value=="ON" && row.options.size()==2 &&
+              row.options[0]=="OFF" && row.options[1]=="ON","Strip Hold OFF/ON choices, ON shown");
+        c.enabled=false; c.reason="Strip Hold applies in TEAR front-buffer mode only.";
+        check(model.focus_row("tear_hold",now) && model.rows(now)[model.selected].disabled,
+              "Strip Hold disabled outside TEAR"); }
       for (int t = 0; t < 8; t++) {
         model.tab = t;
         for (const auto& row : model.rows(now)) {

@@ -124,6 +124,17 @@ inline constexpr Setting<int> front_phase{"front_phase", 0};
 // no trip in the first 10 s after link-up (settle inhibit).
 // Applies live within a second.
 inline constexpr Setting<int> tear_fallback{"tear_fallback", 1};
+// Strip Hold (DISPLAY > ADVANCED, run106): the per-strip hold
+// (run105, hal/tear_hold.hpp) that keeps a too-early TEAR
+// picture's strips back until vblank so it shows clean on the
+// next refresh instead of split-age, at the cost of the
+// bottom-tail rows landing one refresh later. 1 ON is the
+// default (run105 behaviour). 0 OFF is run104 behaviour:
+// strips land as they decode, and flipping OFF releases any
+// strips currently held. Fires only on too-early excursions
+// in TEAR front mode. Persisted, applies live. Ground-only:
+// no air wire, not in the settings record (like tear_fallback).
+inline constexpr Setting<int> tear_hold{"tear_hold", 1};
 // OSD Overlay (DISPLAY > ADVANCED, run 69): the full-screen
 // ARGB overlay plane's price cell (display/osd_overlay.hpp).
 // 1 ON is today's behaviour and the default. 0 OFF commits the
