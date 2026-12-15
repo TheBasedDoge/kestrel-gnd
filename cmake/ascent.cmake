@@ -93,7 +93,7 @@ add_executable(ascent-export-probe tools/test/ascent_export_probe.cpp)
 target_include_directories(ascent-export-probe PRIVATE "${DRM_UAPI_INCLUDE_DIR}")
 target_link_libraries(ascent-export-probe PRIVATE kg_hal)
 add_subdirectory(hud/lvgl)
-add_library(kg_dvr STATIC dvr/export_job.cpp dvr/export_source.cpp dvr/telemetry_track.cpp dvr/thumbnails.cpp dvr/stream_recorder.cpp dvr/stream_player.cpp dvr/dvr_sink.cpp dvr/dvr_strip_sink.cpp dvr/buffer_recorder.cpp dvr/hevc_repair.cpp dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp
+add_library(kg_dvr STATIC dvr/export_job.cpp dvr/export_source.cpp dvr/telemetry_track.cpp dvr/thumbnails.cpp dvr/stream_recorder.cpp dvr/stream_player.cpp dvr/dvr_sink.cpp dvr/dvr_strip_sink.cpp dvr/hevc_repair.cpp dvr/writer.cpp dvr/mp4.cpp dvr/dvr_library.cpp
     dvr/dvr_recover.cpp)
 # BUFFER DVR (run 85) copies with GE2D and encodes on Wave5: kg_hal's
 # compositor, and the DRM uapi headers its DMA surfaces name.

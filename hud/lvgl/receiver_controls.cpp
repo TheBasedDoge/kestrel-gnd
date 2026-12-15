@@ -201,7 +201,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
                true,true,table(air::kArDiagnosticsVals,air::kArDiagnosticsLabels,air::kArDiagnosticsCount));
         if(controls_["Diagnostics"].enabled)
             controls_["Diagnostics"].reason=
-                SHADOW sets Queue Reorder, Predictive MCS and Decode Defer to "
+                "SHADOW sets Queue Reorder, Predictive MCS and Decode Defer to "
                 "SHADOW and E2E Timestamps to LOG (OSD kept); OFF turns all five off. "
                 "Log-only either way. CUSTOM: set individually.";
     }
