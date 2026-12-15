@@ -214,18 +214,15 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "Rows coded past each strip join: 16 default, 8, or 0 OFF. Lower saves coded rows, seam check is verdict. Persisted."));
         if (backend.controls.count("Byte Cap"))
             result.insert(result.begin() + at++, unavailable("Byte Cap", "Byte Cap",
-                "SHADOW measurement only - no bitrate is capped. OFF is today's "
-                "behaviour exactly and the safe default. SHADOW makes the air unit "
-                "log, every 5 s, the scale a queue-aware byte cap would have asked "
-                "for at each picture (a knee/floor grid from queue age), joined to "
-                "that picture's bytes and queue time realised. No picture, timing "
-                "or bitrate change; safe to fly. Actuation is built only if a grid "
-                "cell binds at least 3% of pictures with bound queue p95 at least "
-                "2 ms on range flights and a bench step test shows the encoder "
-                "answering inside one picture; killed if queue age p99 stays under "
-                "4 ms at range. Fly it with Queue Reorder, Predictive MCS and "
-                "Decode Defer SHADOW, Debug Info on, settings noted - the air "
-                "log's bytecap shadow line carries them. OFF is the rollback."));
+                "Queue-aware per-picture byte cap, actuating: OFF is today "
+                "exactly and the safe default. SOFT holds average bitrate "
+                "near half link capacity with a quality floor (bounded "
+                "spill); HARD lets the peak cap win over quality. Legacy "
+                "stored 1 is SOFT. Judge from the air bytecap5s log line "
+                "(mode/capacity/target/scale/spills) against ground "
+                "late/repeats/pacing; if scale never binds it is inert in "
+                "that scene. Diagnostics SHADOW never arms it. OFF is the "
+                "rollback."));
         if (backend.controls.count("HTS Poke"))
             result.insert(result.begin() + at++, unavailable("HTS Poke", "HTS Poke",
                 "TEMPORARY bench poke (HTS trim stage 1): shortens the sensor's line "
