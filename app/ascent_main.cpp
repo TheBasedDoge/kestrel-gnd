@@ -308,7 +308,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
               "commit_lead_us","span_target","phase_auto","front_phase",
               "estimator_mode","ar8030_binning_filter","ar8030_rdo_skip",
               "ar8030_strip_shape","ar8030_loop_filter","ar8030_strip_geom",
-              "ar8030_search_prune","ar8030_strip_overlap","ar8030_chroma_qp",
+              "ar8030_search_prune","ar8030_chroma_qp",
               "ar8030_binned544","ar8030_debug540"};
           for (const char* k : kScrub) settings.remove_key(k);
           settings.set(display::setting::slack_floor_us, 6000);
@@ -316,6 +316,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
           bool gone=true; for(const char* k:kScrub) gone=gone&&!settings.has_key(k);
           printf("run96 scrub: pruned keys removed flush=%d all-keys absent=%d slack_floor_us=6000 explicit (pre-run95 rollback validator ignores 6000, walk resurrects - stated, old binary cannot be fixed)%s\n",flushed,gone,(flushed&&gone)?"":" SCRUB FAILED rollback may resurrect");
         }
+        if(settings.get(radio::setting::ar8030_byte_cap)==1) printf("byte cap: stored 1 was SHADOW, now SOFT actuating run102 LOUD - set OFF if not wanted\n");
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
@@ -483,7 +484,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // air unit for whole pictures, so strips and TEAR stay on.
         DvrSink recording_sink(codec,recorder,{},
             [&]{return stream_mode()==dvr::setting::StreamMode::Strip;},
-            [&]{return false;});
+            );
         // One strip's recording per strip, on that strip's VideoOut: each
         // strip to its own track of the one .mp4, in strip order. Only in
         // strip-tracks mode: BUFFER takes the showing picture instead.

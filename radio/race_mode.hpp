@@ -296,8 +296,10 @@ class Ladder {
         // R2b evidence (run 37): continuous want==R2. A bad window
         // clears the initial-R2 flag (link formed into collapse);
         // a clean initial R2 never accumulates sustain.
-        if (want == 2) {
+        if (want == 2 && !margin_want_) {
             initial_r2_ = false;
+            if (!r2_bad_since_ms_) r2_bad_since_ms_ = now_ms;
+        } else if (want == 2 && rung_ == 2 && !initial_r2_) {
             if (!r2_bad_since_ms_) r2_bad_since_ms_ = now_ms;
         } else {
             r2_bad_since_ms_ = 0;

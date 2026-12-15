@@ -71,7 +71,6 @@ inline Resolved resolve(const Stored& s) {
     count(s.loop_filter, 1);
     count(s.strip_geom, 0);
     count(s.search_prune, 0);
-    count(s.strip_overlap, 0);
     count(s.chroma_qp, 0);
     count(s.binned544, 0);
     count(s.debug540, 0);

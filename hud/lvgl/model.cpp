@@ -209,6 +209,9 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "flights; otherwise this closes as a measured no. Fly it with "
                 "Queue Reorder SHADOW and Debug Info on, settings noted. OFF is "
                 "the rollback."));
+        if (backend.controls.count("Strip Overlap"))
+            result.insert(result.begin() + at++, unavailable("Strip Overlap", "Strip Overlap",
+                "Rows coded past each strip join: 16 default, 8, or 0 OFF. Lower saves coded rows, seam check is verdict. Persisted."));
         if (backend.controls.count("Byte Cap"))
             result.insert(result.begin() + at++, unavailable("Byte Cap", "Byte Cap",
                 "SHADOW measurement only - no bitrate is capped. OFF is today's "

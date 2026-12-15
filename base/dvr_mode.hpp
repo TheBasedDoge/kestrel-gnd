@@ -11,13 +11,12 @@
 
 namespace bus {
 
-enum class DvrMode : int { Off = 0, Stream = 1, Strip = 2, Buffer = 3, Screen = 4 };
+enum class DvrMode : int { Off = 0, Stream = 1, Strip = 2, Screen = 4 };
 
 inline const char* dvr_mode_name(DvrMode mode) {
     switch (mode) {
         case DvrMode::Stream: return "stream";
         case DvrMode::Strip:  return "strip";
-        case DvrMode::Buffer: return "buffer";
         case DvrMode::Screen: return "screen";
         case DvrMode::Off:    return "off";
     }
@@ -29,11 +28,9 @@ inline const char* dvr_mode_name(DvrMode mode) {
 // outranks strip tracks (the recorder that has the pictures
 // wins, dvr/dvr_sink.hpp). BUFFER never asks the air unit for
 // whole pictures, exactly like strip tracks.
-inline DvrMode resolve_dvr_mode(bool recording, bool screen, bool strip_tracks,
-                                bool buffer = false) {
+inline DvrMode resolve_dvr_mode(bool recording, bool screen, bool strip_tracks) {
     if (!recording) return DvrMode::Off;
     if (screen) return DvrMode::Screen;
-    if (buffer) return DvrMode::Buffer;
     if (strip_tracks) return DvrMode::Strip;
     return DvrMode::Stream;
 }
