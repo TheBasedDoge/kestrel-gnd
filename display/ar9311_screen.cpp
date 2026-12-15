@@ -549,7 +549,7 @@ class Ar9311Screen final : public PlaneScreen {
     // (screen thread) re-applies it to a fresh lock.
     std::atomic<int> settle_mode_{0};
     // SCHED event-line counters last logged (tick thread).
-    unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0;
+    unsigned settle_events_logged_ = 0, reacquire_logged_ = 0, jump_logged_ = 0, late_seg_logged_ = 0;
     unsigned seg_logged_ = 0, pulse_done_logged_ = 0, pulse_cancel_logged_ = 0;  // run98
     int late_prev_state_ = -1;
     unsigned prior_released_logged_ = 0, acq_trap_logged_ = 0, target_delta_logged_ = 0;
@@ -676,6 +676,7 @@ class Ar9311Screen final : public PlaneScreen {
         pulse_done_logged_ = clock_lock_.pulse_done_count();
         pulse_cancel_logged_ = clock_lock_.pulse_cancel_count();
         jump_logged_ = clock_lock_.jump_count();
+        late_seg_logged_ = clock_lock_.late_segment_count();
         clock_lock_on_ = true;
         ramp_from_ = ramp_to_ = ppm;
         ramp_start_us_ = 0;
@@ -897,9 +898,9 @@ class Ar9311Screen final : public PlaneScreen {
             static const char* const kCfgNames[] = {
                 "?", "video mode", "codec clock", "strips", "early strip",
                 "bitrate share", "rdo skip", "strip shape", "loop filter",
-                "strip geom", "search prune", "strip overlap", "chroma qp"};
+                "strip geom", "search prune", "strip overlap", "chroma qp", "byte cap"};
             printf("screen lock: config reset (%s%s) - populations re-form from post-toggle pictures\n",
-                   kCfgNames[cfg >= 1 && cfg <= 12 ? cfg : 0],
+                   kCfgNames[cfg >= 1 && cfg <= 13 ? cfg : 0],
                    (cfgmask & (cfgmask - 1)) ? "+more" : "");
             clock_skew_.reset();  // pipeline delay floor steps; air stamps do not
             late_.segment_reset(display::LateFraction::ResetReason::Config);
@@ -1099,14 +1100,36 @@ class Ar9311Screen final : public PlaneScreen {
                        clock_lock_.last_watchdog_deadline_s(),
                        phase_target_ms_.load(), "deleted");
             }
+            {   // Run103 innov1s: every judged second, sub-threshold
+                // included, so jump threshold vs noise is measurable
+                // (decision rule in run103 report). Strip medians are
+                // the 10 s late-fit window, cap +16.7 ms.
+                const auto is = clock_lock_.last_innov_sample();
+                const auto lw = late_.window(double(now) / 1e6, 10);
+                printf("innov1s: t=%.1f valid %d innov %+.0f us dt %.2f ready %zu qualified %d err %+.0f us strip-medians %+.0f/%+.0f/%+.0f/%+.0f jump %u late-seg %u state %s\n",
+                       double(now) / 1e6, is.valid ? 1 : 0, is.innov_us,
+                       is.dt_s, ready.size(), is.qualified ? 1 : 0,
+                       is.err_us, lw.strip_median_by_us[0],
+                       lw.strip_median_by_us[1], lw.strip_median_by_us[2],
+                       lw.strip_median_by_us[3], clock_lock_.jump_count(),
+                       clock_lock_.late_segment_count(),
+                       clock_lock_.settle_track() ? "TRACK" : "ACQUIRE");
+            }
             if (clock_lock_.jump_count() != jump_logged_) {
                 jump_logged_ = clock_lock_.jump_count();
-                late_.segment_reset(display::LateFraction::ResetReason::Jump);
-                if (pending_early_pts_)
-                    late_.add_missing(double(now) / 1e6, late_.expected_strips());
-                pending_early_pts_ = 0;
+                // Run103: Late segments only on confirmed/fired
+                // candidate; latched/consumed crossings keep buckets.
+                const bool late_seg =
+                    clock_lock_.late_segment_count() != late_seg_logged_;
+                late_seg_logged_ = clock_lock_.late_segment_count();
+                if (late_seg) {
+                    late_.segment_reset(display::LateFraction::ResetReason::Jump);
+                    if (pending_early_pts_)
+                        late_.add_missing(double(now) / 1e6, late_.expected_strips());
+                    pending_early_pts_ = 0;
+                }
                 const auto cand = clock_lock_.candidate_info();
-                printf("screen lock: t=%.1f JUMP #%u reason %s evidence %s%s%s disposition %s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window segmented/frozen\n",
+                printf("screen lock: t=%.1f JUMP #%u reason %s evidence %s%s%s disposition %s innov %+.0f us pending %+.0f us correction %+.0f us err %+.0f us base %+.1f ppm history n %u segments %u slope-frozen %u s state %s - one candidate, offset pulse sole owner, no ACQUIRE, late window %s\n",
                        double(now) / 1e6, jump_logged_,
                        display::ClockLock::pulse_reason_name(
                            clock_lock_.pulse_reason()),
@@ -1122,7 +1145,9 @@ class Ar9311Screen final : public PlaneScreen {
                        clock_lock_.history_n(),
                        clock_lock_.history_segments(),
                        clock_lock_.slope_freeze_s(),
-                       clock_lock_.settle_track() ? "TRACK" : "ACQUIRE");
+                       clock_lock_.settle_track() ? "TRACK" : "ACQUIRE",
+                       late_seg ? "segmented/frozen (fired)"
+                                : "kept (latched/consumed, no reset)");
             }
             if (clock_lock_.pulse_active()) {
                 ramp_from_ = ramp_to_ = clock_lock_.trim_ppm();
@@ -1611,7 +1636,7 @@ class Ar9311Screen final : public PlaneScreen {
                                 display::LateTarget::state_name(lout.state));
                         else
                             std::snprintf(lb, sizeof(lb),
-                                "PHASE %+dms BENCH session-only",
+                                "PHASE %+dms BENCH persisted",
                                 phase_target_ms_.load());
                         phase_status_ = std::string(lb) +
                             (phase_status_.empty() ? "" : " " + phase_status_);
@@ -1623,7 +1648,7 @@ class Ar9311Screen final : public PlaneScreen {
                            display::LateTarget::state_name(lout.state),
                            lout.offset_us, lw60.total, lw60.superseded,
                            lw60.fill, late_.resets());
-                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u\n",
+                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u strip-clamp-lo/hi %u/%u\n",
                        late_target_.mode_pct() ? "target" : "shadow",
                        late_target_.mode_pct(),
                        display::LateTarget::state_name(lout.state),
@@ -1667,7 +1692,8 @@ class Ar9311Screen final : public PlaneScreen {
                            ? double(lw60.strip_missing) / lw60.strip_total
                            : 0.0,
                        lw60.valid ? 1 : 0,
-                       late_.clamp_lo(), late_.clamp_hi());
+                       late_.clamp_lo(), late_.clamp_hi(),
+                       late_.strip_clamp_lo(), late_.strip_clamp_hi());
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
@@ -2308,7 +2334,7 @@ class Ar9311Screen final : public PlaneScreen {
     // code, the tick resets the fits before feeding that
     // second's straddling samples (see lsq_config_pending_).
     void note_pipeline_config_change(int code) override {
-        if (code >= 1 && code <= 12) config_pending_.fetch_or(1 << (code - 1));
+        if (code >= 1 && code <= 13) config_pending_.fetch_or(1 << (code - 1));
     }
     void note_link_fallback_step(int rung) override {
         late_segment_pending_.store(true);

@@ -249,7 +249,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // or anything sent; standard tuple then sent explicitly at
         // link-up (88a) so an air unit holding MILD/STRONG/Fast is
         // driven standard. Codec Clock kept: 500 honoured loud,
-        // 600/300/400 -> DEFAULT loud. Phase dial session-only.
+        // 600/300/400 -> DEFAULT loud. Phase dial persisted run101.
         int session_phase_ms = 0;  // run101: persisted, restored
         int session_late_pct = 0;  // run101: persisted, restored at startup
         {
@@ -297,8 +297,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 printf("run89 codec clock migration: legacy stored %d -> state %d %s LOUD (legacy 500=both500, invalid=bothDEFAULT, never silent 600->500)\n",s.codec_clock,r.value.codec_clock,codec_clock_split::name(r.value.codec_clock-10));
             if(r.codec_loud)
                 printf("run89 codec clock: state %s LOUD commanded air %d MHz goggle %d MHz; bench ceiling, span win unmeasured, air500 Early floor rises, goggle500 thermal/core\n",codec_clock_split::name(r.value.codec_clock-10),codec_clock_split::air_mhz(r.value.codec_clock-10),codec_clock_split::goggle_mhz(r.value.codec_clock-10));
-            printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap16 loop-on row-bits early-dial=%d; strips=%d (geometry claim needs 4)\n",
-                   r.rewrites, r.value.early_strip_frac, settings.get(radio::setting::ar8030_strips));
+            printf("run88 prune: %d persisted non-default(s) rewritten; standard geometry 5/4/4/4 joins320/576/832 coded336/288/288/264 overlap-profile=%d(0=16,1=8,2=0,persisted) loop-on row-bits early-dial=%d; strips=%d (geometry claim needs 4)\n",
+                   r.rewrites, r.value.strip_overlap, r.value.early_strip_frac, settings.get(radio::setting::ar8030_strips));
         }
         { // Run93 pruned-key scrub: unknown keys preserved verbatim
           // resurrected genlock/tdd on rollback. Remove, flush, log.
@@ -418,9 +418,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // no consumer, base is constant 4 ms (run101). The 6000
         // tombstone value is NOT the base and resurrects nothing
         // in this binary.
-        // Phase Target: session-only bench override (run 88),
-        // default 0 every power cycle; persisted dial tombstone-
-        // rewritten above. Escape-zone extremes labelled in menu.
+        // Phase Target: persisted bench override (run101),
+        // restored above; Late wins if both persisted.
         session_phase_ms=settings.get(display::setting::phase_target_ms);
         receiver.screen->set_phase_target_ms(session_phase_ms);
         printf("display: phase target restored %+d ms persisted (run101)\n",session_phase_ms);
@@ -902,6 +901,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 }  // held: landing resets once vs old landed value
             }
             else if (id=="Bitrate Share") receiver.screen->note_pipeline_config_change(5);
+            else if (id=="Strip Overlap") receiver.screen->note_pipeline_config_change(11);
+            else if (id=="Byte Cap") {
+                receiver.screen->note_pipeline_config_change(13);
+                const int bc=settings.get(radio::setting::ar8030_byte_cap);
+                printf("bytecap mode change: t=%.1f commanded %s (%d) - segment OFF/SOFT/HARD A/B here; air bytecap line is running truth\n",
+                       kestrel_ui::monotonic_us()/1e6,
+                       bc==2?"HARD":bc==1?"SOFT":"OFF", bc);
+            }
             return applied;
         };
         if (!o.preferences.empty())
@@ -1132,14 +1139,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { const int settle=settings.get(display::setting::clock_lock_fast_settle);
                   const int beam=settings.get(display::setting::beam_race);
                   const int codec=codec_clock_split::migrate(settings.get(radio::setting::ar8030_codec_clock)).state;
-                  printf("link-up settings: beam=%d phase=%+d(persisted) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap16,loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
+                  printf("link-up settings: beam=%d phase=%+d(persisted) late-target=%d%%(persisted,commanded;running-offset-in-late-line) auto=deleted estimator=current settle=%d camlock=pruned tear-fallback=%d span-target=deleted osd=%d commit-lead=2000-fixed slack-constant=4000 no-walk slack-target=%d strips=%d early=%d(persisted-dial,commanded) codec-clock=%s(air-cmd-%dMHz,goggle-cmd-%dMHz,goggle-actual-%dMHz,air-held-if-no-codecclock-capability) bytecap=%s(%d,commanded) geometry=standard(5/4/4/4,joins320/576/832,coded336/288/288/264,overlap-profile=%d(0=16,1=8,2=0,commanded),loop-on,row-bits) (commanded/saved, not running; settings record + air record are running truth)\n",
                   beam, session_phase_ms, session_late_pct, settle,
                   settings.get(display::setting::tear_fallback),
                   settings.get(display::setting::osd_overlay),
                   settings.get(display::setting::slack_target_us),
                   settings.get(radio::setting::ar8030_strips),
                   settings.get(radio::setting::ar8030_early_strip_frac),
-                  codec_clock_split::name(codec),codec_clock_split::air_mhz(codec),codec_clock_split::goggle_mhz(codec),decode_defer::codec_clock_actual_mhz().load());
+                  codec_clock_split::name(codec),codec_clock_split::air_mhz(codec),codec_clock_split::goggle_mhz(codec),decode_defer::codec_clock_actual_mhz().load(),
+                  settings.get(radio::setting::ar8030_byte_cap)==2?"HARD":settings.get(radio::setting::ar8030_byte_cap)==1?"SOFT":"OFF",
+                  settings.get(radio::setting::ar8030_byte_cap),
+                  settings.get(radio::setting::ar8030_strip_overlap));
                   printf("phase ownership: CURRENT/SCHED trim owns slope/inner phase to constant 4ms target; Late Target (armed TEAR Phase0) sole slow offset mover; severe/degraded only suspends racing, never moves the 4ms base; one offset candidate pulse, step-aware history retained, no ACQUIRE on jump; manual Phase bench override disarms Late; AUTO/Span/slack-walk tightening deleted; Camera Lock pruned; air-LSQ period feeds capture base, skew shadow\n"); }
               was_connected=telemetry.connected; }
             // The video arrives on RX; link.mcs is this receiver's uplink TX MCS.
@@ -1193,10 +1203,16 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     printf("display: codec clock landed same air %dMHz assumed constant - no config reset\n",codec_val);
                 early_was_held=eh; codec_was_held=ch;
                 static int seen_race_rung=-2; static uint64_t last_fallback_inform=0;
+                static int pending_fallback_rung=-1;
                 const int rr=radio_model.encoder().state().race_rung;
-                if(rr!=seen_race_rung){ if(seen_race_rung!=-2 && rr>=0 && now-last_fallback_inform>=5000000) {
-                    receiver.screen->note_link_fallback_step(rr); last_fallback_inform=now; }
+                if(rr!=seen_race_rung){
+                    // Run103: defer-not-drop inside 5 s coalesce -
+                    // latest rung informs once window opens.
+                    if(seen_race_rung!=-2 && rr>=0) pending_fallback_rung=rr;
                     seen_race_rung=rr; }
+                if(pending_fallback_rung>=0 && now-last_fallback_inform>=5000000){
+                    receiver.screen->note_link_fallback_step(pending_fallback_rung);
+                    last_fallback_inform=now; pending_fallback_rung=-1; }
             }
             auto& screen_control=model.backend.controls["screen_mode"];
             screen_control={}; screen_control.known=true; screen_control.enabled=true;
