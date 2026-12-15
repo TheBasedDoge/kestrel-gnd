@@ -83,7 +83,7 @@ public:
     Ticket set_hts_poke(int hts) override;  // TEMPORARY, session-only
     Ticket set_binned544(int on) override;
     Ticket set_debug540(int packed) override;  // TEMPORARY debug540
-    Ticket set_race_mode(int mode) override;
+    Ticket set_link_fallback_mode(int mode) override;
 };
 
 class AirRadioPart final : public detail::Held<air::Radio> {

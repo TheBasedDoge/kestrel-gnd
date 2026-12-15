@@ -8,17 +8,17 @@
 // the log, and actuation still requires the P0 gate numbers -
 // precision >=50% at median lead >=150 ms, false-fire bounded -
 // from these live labels). Pure logic, host-tested
-// (tools/test/predict_mcs_test.cpp), like radio/race_mode.hpp.
+// (tools/test/predict_mcs_test.cpp), like radio/link_fallback.hpp.
 //
 // No actuation exists here or in the caller: no MCS cap (send_caps
 // is one attempt per 2 s and re-forms the link - rejected
 // permanently), no bitrate scale. OFF is today exactly: the caller
-// returns on the one atomic read and Race is untouched. The shadow
-// runs Race ON and OFF alike (it has its own housekeeping tick; it
-// cannot ride race_housekeeping, which returns at once Race-off,
-// and clean labels need Race-off flights).
+// returns on the one atomic read and Link Fallback is untouched. The shadow
+// runs Link Fallback ON and OFF alike (it has its own housekeeping tick; it
+// cannot ride link_fallback_housekeeping, which returns at once Link-Fallback-off,
+// and clean labels need Link-Fallback-off flights).
 //
-// Inputs are the published Race atomics, with their known flaws
+// Inputs are the published Link Fallback atomics, with their known flaws
 // logged rather than hidden: margin mixes a windowed mean SNR with
 // the newest frame's MCS label, and live FEC has no age flag (the
 // caller tracks first-seen and treats >1 s unchanged as absent).
@@ -29,7 +29,7 @@ namespace predict {
 // One 100 ms sample, as the caller builds it from the atomics.
 struct Sample {
     bool valid = false;        // linked, counters sane, margin inputs present
-    double margin_db = 99.0;   // race::margin_db(mean SNR, newest label)
+    double margin_db = 99.0;   // link_fallback::margin_db(mean SNR, newest label)
     double slope_db_s = 0.0;   // margin slope, trailing window (History)
     bool slope_valid = false;  // enough same-row history to say
     double resent_rate = 0.0;  // resent / known over the tick

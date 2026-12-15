@@ -129,9 +129,9 @@ Ticket EncoderPart::set_debug540(int packed) {  // TEMPORARY debug540
     return ticket(m, std::get<cmd::Debug540>(m.c).packed);
 }
 
-Ticket EncoderPart::set_race_mode(int mode) {
-    const CommandMsg m = m_.post(cmd::RaceMode{mode});
-    return ticket(m, std::get<cmd::RaceMode>(m.c).mode);
+Ticket EncoderPart::set_link_fallback_mode(int mode) {
+    const CommandMsg m = m_.post(cmd::LinkFallback{mode});
+    return ticket(m, std::get<cmd::LinkFallback>(m.c).mode);
 }
 
 Ticket AirRadioPart::set_tx_power(int mw) { return ticket(m_.post(cmd::RfControl{RF_TX_POWER, mw, -1}), mw); }
@@ -253,8 +253,8 @@ void Model::save(Settings& s, const Command& c) {
         s.set(setting::ar8030_binned544, a->on);          // sent when its info says binned544=1
     } else if (const auto* a = std::get_if<cmd::Debug540>(&c)) {
         s.set(setting::ar8030_debug540, a->packed);       // TEMPORARY, sent when its info says debug540=1
-    } else if (const auto* a = std::get_if<cmd::RaceMode>(&c)) {
-        s.set(setting::ar8030_race_mode, a->mode);         // actuated only where its info says race=1
+    } else if (const auto* a = std::get_if<cmd::LinkFallback>(&c)) {
+        s.set(setting::ar8030_link_fallback_mode, a->mode);         // actuated only where its info says linkfallback=1/race=1
     } else if (const auto* a = std::get_if<cmd::MaxBandwidth>(&c)) {
         s.set(setting::ar8030_max_bw_mhz, a->mhz);         // and to a kestrel-air that takes it
     } else if (const auto* a = std::get_if<cmd::Firmware>(&c)) {
@@ -367,10 +367,10 @@ void Model::held(const State& h) {
     encoder_s_.hts_poke = h.hts_poke;  // TEMPORARY, session-only
     encoder_s_.binned544 = h.binned544;
     encoder_s_.debug540 = h.debug540;  // TEMPORARY debug540
-    encoder_s_.race_mode = h.race_mode;
-    encoder_s_.race_rung = h.race_rung;
-    encoder_s_.race_score = h.race_score;
-    encoder_s_.race_air = h.race_air;
+    encoder_s_.link_fallback_mode = h.link_fallback_mode;
+    encoder_s_.link_fallback_rung = h.link_fallback_rung;
+    encoder_s_.link_fallback_score = h.link_fallback_score;
+    encoder_s_.link_fallback_air = h.link_fallback_air;
     encoder_s_.taken = h.commands_taken;
     encoder_.publish(encoder_s_);
 }

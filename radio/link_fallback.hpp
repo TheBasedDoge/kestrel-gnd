@@ -1,9 +1,9 @@
 #pragma once
-// Race Mode (VIDEO > Race Mode): the ground-computed signal score and
+// Link Fallback (VIDEO > Link Fallback): the ground-computed signal score and
 // the R0-R2 rung ladder, as a pure state machine so the score math and
 // the switching rules are host-tested without a radio
-// (tools/test/race_mode_test.cpp), like display/tear_fallback.hpp.
-// Design: fpv-latency-research round8 race-mode-design.md.
+// (tools/test/link_fallback_test.cpp), like display/tear_fallback.hpp.
+// Design: fpv-latency-research round8 design history (pre-rename).
 //
 // The score is loss-first: resent blocks per known frame and stalled
 // frames per known frame dominate (they are what latency actually
@@ -19,7 +19,7 @@
 // that fails within 15 s.
 //
 // Rungs (steps 1-2 of the design; R3/R4 are later batches):
-//   R0 Race:   share 50%, resend cap 2/off 4, Ring Cap 8 ms, focus
+//   R0 Full:   share 50%, resend cap 2/off 4, Ring Cap 8 ms, focus
 //              QP off.
 //   R1 Cruise: share 42%, cap 3/off 4, Ring Cap 8 ms, focus QP on.
 //   R2 Weak:   share 36%, cap 4/off 2, Ring Cap 8 ms, focus QP on,
@@ -29,7 +29,7 @@
 //
 // Modes: OFF is today's behaviour exactly - the caller does not tick
 // the machine, send the rung, or touch any cap. AUTO runs the ladder.
-// RACE locks R0 whatever the score says (the pilot accepts breakup);
+// LOCK R0 locks R0 whatever the score says (the pilot accepts breakup);
 // the score still logs. AUTO starts at R0 (max quality, run 107) on
 // set-mode and link-up and down-steps on proof: the first
 // kUpDwellMs are exempt from the rung-change inhibit for down-steps
@@ -53,14 +53,24 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 
-namespace race {
+namespace link_fallback {
 
-enum class Mode { Off = 0, Auto = 1, Race = 2 };
+// Capability identity after the run108 rename. New air units advertise
+// linkfallback=1 and also the pre-rename race=1 token, so old ground
+// still actuates them; new ground accepts either token, so it still
+// actuates run104/run107 air. The legacy token is a reserved
+// compatibility alias only, never a product/menu/log name.
+inline bool capability_advertised(std::string_view key, std::string_view value) {
+    return value == "1" && (key == "linkfallback" || key == "race");
+}
+
+enum class Mode { Off = 0, Auto = 1, LockR0 = 2 };
 
 // What a rung actuates. share_permille is of the MCS-table throughput
 // (the air unit derates it at MCS -1/-2, never raises above today);
-// mcs_cap -1 and width_cap_mhz 0 mean no race cap. (Race slack
+// mcs_cap -1 and width_cap_mhz 0 mean no link-fallback cap. (Link Fallback slack
 // raise deleted run98: 4 ms under constant 6 ms base was dead;
 // at run101 4 ms base it would equal base, still dead.)
 struct Actuation {
@@ -74,7 +84,7 @@ struct Actuation {
     int degraded_hold_s;
 };
 inline constexpr Actuation kRungs[3] = {
-    {500, 8, 2, 4, false, -1, 0, 30},     // R0 Race
+    {500, 8, 2, 4, false, -1, 0, 30},     // R0 Full
     {420, 8, 3, 4, true, -1, 0, 30},   // R1 Cruise
     {360, 8, 4, 2, true, 6, 20, 5},    // R2 Weak
 };
@@ -120,7 +130,7 @@ inline constexpr uint64_t kRungChangeInhibitMs = 5000;
 inline constexpr uint64_t kScoreAbsentMs = 1000;
 // Absence this long: move toward R1 (release R2 caps / leave blind R0).
 inline constexpr uint64_t kScoreAbsentReleaseMs = 5000;
-// R2b width gate (run 37, round9 race audits; clock re-based
+// R2b width gate (run 37, round9 Link Fallback audits; clock re-based
 // run 107): width 40->20 MHz re-forms the link and roughly
 // halves the share target again, so it is a separate substate
 // of R2, not part of the rung step. Share/MCS/retx actuate on
@@ -251,7 +261,7 @@ class Ladder {
 
     // Mode change (menu/startup). OFF clears to no rung (internal
     // rung stays 2, rung() reads -1); AUTO starts at R0 max
-    // quality and down-steps on proof (run 107); RACE locks R0.
+    // quality and down-steps on proof (run 107); LOCK R0 locks R0.
     Event set_mode(Mode mode, uint64_t now_ms) {
         Event e;
         if (mode == mode_) return e;
@@ -264,13 +274,13 @@ class Ladder {
         if (mode == Mode::Auto) initial_until_ms_ = now_ms + kUpDwellMs;
         e.width_changed = had_width;
         e.to = rung();
-        e.why = mode == Mode::Off ? "off" : mode == Mode::Race ? "race locked" : "auto start";
+        e.why = mode == Mode::Off ? "off" : mode == Mode::LockR0 ? "lock-r0" : "auto start";
         last_change_ms_ = now_ms;
         return e;
     }
 
     // The link (re)formed: AUTO restarts at R0 (changed only if
-    // it was not already there), RACE stays locked, OFF untouched.
+    // it was not already there), LOCK R0 stays locked, OFF untouched.
     Event link_up(uint64_t now_ms) {
         Event e;
         const bool had_width = width_capped_;
@@ -317,7 +327,7 @@ class Ladder {
         } else {
             prev_resent_ = prev_known_ = prev_stall_ = 0;
         }
-        if (mode_ == Mode::Race) return e;  // locked; score logs only
+        if (mode_ == Mode::LockR0) return e;  // locked; score logs only
         if (!linked) return e;              // outage: hold, move nothing
         const bool inhibited =
             now_ms - last_change_ms_ < kRungChangeInhibitMs;
@@ -624,4 +634,4 @@ inline double margin_db(double snr_db, int mcs_label) {
     return down > 90 ? 99 : snr_db - down;
 }
 
-}  // namespace race
+}  // namespace link_fallback

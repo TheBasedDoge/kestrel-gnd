@@ -126,7 +126,7 @@ struct FakeEncoder : Fake<air::Encoder> {
     Ticket set_codec_clock_split(int mhz) override { return ask(mhz); }
     Ticket set_binned544(int on) override { return ask(on); }
     Ticket set_debug540(int packed) override { return ask(packed); }  // TEMPORARY
-    Ticket set_race_mode(int m) override { return ask(m); }
+    Ticket set_link_fallback_mode(int m) override { return ask(m); }
 };
 struct FakeAirRadio : Fake<air::Radio> {
     Ticket set_tx_power(int mw) override { return ask(mw); }

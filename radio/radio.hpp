@@ -201,11 +201,12 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 CAM_LINK_PROFILE,
                 // Ours: camera lock's grid, sky cmd 0x4b - a kestrel-air
                 // that says camlock=1. The grid itself rides in the
-                // Ours: Race Mode's rung, sky cmd 0x4c - a kestrel-air
-                // that says race=1. Fire-and-forget (no ack wait, 1 Hz
+                // Ours: Link Fallback's rung, sky cmd 0x4c - a kestrel-air
+                // that says linkfallback=1 (or legacy race=1).
+                // Fire-and-forget (no ack wait, 1 Hz
                 // refresh); never rides this queue - the marker exists
                 // so the field numbering stays in one place.
-                CAM_RACE };
+                CAM_LINK_FALLBACK };
 
 // RF controls on our own radio: rf_control(field, value).
 enum RfField { RF_TX_POWER = 1, RF_MCS, RF_LNA, RF_BW, RF_CHAN, RF_HOP,
@@ -248,10 +249,10 @@ struct State {
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only, no sky cmd)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
-    int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
-    int race_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
-    int race_score = -1;           // fast signal score 0..100 (-1: none)
-    bool race_air = false;         // the air unit says race=1
+    int link_fallback_mode = 0;             // Link Fallback: 0 OFF, 1 AUTO, 2 LOCK R0
+    int link_fallback_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
+    int link_fallback_score = -1;           // fast signal score 0..100 (-1: none)
+    bool link_fallback_air = false;         // the air unit says linkfallback=1
     int max_bw_mhz = 0;
     int steady = 0;
     int bw_auto = 0;               // width follows SNR under the cap (Open8030 here)
@@ -268,7 +269,7 @@ struct State {
 inline bool operator==(const State& a, const State& b) {
     return a.radio_fw == b.radio_fw && a.link_profile == b.link_profile && a.tx_power_mw == b.tx_power_mw &&
            a.tx_power_want_mw == b.tx_power_want_mw && a.max_mcs == b.max_mcs &&
-           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.codec_clock_air == b.codec_clock_air && a.codec_clock_goggle == b.codec_clock_goggle && a.codec_clock_air_held == b.codec_clock_air_held && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.strip_overlap == b.strip_overlap && a.chroma_qp == b.chroma_qp && a.queue_reorder == b.queue_reorder && a.predict_mcs == b.predict_mcs && a.byte_cap == b.byte_cap && a.decode_defer == b.decode_defer && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.race_mode == b.race_mode && a.race_rung == b.race_rung && a.race_score == b.race_score && a.race_air == b.race_air && a.max_bw_mhz == b.max_bw_mhz &&
+           a.frame_mode == b.frame_mode && a.max_kbps == b.max_kbps && a.max_exp_us == b.max_exp_us && a.antiflicker_hz == b.antiflicker_hz && a.strips == b.strips && a.early_strip_frac == b.early_strip_frac && a.ring_cap_ms == b.ring_cap_ms && a.bitrate_share == b.bitrate_share && a.binning_filter == b.binning_filter && a.codec_clock == b.codec_clock && a.codec_clock_air == b.codec_clock_air && a.codec_clock_goggle == b.codec_clock_goggle && a.codec_clock_air_held == b.codec_clock_air_held && a.rdo_skip == b.rdo_skip && a.strip_shape == b.strip_shape && a.loop_filter == b.loop_filter && a.hts_poke == b.hts_poke && a.strip_geom == b.strip_geom && a.search_prune == b.search_prune && a.strip_overlap == b.strip_overlap && a.chroma_qp == b.chroma_qp && a.queue_reorder == b.queue_reorder && a.predict_mcs == b.predict_mcs && a.byte_cap == b.byte_cap && a.decode_defer == b.decode_defer && a.e2e_ts == b.e2e_ts && a.binned544 == b.binned544 && a.debug540 == b.debug540 && a.link_fallback_mode == b.link_fallback_mode && a.link_fallback_rung == b.link_fallback_rung && a.link_fallback_score == b.link_fallback_score && a.link_fallback_air == b.link_fallback_air && a.max_bw_mhz == b.max_bw_mhz &&
            a.steady == b.steady && a.bw_auto == b.bw_auto && a.chan_auto == b.chan_auto && a.chan_hop == b.chan_hop &&
            a.bind_state == b.bind_state && a.bind_secs_left == b.bind_secs_left && a.bind_peer == b.bind_peer &&
            a.commands_taken == b.commands_taken && a.resend_known == b.resend_known;
@@ -306,7 +307,7 @@ struct DecodeDefer { int mode; };       // Decode Defer (0 OFF, 1 SHADOW; ground
 struct E2eTs { int mode; };             // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
 struct Binned544 { int on; };           // the bench binned 960x544 variant (0: off, 1: on)
 struct Debug540 { int packed; };        // TEMPORARY debug540 packed variant+pokes
-struct RaceMode { int mode; };          // Race Mode: 0 OFF, 1 AUTO, 2 RACE
+struct LinkFallback { int mode; };          // Link Fallback: 0 OFF, 1 AUTO, 2 LOCK R0
 struct MaxBandwidth { int mhz; };      // 0: no cap
 struct Firmware { int firmware; };
 struct LinkProfile { int profile; };   // 0 low latency, 1 balanced, 2 quality
@@ -325,7 +326,7 @@ using Command = std::variant<cmd::CameraSetting, cmd::RfControl,
                              cmd::MaxMcs, cmd::Steady, cmd::ChannelHop, cmd::VideoMode, cmd::Bind,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,
                              cmd::LinkProfile, cmd::AntiFlicker, cmd::EarlyStripFrac,
-                             cmd::RingCap, cmd::BitrateShare, cmd::BwAuto, cmd::RaceMode,
+                             cmd::RingCap, cmd::BitrateShare, cmd::BwAuto, cmd::LinkFallback,
                              cmd::BinningFilter, cmd::Binned544, cmd::Debug540, cmd::CodecClockSplit,
                              cmd::RdoSkip, cmd::StripShape, cmd::LoopFilter,
                              cmd::HtsPoke, cmd::StripGeom,
@@ -371,7 +372,7 @@ inline void normalize(Command& c) {
         // 0 is off, else 400..950 per mille (90/95% for the 540p variants).
         const int f = a->frac;
         a->frac = f <= 0 ? 0 : f < 400 ? 400 : f > 950 ? 950 : f;
-    } else if (auto* a = std::get_if<cmd::RaceMode>(&c)) {
+    } else if (auto* a = std::get_if<cmd::LinkFallback>(&c)) {
         a->mode = a->mode == 1 || a->mode == 2 ? a->mode : 0;
     } else if (auto* a = std::get_if<cmd::RingCap>(&c)) {
         // The menu's three values only: OFF, 8 ms, 4 ms.

@@ -1,6 +1,6 @@
 // Run102 delivery gate: Link Fallback sustained-margin step-down,
 // BUFFER/sequential deletion, overlap menu, pacing1s, byte-cap labels.
-#include "radio/race_mode.hpp"
+#include "radio/link_fallback.hpp"
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -13,14 +13,14 @@ static bool has(const std::string&h,const char*n){return h.find(n)!=std::string:
 #endif
 int main(){
     // Sustained margin: clean delivery, margin 1.5dB -> R1 after 2s+inhibit
-    race::Ladder lad; lad.set_mode(race::Mode::Auto,0);
-    race::Sample s; s.valid=true; s.d_known=60; s.d_resent=0; s.d_stall=0; s.fec_valid=true; s.fec_error=0.01; s.margin_valid=true; s.margin_db=10;
+    link_fallback::Ladder lad; lad.set_mode(link_fallback::Mode::Auto,0);
+    link_fallback::Sample s; s.valid=true; s.d_known=60; s.d_resent=0; s.d_stall=0; s.fec_valid=true; s.fec_error=0.01; s.margin_valid=true; s.margin_db=10;
     // walk up to R0-ish: tick clean long
     for(uint64_t t=100;t<=40000;t+=100) lad.tick(s,true,t);
     int rung_clean=lad.rung();
     CHECK(rung_clean==0,"clean margin walks to R0");
     s.margin_db=1.5;
-    race::Ladder::Event e;
+    link_fallback::Ladder::Event e;
     for(uint64_t t=40100;t<=50000;t+=100){ e=lad.tick(s,true,t); if(e.changed) break; }
     CHECK(lad.rung()>=1,"sustained margin<2dB steps down to R1+");
     CHECK(std::string(e.why)=="sustained low margin","margin step labelled");

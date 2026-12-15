@@ -82,7 +82,7 @@ struct Ar8030Config {
     int hts_poke = 2240;             // TEMPORARY HTS poke: session-only, NOT read from settings, never resent
     int binned544 = 0;               // ar8030_binned544: bench binned variant on/off, sent once its info says binned544=1
     int debug540 = 0;                // TEMPORARY ar8030_debug540 packed variant+pokes, sent once its info says debug540=1
-    int race_mode = 0;               // ar8030_race_mode: 0 OFF, 1 AUTO, 2 RACE (radio/race_mode.hpp)
+    int link_fallback_mode = 0;               // ar8030_link_fallback_mode: 0 OFF, 1 AUTO, 2 LOCK R0 (radio/link_fallback.hpp)
     // Pictures decoded from their first slice (Vdec::stream_supported): on
     // unless KESTREL_STREAM_DECODE=0 or stream_decode 0.
     bool stream_decode = !(getenv("KESTREL_STREAM_DECODE") && atoi(getenv("KESTREL_STREAM_DECODE")) == 0);

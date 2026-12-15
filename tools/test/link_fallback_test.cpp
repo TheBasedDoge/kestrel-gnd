@@ -1,11 +1,11 @@
-// Race Mode score + ladder (radio/race_mode.hpp): loss-first score,
+// Link Fallback score + ladder (radio/link_fallback.hpp): loss-first score,
 // margin never down-steps alone, fast down / slow up with dwell and
-// backoff, RACE locked, score-absent holds/releases to R1, OFF is no
+// backoff, LOCK R0, score-absent holds/releases to R1, OFF is no
 // rung. Run 107: AUTO starts R0 and down-steps on proof (initial
 // inhibit exemption), short resend bursts at good margin are ignored
 // while sustained resend steps on the 4th want tick, burst episodes
 // are reported on the ending tick's Event.
-#include "radio/race_mode.hpp"
+#include "radio/link_fallback.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -14,9 +14,9 @@ static int checks, failures;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; \
     printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
-using race::Ladder;
-using race::Mode;
-using race::Sample;
+using link_fallback::Ladder;
+using link_fallback::Mode;
+using link_fallback::Sample;
 
 // clean()/lossy() carry the default margin_db=99, margin_valid=true:
 // the unknown-row sentinel, which must never read as good margin.
@@ -48,19 +48,19 @@ int main() {
     // Score math: clean is 0; margin alone caps at 10 (< R1's 15)
     // and its term is zero at the good-margin bar; FEC at normal
     // 5% barely corroborates; loss dominates.
-    CHECK(race::score_window(0, 0, 0.0, 99) == 0);
-    CHECK(race::score_window(0, 0, 0.0, -5) == 10.0);
-    CHECK(race::kGoodMarginDb == 6.0);
-    CHECK(race::score_window(0, 0, 0.0, race::kGoodMarginDb) == 0);
-    CHECK(race::score_window(0, 0, 0.0, 5.99) > 0);
-    CHECK(race::score_window(0, 0, 0.05, 99) < 3.0);
-    CHECK(race::score_window(0.25, 0, 0.0, 99) == 55.0);
-    CHECK(race::score_window(0, 0.05, 0.0, 99) == 35.0);
-    CHECK(race::score_window(1, 1, 1, -5) == 100.0);
+    CHECK(link_fallback::score_window(0, 0, 0.0, 99) == 0);
+    CHECK(link_fallback::score_window(0, 0, 0.0, -5) == 10.0);
+    CHECK(link_fallback::kGoodMarginDb == 6.0);
+    CHECK(link_fallback::score_window(0, 0, 0.0, link_fallback::kGoodMarginDb) == 0);
+    CHECK(link_fallback::score_window(0, 0, 0.0, 5.99) > 0);
+    CHECK(link_fallback::score_window(0, 0, 0.05, 99) < 3.0);
+    CHECK(link_fallback::score_window(0.25, 0, 0.0, 99) == 55.0);
+    CHECK(link_fallback::score_window(0, 0.05, 0.0, 99) == 35.0);
+    CHECK(link_fallback::score_window(1, 1, 1, -5) == 100.0);
     // Margin table: MCS 8 down at 14.2 dB, MCS 0 at 2.6.
-    CHECK(std::fabs(race::margin_db(20.0, 8) - 5.8) < 1e-9);
-    CHECK(std::fabs(race::margin_db(2.6, 0)) < 1e-9);
-    CHECK(race::margin_db(20.0, -2) > 90);
+    CHECK(std::fabs(link_fallback::margin_db(20.0, 8) - 5.8) < 1e-9);
+    CHECK(std::fabs(link_fallback::margin_db(2.6, 0)) < 1e-9);
+    CHECK(link_fallback::margin_db(20.0, -2) > 90);
 
     // OFF: no rung, ticking changes nothing.
     {
@@ -94,7 +94,7 @@ int main() {
         CHECK(l.rung() == 0);
         e = l.link_up(t);                   // already R0: no change event
         CHECK(!e.changed && !e.width_changed && l.rung() == 0);
-        l.set_mode(Mode::Race, t + 100);
+        l.set_mode(Mode::LockR0, t + 100);
         CHECK(l.rung() == 0);
         e = l.set_mode(Mode::Auto, t + 200);
         CHECK(e.changed && l.rung() == 0);
@@ -158,9 +158,9 @@ int main() {
     // confirmation completes inside it, step lands when it lifts.
     {
         Ladder l;
-        l.set_mode(Mode::Race, 0);
+        l.set_mode(Mode::LockR0, 0);
         CHECK(l.rung() == 0);
-        // RACE locked: even collapse does not move it, score still reads.
+        // LOCK R0: even collapse does not move it, score still reads.
         for (uint64_t t = 100; t < 2000; t += 100) l.tick(lossy(30, 30), true, t);
         CHECK(l.rung() == 0 && l.fast_score() >= 90);
         l.set_mode(Mode::Auto, 2000);
@@ -229,7 +229,7 @@ int main() {
         CHECK(l.rung() == 1);               // dwell not yet served
         l.tick(bogus, true, t += 100);
         CHECK(l.rung() == 0 && l.fast_score() == 0 && l.slow_score() < 5);
-        l.set_mode(Mode::Race, t);
+        l.set_mode(Mode::LockR0, t);
         l.set_mode(Mode::Auto, t);
         t = run_clean(l, t + 100, 2000);
         CHECK(l.rung() == 0);
@@ -572,7 +572,7 @@ int main() {
         for (uint64_t tt = 100; tt <= 2300; tt += 100)
             l.tick(margin_only(0.4), true, tt);
         CHECK(l.margin_floor() == 2 && l.rung() == 2);
-        l.set_mode(Mode::Race, 2400);
+        l.set_mode(Mode::LockR0, 2400);
         CHECK(l.margin_floor() == 0 && l.rung() == 0);
         l.set_mode(Mode::Auto, 2500);
         CHECK(l.margin_floor() == 0 && l.rung() == 0);
@@ -870,12 +870,25 @@ int main() {
         CHECK(e.changed && e.from == 1 && e.to == 0 && l.rung() == 0);
         CHECK(e.burst_ended && e.burst_ignored && e.burst_ticks == 2);
     }
-    // Actuation table is the design's R0-R2.
-    CHECK(race::kRungs[0].share_permille == 500 && race::kRungs[0].retx_cap_frames == 2);
-    CHECK(race::kRungs[1].share_permille == 420 && race::kRungs[1].focus_qp);
-    CHECK(race::kRungs[2].share_permille == 360 && race::kRungs[2].mcs_cap == 6 &&
-          race::kRungs[2].width_cap_mhz == 20 && race::kRungs[2].degraded_hold_s == 5);
+    // Run108 rename compatibility: mode values and capability
+    // acceptance are unchanged. New air advertises linkfallback=1;
+    // run104/run107 air advertises only the legacy token.
+    CHECK(static_cast<int>(Mode::Off) == 0);
+    CHECK(static_cast<int>(Mode::Auto) == 1);
+    CHECK(static_cast<int>(Mode::LockR0) == 2);
+    CHECK(link_fallback::capability_advertised("linkfallback", "1"));
+    CHECK(link_fallback::capability_advertised("race", "1"));
+    CHECK(!link_fallback::capability_advertised("linkfallback", "0"));
+    CHECK(!link_fallback::capability_advertised("race", "0"));
+    CHECK(!link_fallback::capability_advertised("linkfallback", ""));
+    CHECK(!link_fallback::capability_advertised("other", "1"));
 
-    printf("race_mode: %d checks, %d failures\n", checks, failures);
+    // Actuation table is the design's R0-R2.
+    CHECK(link_fallback::kRungs[0].share_permille == 500 && link_fallback::kRungs[0].retx_cap_frames == 2);
+    CHECK(link_fallback::kRungs[1].share_permille == 420 && link_fallback::kRungs[1].focus_qp);
+    CHECK(link_fallback::kRungs[2].share_permille == 360 && link_fallback::kRungs[2].mcs_cap == 6 &&
+          link_fallback::kRungs[2].width_cap_mhz == 20 && link_fallback::kRungs[2].degraded_hold_s == 5);
+
+    printf("link_fallback: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

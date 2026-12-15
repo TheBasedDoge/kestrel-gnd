@@ -193,7 +193,7 @@ int main() {
           "phase ownership log states 4ms base");
     CHECK(contains(model, "beam slack base is constant 4.0 ms") &&
           !contains(model, "constant 6.0 ms"),
-          "race menu text states 4ms base");
+          "link fallback menu text states 4ms base");
     CHECK(contains(screen, "kBaseBeamTargetUs") &&
           !contains(screen, "constant 6 ms"),
           "screen composes on named 4ms constant");

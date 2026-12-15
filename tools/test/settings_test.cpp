@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "base/settings.hpp"
+#include "radio/link_fallback_setting.hpp"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -147,6 +148,67 @@ int main() {
         CHECK(access((d + ".tmp").c_str(), F_OK) != 0);
         const auto rm = Settings().load(d + "/not-there.yaml");
         CHECK(!rm.opened && rm.error.empty());   // missing is not an error
+    }
+    // Run108 rename migration: every legacy Link Fallback selection
+    // survives under the new key, the legacy key is removed, and the
+    // result is flushed. New key wins if both exist; invalid stored
+    // values become OFF rather than a guessed AUTO/LOCK R0.
+    {
+        namespace rs = radio::setting;
+        for (int value : {0, 1, 2}) {
+            const std::string p = d + "/link-fallback-legacy-" + std::to_string(value) + ".yaml";
+            { std::ofstream f(p); f << "ar8030_race_mode: " << value << "\n"; }
+            Settings s;
+            s.load(p);
+            const auto migrated = radio::migrate_link_fallback_setting(s);
+            CHECK(migrated.value == value && migrated.changed && migrated.flushed);
+            CHECK(s.get(rs::ar8030_link_fallback_mode) == value);
+            CHECK(!s.has_key(rs::ar8030_race_mode_legacy.key));
+            const std::string file = slurp(p);
+            CHECK(file.find("ar8030_link_fallback_mode: " + std::to_string(value) + "\n") !=
+                  std::string::npos);
+            CHECK(file.find("ar8030_race_mode:") == std::string::npos);
+            Settings reloaded;
+            reloaded.load(p);
+            CHECK(reloaded.get(rs::ar8030_link_fallback_mode) == value);
+            unlink(p.c_str());
+        }
+        {
+            const std::string p = d + "/link-fallback-both.yaml";
+            { std::ofstream f(p); f << "ar8030_race_mode: 2\nar8030_link_fallback_mode: 1\n"; }
+            Settings s;
+            s.load(p);
+            const auto migrated = radio::migrate_link_fallback_setting(s);
+            CHECK(migrated.value == 1 && migrated.changed && migrated.flushed);
+            CHECK(s.get(rs::ar8030_link_fallback_mode) == 1);
+            CHECK(!s.has_key(rs::ar8030_race_mode_legacy.key));
+            unlink(p.c_str());
+        }
+        {
+            // Invalid new key does not destroy a valid legacy selection.
+            const std::string p = d + "/link-fallback-rescue.yaml";
+            { std::ofstream f(p); f << "ar8030_race_mode: 2\nar8030_link_fallback_mode: 9\n"; }
+            Settings s;
+            s.load(p);
+            const auto migrated = radio::migrate_link_fallback_setting(s);
+            CHECK(migrated.value == 2 && migrated.invalid_new && migrated.flushed);
+            CHECK(s.get(rs::ar8030_link_fallback_mode) == 2);
+            CHECK(!s.has_key(rs::ar8030_race_mode_legacy.key));
+            unlink(p.c_str());
+        }
+        for (const char* stored : {"ar8030_race_mode: 9\n", "ar8030_race_mode: AUTO\n",
+                                   "ar8030_link_fallback_mode: 9\n"}) {
+            const std::string p = d + "/link-fallback-invalid.yaml";
+            { std::ofstream f(p); f << stored; }
+            Settings s;
+            s.load(p);
+            const auto migrated = radio::migrate_link_fallback_setting(s);
+            CHECK(migrated.value == 0 && migrated.changed && migrated.flushed);
+            CHECK(migrated.invalid_legacy || migrated.invalid_new);
+            CHECK(s.get(rs::ar8030_link_fallback_mode) == 0);
+            CHECK(!s.has_key(rs::ar8030_race_mode_legacy.key));
+            unlink(p.c_str());
+        }
     }
     rmdir(dir);
     if (fails) return 1;

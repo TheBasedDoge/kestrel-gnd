@@ -27,7 +27,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
       air_floor_us(cfg.air_floor_us), uplink_(cfg.uplink), skip_handshake(cfg.skip_handshake),
       standby_mode(cfg.standby_mode), prj_rf_bw(cfg.prj_rf_bw), prj_rf_pwr_mw(cfg.prj_rf_pwr_mw),
       air_bw(cfg.air_bw), max_kbps(cfg.max_kbps), max_exp_us(cfg.max_exp_us), antiflicker_hz(cfg.antiflicker_hz), strips(cfg.strips),
-      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(codec_clock_split::migrate(cfg.codec_clock).state), codec_clock_air(codec_clock_split::air_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), codec_clock_goggle(codec_clock_split::goggle_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), race_mode_(cfg.race_mode == 1 || cfg.race_mode == 2 ? cfg.race_mode : 0),
+      early_strip_frac(cfg.early_strip_frac), ring_cap_ms(cfg.ring_cap_ms), bitrate_share(cfg.bitrate_share), binning_filter(cfg.binning_filter), codec_clock(codec_clock_split::migrate(cfg.codec_clock).state), codec_clock_air(codec_clock_split::air_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), codec_clock_goggle(codec_clock_split::goggle_mhz(codec_clock_split::migrate(cfg.codec_clock).state)), rdo_skip(cfg.rdo_skip), strip_shape(cfg.strip_shape), loop_filter(cfg.loop_filter), hts_poke(cfg.hts_poke), strip_geom(cfg.strip_geom), search_prune(cfg.search_prune), strip_overlap(cfg.strip_overlap), chroma_qp(cfg.chroma_qp), queue_reorder(cfg.queue_reorder), predict_mcs(cfg.predict_mcs), byte_cap(cfg.byte_cap), binned544(cfg.binned544), debug540(cfg.debug540), link_fallback_mode_(cfg.link_fallback_mode == 1 || cfg.link_fallback_mode == 2 ? cfg.link_fallback_mode : 0),
       stream_decode(cfg.stream_decode), max_bw_mhz(cfg.max_bw_mhz), max_mcs(cfg.max_mcs),
       steady(cfg.steady), bw_auto(cfg.bw_auto), radio_fw(cfg.radio_fw), link_profile(cfg.link_profile), frame_mode(cfg.frame_mode),
       replay_stock_rf(cfg.replay_stock_rf), msp_bb_port(cfg.msp_bb_port),
@@ -304,28 +304,28 @@ void Ar8030Link::apply(const radio::Command& c) {
         // TEMPORARY debug540: as Binned 544 above.
         debug540 = a->packed;
         request_setting(CAM_DEBUG540, a->packed);
-    } else if (const auto* a = std::get_if<cmd::RaceMode>(&c)) {
-        // The stats thread picks the mode up (race_housekeeping sets
+    } else if (const auto* a = std::get_if<cmd::LinkFallback>(&c)) {
+        // The stats thread picks the mode up (link_fallback_housekeeping sets
         // the ladder and actuates); OFF also parks the off frame here
         // so it goes even if the stats thread is mid-request, and the
         // caps are re-sent so manual profile/MCS/width/retx return.
-        race_mode_ = a->mode;
+        link_fallback_mode_ = a->mode;
         if (a->mode == 0) {
-            race_rung_ = -1;
-            race_score_ = -1;
-            race_width_cap_ = false;
-            if (air_takes_race_) race_send_ = 255;
+            link_fallback_rung_ = -1;
+            link_fallback_score_ = -1;
+            link_fallback_width_cap_ = false;
+            if (air_takes_link_fallback_) link_fallback_send_ = 255;
             caps_now(true);
             request_setting(CAM_MAX_BW, max_bw_mhz.load() == 0 || max_bw_mhz.load() >= 40 ? 40 : 20);
         }
-        printf("ar8030: race mode %s\n", a->mode == 0 ? "OFF" : a->mode == 1 ? "AUTO" : "RACE");
+        printf("ar8030: link fallback mode %s\n", a->mode == 0 ? "OFF" : a->mode == 1 ? "AUTO" : "LOCK R0");
     } else if (const auto* a = std::get_if<cmd::MaxBandwidth>(&c)) {
         // Open8030 here takes it live (SET 22), 5 to 40 MHz. Stock: the
         // goggle's radio config caps the width (bb_only.sh picks it from the
         // setting), 20 or 40, so a change restarts the radio.
         if (radio_fw == 1) {
             max_bw_mhz = a->mhz;
-            request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 || race_eff_max_bw() >= 40 ? 40 : 20);
+            request_setting(CAM_MAX_BW, link_fallback_eff_max_bw() == 0 || link_fallback_eff_max_bw() >= 40 ? 40 : 20);
             caps_now(true);
             region_changed();   // AUTO's channels are judged within this cap
         } else {
@@ -421,10 +421,10 @@ radio::State Ar8030Link::held() const {
     s.hts_poke = hts_poke;  // TEMPORARY, session-only
     s.binned544 = binned544;
     s.debug540 = debug540;  // TEMPORARY debug540
-    s.race_mode = race_mode_.load();
-    s.race_rung = race_rung_.load();
-    s.race_score = race_score_.load();
-    s.race_air = air_takes_race_.load();
+    s.link_fallback_mode = link_fallback_mode_.load();
+    s.link_fallback_rung = link_fallback_rung_.load();
+    s.link_fallback_score = link_fallback_score_.load();
+    s.link_fallback_air = air_takes_link_fallback_.load();
     s.max_bw_mhz = max_bw_mhz;
     s.steady = steady;
     s.bw_auto = bw_auto;
@@ -557,7 +557,7 @@ void Ar8030Link::run() {
                 apply_video_mode();
             }
         }
-        race_send_pending();   // fire-and-forget, before the ack queue
+        link_fallback_send_pending();   // fire-and-forget, before the ack queue
         apply_pending_settings();
         // Rotate taken: the mode the air unit runs, sent again, is what makes
         // the camera turn. Without it the video stopped until the silence

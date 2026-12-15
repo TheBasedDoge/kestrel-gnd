@@ -105,9 +105,10 @@ enum Cmd : uint8_t {
                                   // retxcap=1 in its info. 0x4a is the next free command
                                   // (0x40..0x49 are taken).
     // 0x4b cam-lock: deleted run96 ground, wire code reserved.
-    CMD_KA_RACE           = 0x4c,  // u8 rung 0/1/2, 0xff off: Race Mode's ladder
-                                  // (radio/race_mode.hpp) - kestrel-air that says
-                                  // race=1 in its info. Fire-and-forget, refreshed
+    CMD_KA_LINK_FALLBACK = 0x4c,  // u8 rung 0/1/2, 0xff off: Link Fallback's ladder
+                                  // (radio/link_fallback.hpp) - kestrel-air that says
+                                  // linkfallback=1 (or legacy race=1) in its info.
+                                  // Fire-and-forget, refreshed
                                   // at 1 Hz; the air unit lets go on silence/link
                                   // loss. 0x4c is the next free command
                                   // (0x40..0x4b are taken).

@@ -504,7 +504,7 @@ static void identity_test() {
     identity_table<E2eTs>(b, "E2eTs", air::kArE2eTsVals, air::kArE2eTsCount, &E2eTs::mode, &rs::ar8030_e2e_ts);
     identity<Binned544>(b, "Binned544", {0, 1}, &Binned544::on, &rs::ar8030_binned544);
     identity<Debug540>(b, "Debug540", {0, 1, 5, 5 | (3 << 3) | (3 << 5) | (2 << 7)}, &Debug540::packed, &rs::ar8030_debug540);
-    identity<RaceMode>(b, "RaceMode", {0, 1, 2}, &RaceMode::mode, &rs::ar8030_race_mode);
+    identity<LinkFallback>(b, "LinkFallback", {0, 1, 2}, &LinkFallback::mode, &rs::ar8030_link_fallback_mode);
     identity<MaxBandwidth>(b, "MaxBandwidth", {0, 5, 10, 20, 40}, &MaxBandwidth::mhz, &rs::ar8030_max_bw_mhz);
     identity<Firmware>(b, "Firmware", {0, 1}, &Firmware::firmware, &rs::ar8030_firmware);
     identity<LinkProfile>(b, "LinkProfile", {0, 1, 2}, &LinkProfile::profile, &rs::ar8030_link_profile);

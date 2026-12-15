@@ -31,7 +31,7 @@ function(kestrel_gate_tests)
             capture_fit_test air_lsq_test thermal_soak_test
             late_strip_test decode_defer_test panel_period_test
             clock_lock_test pacing_stats_test setting_descriptors_test
-            overlap_echo_test tear_hold_test)
+            overlap_echo_test tear_hold_test link_fallback_test)
         if(NOT TARGET ${gate_test})
             # setting_descriptors_test drives Model::post/save/link,
             # so it carries model+settings sources (no kg_radio).
@@ -258,9 +258,9 @@ if(KESTREL_TESTS)
     add_executable(clock_lock_test tools/test/clock_lock_test.cpp)
     target_include_directories(clock_lock_test PRIVATE ${PROJECT_SOURCE_DIR})
     add_test(NAME clock_lock COMMAND clock_lock_test)
-    add_executable(race_mode_test tools/test/race_mode_test.cpp)
-    target_include_directories(race_mode_test PRIVATE ${PROJECT_SOURCE_DIR})
-    add_test(NAME race_mode COMMAND race_mode_test)
+    add_executable(link_fallback_test tools/test/link_fallback_test.cpp)
+    target_include_directories(link_fallback_test PRIVATE ${PROJECT_SOURCE_DIR})
+    add_test(NAME link_fallback COMMAND link_fallback_test)
     add_executable(pacing_stats_test tools/test/pacing_stats_test.cpp)
     target_include_directories(pacing_stats_test PRIVATE ${PROJECT_SOURCE_DIR})
     add_test(NAME pacing_stats COMMAND pacing_stats_test)

@@ -65,7 +65,7 @@ struct LinkDetails {
     bool standby = false, vtx_temperature_valid = false;
     float vtx_temperature_c = 0;
     int air_live_dbm = 0;   // the air unit's power now (air::RadioState::live_dbm); 0: not known
-    int race_mode = 0, race_rung = -1, race_score = -1;   // Race Mode HUD indicator
+    int link_fallback_mode = 0, link_fallback_rung = -1, link_fallback_score = -1;   // Link Fallback HUD indicator
 };
 struct VideoDetails {
     uint64_t stamp_us = 0;

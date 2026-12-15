@@ -122,9 +122,9 @@ HudData Controller::hud_data(uint64_t now,bool recording_snapshot) const {
         number(link.video_mbps, "%.1f") + "/" + number(link.link_mbps, "%.1fMbps") :
         linked && link.video_mbps > 0.05f ? number(link.video_mbps, "%.1fMbps") : "--";
     right.detail2 = rate + " • " + (video_fresh && v.latency_ms >= 0 ? "lat s0 " + number(v.latency_ms, "%.0fms") : "--") + " • " + mode;
-    if (link.race_mode != 0 && link.race_rung >= 0)
-        right.detail2 += " • R" + std::to_string(link.race_rung) + " " +
-            (link.race_score >= 0 ? std::to_string(link.race_score) : std::string("--"));
+    if (link.link_fallback_mode != 0 && link.link_fallback_rung >= 0)
+        right.detail2 += " • R" + std::to_string(link.link_fallback_rung) + " " +
+            (link.link_fallback_score >= 0 ? std::to_string(link.link_fallback_score) : std::string("--"));
     right.detail2 += "   \xee\x80\x81";
     // Renderer-neutral, display-ready instruments. The passive View never
     // infers units, cell count, capacity, signal source or telemetry freshness.

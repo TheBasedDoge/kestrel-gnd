@@ -686,7 +686,7 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     "radio restarts, the picture is back in ~10 s."}); break;
                 case 14: items.push_back({it.first, 1,
                     "The highest receive MCS this radio may use. AUTO still leaves the Link "
-                    "Profile's 40 MHz cap in charge (MCS 8, QUALITY MCS 10; Race R2 MCS 6). "
+                    "Profile's 40 MHz cap in charge (MCS 8, QUALITY MCS 10; Link Fallback R2 MCS 6). "
                     "Lower: fewer resends, steadier latency, less throughput. Enter applies it."}); break;
                 case 17: items.push_back({it.first, 1,
                     "How this VRX's radio trades picture for steady latency."}); break;  // see menu_help_text

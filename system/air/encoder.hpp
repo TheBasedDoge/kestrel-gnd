@@ -34,10 +34,10 @@ struct EncoderState {
     int e2e_ts = 0;                // E2E Timestamps (0 OFF, 1 LOG, 2 OSD; ground only)
     int binned544 = 0;             // the bench binned 960x544 variant (0: off, 1: on)
     int debug540 = 0;              // TEMPORARY debug540 packed variant+pokes (0: normal)
-    int race_mode = 0;             // Race Mode: 0 OFF, 1 AUTO, 2 RACE
-    int race_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
-    int race_score = -1;           // fast signal score 0..100 (-1: no score signal)
-    bool race_air = false;         // the air unit says race=1 (actuation possible)
+    int link_fallback_mode = 0;             // Link Fallback: 0 OFF, 1 AUTO, 2 LOCK R0
+    int link_fallback_rung = -1;            // the ladder's rung 0..2 (-1: OFF)
+    int link_fallback_score = -1;           // fast signal score 0..100 (-1: no score signal)
+    bool link_fallback_air = false;         // the air unit says linkfallback=1 (actuation possible)
     uint32_t taken = 0;            // the last change carried out (Ticket::seq)
 };
 
@@ -105,7 +105,7 @@ static const int kArRingCapCount = 3;
 // today's strategy share x82 and fps coefficient exactly, the
 // default). A flat share bypasses those, capped air-side at today's
 // share at the current MCS so it only ever lowers the target; the
-// values are the Race rung shares, for direct comparison without the
+// values are the Link Fallback rung shares, for direct comparison without the
 // rest of a rung. A kestrel-air that says bitrateshare=1 takes it live.
 static const int kArShareVals[]     = { 0, 500, 420, 360 };
 static const char* kArShareLabels[] = { "CURRENT", "50%", "42%", "36%" };
@@ -302,7 +302,7 @@ public:
     virtual Ticket set_e2e_ts(int mode) = 0;            // VIDEO > E2E Timestamps (ground only)
     virtual Ticket set_binned544(int on) = 0;           // VIDEO > Binned 544 (one that says binned544=1)
     virtual Ticket set_debug540(int packed) = 0;        // TEMPORARY VIDEO > 540 Debug rows (one that says debug540=1)
-    virtual Ticket set_race_mode(int mode) = 0;         // VIDEO > Race Mode (one that says race=1)
+    virtual Ticket set_link_fallback_mode(int mode) = 0;         // VIDEO > Link Fallback (one that says linkfallback=1)
 };
 
 }  // namespace air

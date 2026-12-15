@@ -88,8 +88,8 @@ class PlaneScreen : public hal::FrameSink {
     // caller passes the effective state (menu/gallery force
     // ON). Applies live; other screens ignore it.
     virtual void set_osd_overlay(bool) {}
-    // Race Mode's Degraded Hold (seconds): the ladder may
-    // shorten it at R2. Other screens ignore it. (Race slack
+    // Link Fallback's Degraded Hold (seconds): the ladder may
+    // shorten it at R2. Other screens ignore it. (Link Fallback slack
     // raise deleted run98: 4 ms under constant 6 ms base could
     // never actuate; at run101 4 ms base it would equal base,
     // still dead.)

@@ -194,7 +194,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "of pictures show 1 ms or more of chip-ok opportunity on range "
                 "flights into breakup (plus one clean flight), and killed if "
                 "under 1% reach 0.5 ms at range. Fly it with Predictive MCS "
-                "SHADOW and Debug Info on, Race/Ring Cap/Shape/Geom at flown "
+                "SHADOW and Debug Info on, Link Fallback/Ring Cap/Shape/Geom at flown "
                 "values, and note the settings - the air log's qreorder shadow "
                 "line carries them. OFF is the rollback."));
         if (backend.controls.count("Predictive MCS"))
@@ -203,7 +203,7 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "is today's behaviour exactly and the safe default. SHADOW scores "
                 "three margin/slope rules (A/B/C in the log) against MCS drops "
                 "500 ms later, ground-side and log-only: no MCS cap, no bitrate "
-                "cut, Race untouched. Safe to fly, Race on or off (off gives the "
+                "cut, Link Fallback untouched. Safe to fly, Link Fallback on or off (off gives the "
                 "clean labels). A bitrate pre-cut is built only if a rule reaches "
                 "50% precision at 150 ms median lead over at least 3 range "
                 "flights; otherwise this closes as a measured no. Fly it with "
@@ -244,19 +244,19 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
                 "8 ms first: 4 ms can pause on normal radio jitter and cost frame rate. "
                 "Check the air unit's 5 s log ring lines for the queue it bounds. "
                 "Persisted; always listed, held loud until ringcap is advertised. "
-                "Race Mode owns it while active."));
+                "Link Fallback owns it while active."));
         if (backend.controls.count("Bitrate Share"))
             result.insert(result.begin() + at++, unavailable("Bitrate Share", "Bitrate Share",
                 "A/B test: the video's flat share of link throughput. CURRENT is today's behaviour "
                 "exactly (about 57% at a strong link, less at low MCS, and the exposure coefficient "
-                "can raise it). 50/42/36% are the Race rung shares without the rest of a rung: "
+                "can raise it). 50/42/36% are the Link Fallback rung shares without the rest of a rung: "
                 "smaller pictures, less queueing, less detail. Capped at today's share, so it "
-                "only ever lowers the bitrate; Race Mode wins while active and Max Bitrate still "
+                "only ever lowers the bitrate; Link Fallback wins while active and Max Bitrate still "
                 "binds. Judge it on the air log's ring verdict line plus span and glass, A/B/A "
                 "in one session. CURRENT is the rollback. Persisted; always listed, "
                 "held loud until bitrateshare is advertised."));
-        result.insert(result.begin() + at++, unavailable("Race Mode", "Link Fallback",
-            "Signal-score ladder: AUTO starts at R0 Race (50% share, cap 2) and steps share, resend cap, Ring Cap and focus QP down through R1 Cruise (42%, cap 3) to R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades, and back up as it recovers; RACE locks R0. Short resend bursts at good margin are ignored; sustained loss still steps down. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says race=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings still bind; beam slack base is constant 4.0 ms at every rung."));
+        result.insert(result.begin() + at++, unavailable("Link Fallback", "Link Fallback",
+            "Signal-score ladder: AUTO starts at R0 Full (50% share, cap 2) and steps share, resend cap, Ring Cap and focus QP down through R1 Cruise (42%, cap 3) to R2 Weak (36%, cap 4, MCS 6, 20 MHz) as the link fades, and back up as it recovers; LOCK R0 locks R0. Short resend bursts at good margin are ignored; sustained loss still steps down. Down fast, up one rung per 10 s. OFF is today's behaviour exactly. Needs an air unit that says linkfallback=1 and Open8030 both ends for the score; without them nothing actuates. AUTO owns Link Profile/Ring Cap while active and restores yours on OFF; Max Bandwidth/Bitrate ceilings still bind; beam slack base is constant 4.0 ms at every rung."));
         if (backend.controls.count("Max Exposure"))
             result.insert(result.begin() + at++, unavailable("Max Exposure", "Max Exposure",
                 "Longest exposure the camera's auto exposure may use. It only binds when the "
@@ -309,8 +309,8 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             result.push_back(unavailable("power_mode", "TX Power Mode", "FIXED holds the selected power; AUTO uses it as the upper limit. Available levels depend on the air unit."));
             result.push_back(unavailable("power", "TX Power", "The air unit's video TX power; this VRX's uplink follows the same level. More reaches further and runs hotter. Standby and a hot air unit sit below the level asked for."));
         }
-        if (backend.vrx.link_valid(now) && backend.controls.count("max_mcs")) result.push_back(unavailable("max_mcs", "Max MCS", "The highest receive MCS this radio's policy may use. AUTO is not uncapped: the Link Profile still caps 40 MHz (MCS 8 LOW LATENCY/BALANCED, MCS 10 QUALITY), and Race R2 caps at MCS 6. A lower Max MCS binds below those: fewer resends and a steadier tail, less throughput. Receive side only; the air unit's uplink MCS follows its own policy."));
-        if (backend.vrx.link_valid(now) && backend.controls.count("link_profile")) result.push_back(unavailable("link_profile", "Link Profile", "LOW LATENCY drops the rate at the first errored frames and drops a block stalled 2 frames at both ends instead of resending it (resend cap 2/off 4): steady latency, a picture given up now and then, a softer picture indoors. QUALITY follows the signal and lets resends repair what is lost, uncapped: the most picture, latency varies more. BALANCED, the default: as QUALITY (resends uncapped), at most MCS 8 at 40 MHz. Race Mode owns this while active and restores yours on OFF. Applied at once, no restart."));
+        if (backend.vrx.link_valid(now) && backend.controls.count("max_mcs")) result.push_back(unavailable("max_mcs", "Max MCS", "The highest receive MCS this radio's policy may use. AUTO is not uncapped: the Link Profile still caps 40 MHz (MCS 8 LOW LATENCY/BALANCED, MCS 10 QUALITY), and Link Fallback R2 caps at MCS 6. A lower Max MCS binds below those: fewer resends and a steadier tail, less throughput. Receive side only; the air unit's uplink MCS follows its own policy."));
+        if (backend.vrx.link_valid(now) && backend.controls.count("link_profile")) result.push_back(unavailable("link_profile", "Link Profile", "LOW LATENCY drops the rate at the first errored frames and drops a block stalled 2 frames at both ends instead of resending it (resend cap 2/off 4): steady latency, a picture given up now and then, a softer picture indoors. QUALITY follows the signal and lets resends repair what is lost, uncapped: the most picture, latency varies more. BALANCED, the default: as QUALITY (resends uncapped), at most MCS 8 at 40 MHz. Link Fallback owns this while active and restores yours on OFF. Applied at once, no restart."));
         if (backend.vrx.link_valid(now) && backend.controls.count("max_bw")) result.push_back(unavailable("max_bw", "Max Bandwidth", "Limit the video link width. AUTO sends no cap here (the radio config's range is the limit) and caps the air unit at 40 MHz. 5 and 10 cap this radio only; the air unit's cap is 20. Whether the width follows the signal under the cap is Auto Bandwidth."));
         if (backend.vrx.link_valid(now) && backend.controls.count("bw_auto")) result.push_back(unavailable("bw_auto", "Auto Bandwidth", "AUTO: the link width follows the signal under the Max Bandwidth cap, narrowing at range instead of erroring at 40 MHz, widening again close in. Each step re-forms the link briefly. OFF, the default: manual to the cap. OFF is sent only from the menu, not at link-up, so a radio whose config enables it (VRX Pro) keeps following the signal until toggled. Applied at once, no restart."));
         result.push_back(unavailable("radio_firmware", "VRX Radio Firmware", "This VRX's own radio firmware. The air unit's is not changed."));

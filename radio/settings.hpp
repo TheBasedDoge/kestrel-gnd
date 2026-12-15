@@ -42,9 +42,9 @@ inline constexpr Setting<int> ar8030_ring_cap_ms{"ar8030_ring_cap_ms", 0};
 // VIDEO > Bitrate Share: the A/B test setting (run 44). 0: CURRENT,
 // the default - today's strategy share x82 and fps coefficient
 // exactly. Else a flat share of throughput in permille (menu
-// 500/420/360, the Race rung shares) bypassing strategy/x82/fps_coef,
+// 500/420/360, the Link Fallback rung shares) bypassing strategy/x82/fps_coef,
 // capped air-side at today's share at the current MCS so it can only
-// lower the target. Race rungs win while active. Sent once its info
+// lower the target. Link Fallback rungs win while active. Sent once its info
 // says bitrateshare=1.
 inline constexpr Setting<int> ar8030_bitrate_share{"ar8030_bitrate_share", 0};
 // VIDEO > Binning Filter: the air ISP's binning_filter gate (0: OFF, the
@@ -118,7 +118,7 @@ inline constexpr Setting<int> ar8030_queue_reorder{"ar8030_queue_reorder", 0};
 // VIDEO > Predictive MCS (run 66, shadow stage P1): margin/slope
 // MCS-drop predictor scoring (0: OFF, the default, today exactly;
 // 1: SHADOW - ground log-only fire/verdict lines, no MCS cap, no
-// bitrate scale, Race untouched). Sent once its info says
+// bitrate scale, Link Fallback untouched). Sent once its info says
 // predict=1 (the air records it for log context only).
 inline constexpr Setting<int> ar8030_predict_mcs{"ar8030_predict_mcs", 0};
 // VIDEO > Byte Cap: queue-aware per-picture byte cap,
@@ -162,12 +162,16 @@ inline constexpr Setting<int> ar8030_binned544{"ar8030_binned544", 0};
 // bits 5-6, out-geom preset bits 7-8. 0 is the normal scaler path.
 // Sent once its info says debug540=1.
 inline constexpr Setting<int> ar8030_debug540{"ar8030_debug540", 0};
-// VIDEO > Race Mode: 0 OFF (the default: today's behaviour exactly),
+// VIDEO > Link Fallback: 0 OFF (the default: today's behaviour exactly),
 // 1 AUTO (the signal-score ladder R0-R2 owns Link Profile, Ring Cap,
-// share, resend cap and, at R2, MCS/width caps), 2 RACE (locked R0).
-// Needs a kestrel-air that says race=1; with anything else nothing
-// actuates and the row says so.
-inline constexpr Setting<int> ar8030_race_mode{"ar8030_race_mode", 0};
+// share, resend cap and, at R2, MCS/width caps), 2 LOCK R0 (locked R0).
+// Needs a kestrel-air that says linkfallback=1 (the pre-rename race=1
+// capability is also accepted); with anything else nothing actuates and
+// the row says so. Run108 renamed the persisted key; the legacy key
+// below is a migration tombstone only (radio/link_fallback_setting.hpp
+// copies it to the new key and removes it before link config is read).
+inline constexpr Setting<int> ar8030_link_fallback_mode{"ar8030_link_fallback_mode", 0};
+inline constexpr Setting<int> ar8030_race_mode_legacy{"ar8030_race_mode", 0};
 inline constexpr Setting<int> ar8030_max_bw_mhz{"ar8030_max_bw_mhz", 40};
 // RADIO > Auto Bandwidth: Open8030 here follows the SNR with the link width
 // (1), under the Max Bandwidth cap, instead of running manual to the cap

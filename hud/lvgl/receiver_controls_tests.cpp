@@ -20,7 +20,7 @@ struct Camera : Fake<air::Camera,air::CameraState> {
     Ticket set(air::CameraField f,int v) override { field=f; return request(v); }
     Ticket set_mode(int v) override { return request(v); }
 };
-struct Encoder : Fake<air::Encoder,air::EncoderState> { int byte_cap_calls=0; Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock_split(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_strip_overlap(int v) override { return request(v); } Ticket set_chroma_qp(int v) override { return request(v); } Ticket set_queue_reorder(int v) override { return request(v); } Ticket set_predict_mcs(int v) override { return request(v); } Ticket set_byte_cap(int v) override { ++byte_cap_calls; return request(v); } Ticket set_decode_defer(int v) override { return request(v); } Ticket set_e2e_ts(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_race_mode(int v) override { return request(v); } };
+struct Encoder : Fake<air::Encoder,air::EncoderState> { int byte_cap_calls=0; Ticket set_max_bitrate(int v) override { return request(v); } Ticket set_max_exposure(int v) override { return request(v); } Ticket set_antiflicker(int v) override { return request(v); } Ticket set_strips(int v) override { return request(v); } Ticket set_early_strip_frac(int v) override { return request(v); } Ticket set_ring_cap(int v) override { return request(v); } Ticket set_bitrate_share(int v) override { return request(v); } Ticket set_binning_filter(int v) override { return request(v); } Ticket set_codec_clock_split(int v) override { return request(v); } Ticket set_rdo_skip(int v) override { return request(v); } Ticket set_strip_shape(int v) override { return request(v); } Ticket set_loop_filter(int v) override { return request(v); } Ticket set_hts_poke(int v) override { return request(v); } Ticket set_strip_geom(int v) override { return request(v); } Ticket set_search_prune(int v) override { return request(v); } Ticket set_strip_overlap(int v) override { return request(v); } Ticket set_chroma_qp(int v) override { return request(v); } Ticket set_queue_reorder(int v) override { return request(v); } Ticket set_predict_mcs(int v) override { return request(v); } Ticket set_byte_cap(int v) override { ++byte_cap_calls; return request(v); } Ticket set_decode_defer(int v) override { return request(v); } Ticket set_e2e_ts(int v) override { return request(v); } Ticket set_binned544(int v) override { return request(v); } Ticket set_debug540(int v) override { return request(v); } Ticket set_link_fallback_mode(int v) override { return request(v); } };
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
@@ -154,12 +154,12 @@ int main() {
             check(exp.enabled && exp.choices.size()==9 && exp.choices[3].value==4000 && exp.choices[8].label=="OFF",
                   "Max Exposure offers 1 to 10 ms and OFF");
             const auto rows2=model.rows(now);
-            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Strip Overlap" && rows2[6].id=="Byte Cap" && rows2[7].id=="Ring Cap" && rows2[8].id=="Bitrate Share" && rows2[9].id=="Race Mode" && rows2[10].id=="Max Exposure" && rows2[10].value=="4 ms" && rows2[10].editable,
+            check(rows2[2].id=="Strips" && rows2[3].id=="Early Strip" && rows2[4].id=="Codec Clock" && rows2[5].id=="Strip Overlap" && rows2[6].id=="Byte Cap" && rows2[7].id=="Ring Cap" && rows2[8].id=="Bitrate Share" && rows2[9].id=="Link Fallback" && rows2[10].id=="Max Exposure" && rows2[10].value=="4 ms" && rows2[10].editable,
                   "Max Exposure follows Strips and shows the cap");
             controls.apply("Max Exposure",2000,now);
             check(encoder.calls==1 && encoder.last==2000,"Max Exposure asks the encoder for the cap in us");
             encoder.calls=0; unit.value.features=air::kFeatMaxExp; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Strip Overlap" && model.rows(now)[5].id=="Byte Cap" && model.rows(now)[6].id=="Ring Cap" && model.rows(now)[7].id=="Bitrate Share" && model.rows(now)[8].id=="Race Mode" && model.rows(now)[9].id=="Max Exposure","Race Mode always listed, Max Exposure follows it");
+            check(model.rows(now)[2].id=="Early Strip" && model.rows(now)[3].id=="Codec Clock" && model.rows(now)[4].id=="Strip Overlap" && model.rows(now)[5].id=="Byte Cap" && model.rows(now)[6].id=="Ring Cap" && model.rows(now)[7].id=="Bitrate Share" && model.rows(now)[8].id=="Link Fallback" && model.rows(now)[9].id=="Max Exposure","Link Fallback always listed, Max Exposure follows it");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Max Exposure"),"Max Exposure goes when maxexp does");
             // Early Strip always present (visibility bug): held loud
@@ -197,7 +197,7 @@ int main() {
             check(encoder.calls==1 && encoder.last==4,"Ring Cap asks the encoder for the cap in ms");
             // Bitrate Share (run 44): always present/editable,
             // HELD loud without bitrateshare=1, after Ring Cap
-            // and before Race Mode, CURRENT first (today exactly).
+            // and before Link Fallback, CURRENT first (today exactly).
             check(state.controls.count("Bitrate Share") && state.controls.at("Bitrate Share").enabled &&
                   state.controls.at("Bitrate Share").reason.find("HELD")!=std::string::npos,
                   "Bitrate Share present held without bitrateshare=1");
@@ -212,7 +212,7 @@ int main() {
                   "Bitrate Share offers CURRENT/50/42/36% where the air unit takes it");
             const auto rows_share=model.rows(now);
             check(rows_share[7].id=="Ring Cap" && rows_share[8].id=="Bitrate Share" &&
-                  rows_share[8].value=="42%" && rows_share[9].id=="Race Mode" && rows_share[8].editable,
+                  rows_share[8].value=="42%" && rows_share[9].id=="Link Fallback" && rows_share[8].editable,
                   "Bitrate Share follows Ring Cap and shows the share");
             encoder.calls=0;
             controls.apply("Bitrate Share",500,now);
@@ -436,12 +436,12 @@ int main() {
                   af.choices[1].value==50 && af.choices[1].label=="50 Hz" &&
                   af.choices[2].value==60 && af.choices[2].label=="60 Hz","Anti-Flicker offers OFF, 50 Hz and 60 Hz");
             const auto rows4=model.rows(now);
-            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[6].id=="Ring Cap" && rows4[7].id=="Bitrate Share" && rows4[8].id=="Race Mode" && rows4[9].id=="Max Exposure" && rows4[10].id=="Anti-Flicker" && rows4[10].value=="50 Hz" && rows4[10].editable,
+            check(rows4[2].id=="Early Strip" && rows4[3].id=="Codec Clock" && rows4[6].id=="Ring Cap" && rows4[7].id=="Bitrate Share" && rows4[8].id=="Link Fallback" && rows4[9].id=="Max Exposure" && rows4[10].id=="Anti-Flicker" && rows4[10].value=="50 Hz" && rows4[10].editable,
                   "Anti-Flicker follows Max Exposure and shows the frequency");
             controls.apply("Anti-Flicker",60,now);
             check(encoder.calls==1 && encoder.last==60,"Anti-Flicker asks the encoder for the frequency in Hz");
             encoder.calls=0; unit.value.features=air::kFeatAntiFlicker; ++unit.revision; controls.update(state,now);
-            check(model.rows(now)[9].id=="Anti-Flicker","Anti-Flicker follows Race Mode without the others");
+            check(model.rows(now)[9].id=="Anti-Flicker","Anti-Flicker follows Link Fallback without the others");
             unit.value.features=0; ++unit.revision; controls.update(state,now);
             check(!state.controls.count("Anti-Flicker"),"Anti-Flicker goes when antiflicker does");
         }
@@ -461,7 +461,53 @@ int main() {
             check(encoder.calls==1 && encoder.last==0,"Ring Cap OFF reachable unlinked");
             encoder.calls=0; controls.apply("Bitrate Share",0,now);
             check(encoder.calls==1 && encoder.last==0,"Bitrate Share CURRENT reachable unlinked");
+            // Run108 rename: the row ID, label, choices, help and
+            // reasons are Link Fallback in unlinked, linked-but-
+            // incapable, and capable states; values stay 0/1/2.
+            encoder.value.link_fallback_mode=1; encoder.value.link_fallback_score=-1;
+            unit.value.link_fallback=false;
+            ++encoder.revision; ++unit.revision; controls.update(state,now);
+            check(state.controls.count("Link Fallback") && !state.controls.count("Race Mode"),
+                  "Link Fallback row ID renamed unlinked");
+            {
+                const auto& lf=state.controls.at("Link Fallback");
+                check(lf.enabled && lf.value==1 && lf.choices.size()==3 &&
+                      lf.choices[0].value==0 && lf.choices[0].label=="OFF" &&
+                      lf.choices[1].value==1 && lf.choices[1].label=="AUTO" &&
+                      lf.choices[2].value==2 && lf.choices[2].label=="LOCK R0",
+                      "Link Fallback choices OFF/AUTO/LOCK R0");
+                check(lf.reason.find("linkfallback=1")!=std::string::npos &&
+                      lf.reason.find("Race Mode")==std::string::npos,
+                      "Link Fallback unlinked reason renamed");
+            }
+            {
+                bool found=false;
+                for(const auto& row:model.rows(now)) if(row.id=="Link Fallback") {
+                    found=true;
+                    check(row.name=="Link Fallback" &&
+                          row.help.find("LOCK R0 locks R0")!=std::string::npos &&
+                          row.help.find("linkfallback=1")!=std::string::npos &&
+                          row.help.find("Race Mode")==std::string::npos &&
+                          row.help.find("RACE")==std::string::npos,
+                          "Link Fallback unavailable/help row renamed");
+                }
+                check(found,"Link Fallback menu row present unlinked");
+            }
+            encoder.calls=0; controls.apply("Link Fallback",2,now);
+            check(encoder.calls==1 && encoder.last==2,"Link Fallback LOCK R0 apply identity");
             ground.value.link.active=true; ++ground.revision; controls.update(state,now);
+            check(state.controls.at("Link Fallback").reason.find("does not take Link Fallback")!=std::string::npos &&
+                  state.controls.at("Link Fallback").reason.find("Race Mode")==std::string::npos,
+                  "Link Fallback incapable-air reason renamed");
+            unit.value.link_fallback=true; ++unit.revision; controls.update(state,now);
+            check(state.controls.at("Link Fallback").reason.find("No score signal")!=std::string::npos,
+                  "Link Fallback capable no-score reason");
+            encoder.value.link_fallback_score=42; ++encoder.revision; controls.update(state,now);
+            check(state.controls.at("Link Fallback").reason.find("AUTO owns Link Profile")!=std::string::npos,
+                  "Link Fallback capable reason");
+            encoder.value.link_fallback_mode=0; encoder.value.link_fallback_score=-1;
+            unit.value.link_fallback=false;
+            ++encoder.revision; ++unit.revision; controls.update(state,now);
         }
         check(state.controls.at("Max Bitrate").enabled,"P1 bitrate is supported");
         {

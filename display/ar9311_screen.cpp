@@ -515,7 +515,7 @@ class Ar9311Screen final : public PlaneScreen {
     // Only Late offset / manual Phase compose on the constant.
     // Degraded Hold seconds: 5 (was 30 - at ~85% degraded duty the
     // 30 s penalty box was the stutter; phase-reliability design
-    // section 4). Race Mode R2 asks the same 5. Applies to the next
+    // section 4). Link Fallback R2 asks the same 5. Applies to the next
     // trip, never retroactively; restore grace stays 10 s, and the
     // trip needs 2 consecutive bad seconds (degrade_, tear_fallback.hpp).
     std::atomic<int> degraded_hold_s_{5};
@@ -2419,7 +2419,7 @@ class Ar9311Screen final : public PlaneScreen {
         const int hold = s == 5 ? 5 : 30;
         if (hold == degraded_hold_s_.exchange(hold)) return;
         printf("display: degraded hold %d s%s\n", hold,
-               hold == 30 ? " (today's behaviour)" : " (Race Mode R2)");
+               hold == 30 ? " (today's behaviour)" : " (Link Fallback R2)");
     }
     std::string phase_status() const override {
         std::lock_guard<std::mutex> l(phase_status_mu_); return phase_status_;

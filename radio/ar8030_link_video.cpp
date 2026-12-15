@@ -56,20 +56,20 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
     // change. tx-power is want/fitted (stock encoding, N+1 = AUTO
     // capped at N) and the live dBm each radio announced (0: silent,
     // the P1 Air's Open8030 - fitted is then a cap, not a reading).
-    // Run 48: max-mcs (menu/effective - Race R2 caps at 6), the
+    // Run 48: max-mcs (menu/effective - Link Fallback R2 caps at 6), the
     // MCS label and pre-FEC LDPC error % the window actually ran
     // at (a few % fec is normal, FEC repairing - not loss; there
     // is no tunable FEC, LDPC is fixed per MCS), steady, and the
-    // effective profile (Race owns it while active).
+    // effective profile (Link Fallback owns it while active).
     printf("ar8030: settings record: strips %d early-strip %d per mille codec-clock-state %d codec-clock-air-cmd %d MHz codec-clock-goggle-cmd %d MHz codec-clock-goggle-actual %d MHz codec-clock-air-held %d codec-clock-goggle-retained %d "
-           "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille race %d rung %d binned544 %d "
+           "max-exp %d us antiflicker %d Hz max-kbps %d ring-cap %d ms share %d permille link-fallback-mode %d rung %d binned544 %d "
            "debug540 %d binning-filter %d rdo-skip %d strip-shape %d loop-filter %d hts-poke %d strip-geom %d search-prune %d strip-overlap %d chroma-qp %d queue-reorder %d predict-mcs %d byte-cap %d decode-defer %d e2e-ts %d geometry %s codec-scope split(air-encoder+goggle-decoder) diagnostics %s dvr-stream %s dvr-mode %s chan %s freq %d fixed %d max-bw %d "
            "bw-auto %s link-profile %d eff-profile %d max-mcs %d eff-max-mcs %d mcs %d fec %.1f%% steady %d "
            "tx-power want %d fitted %d live %d gnd-live %d wifi-ap %d licence %d country %d\n",
            strips.load(), early_strip_frac.load(), codec_clock.load(), codec_clock_air.load(), codec_clock_goggle.load(), codec_clock::actual_mhz().load(), (codec_clock_air.load()==500 && !air_takes_codec_clock_.load()) ? 1 : 0, codec_clock::retained().load(),
            max_exp_us.load(), antiflicker_hz.load(), max_kbps.load(), ring_cap_ms.load(),
            bitrate_share.load(),
-           race_mode_.load(), race_rung_.load(), binned544.load(),
+           link_fallback_mode_.load(), link_fallback_rung_.load(), binned544.load(),
            debug540.load(), binning_filter.load(), rdo_skip.load(), strip_shape.load(),
            loop_filter.load(), hts_poke.load(), strip_geom.load(), search_prune.load(), strip_overlap.load(), chroma_qp.load(), queue_reorder.load(), predict_mcs.load(), byte_cap.load(), decode_defer.load(), e2e_ts.load(),
            // Run 88 transition evidence: commanded standard tuple;
@@ -92,9 +92,9 @@ void Ar8030Link::picture_done(const radio::VideoOut::PictureDone& d) {
            bus::dvr_mode_name(static_cast<bus::DvrMode>(dvr_mode_.load())),
            chan_fixed_mhz.load() ? "fixed" : chan_hop.load() ? "auto-hop" : "auto",
            link_freq_mhz.load(), chan_fixed_mhz.load(), max_bw_mhz.load(),
-           bw_auto.load() ? "AUTO" : "off", link_profile.load(), race_eff_profile(),
-           max_mcs.load(), race_eff_max_mcs(), race_mcs_label_.load(),
-           race_fec_x10000_.load() / 100.0, steady.load(),
+           bw_auto.load() ? "AUTO" : "off", link_profile.load(), link_fallback_eff_profile(),
+           max_mcs.load(), link_fallback_eff_max_mcs(), link_fallback_mcs_label_.load(),
+           link_fallback_fec_x10000_.load() / 100.0, steady.load(),
            tx_power_want_mw.load(), tx_power_mw.load(),
            air_live_dbm_.load(), gnd_live_dbm_.load(),
            // Run 50: a spectator AP is RF noise beside the link, and the

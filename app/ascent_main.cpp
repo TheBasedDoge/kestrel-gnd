@@ -21,6 +21,7 @@
 #include "bsp/bsp.hpp"
 #include "kestrel_gnd_config.h"
 #include "radio/ar8030_link.hpp"
+#include "radio/link_fallback_setting.hpp"
 #include "radio/overlap_echo.hpp"
 #include "radio/native_pairing.hpp"
 #include "radio/ar8030_policy.hpp"
@@ -332,6 +333,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         { const int bc0=settings.get(radio::setting::ar8030_byte_cap);
           if(bc0<0||bc0>2){ settings.set(radio::setting::ar8030_byte_cap,0); settings.flush();
               loud("byte cap: stored %d out of domain {0,1,2} rewritten OFF LOUD (never HARD)\n",bc0); } }
+        { // Run108 rename: migrate the persisted Link Fallback key
+          // before link config/menu state read it. Values are
+          // unchanged; the legacy key is removed and flushed.
+          const auto lf=radio::migrate_link_fallback_setting(settings);
+          if(lf.changed||lf.invalid_legacy||lf.invalid_new)
+              loud("link fallback setting migration run108: legacy=%d new=%d value=%d (%s) changed=%d flush=%d invalid-legacy=%d invalid-new=%d%s\n",
+                   lf.legacy_present,lf.new_present,lf.value,
+                   lf.value==0?"OFF":lf.value==1?"AUTO":"LOCK R0",
+                   lf.changed,lf.flushed,lf.invalid_legacy,lf.invalid_new,
+                   lf.flushed?"":" MIGRATION NOT FLUSHED");
+          o.link.link_fallback_mode=lf.value; }
         o.link.max_kbps=settings.get(radio::setting::ar8030_max_kbps);
         ar8030_load_policy(o.link, settings, bsp::board().radio.default_max_bw_mhz);
         // Asked of an air unit that has them (the P1's); and its exposure cap.
@@ -356,7 +368,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         o.link.hts_poke=2240;  // TEMPORARY HTS Poke: session-only, never from settings
         o.link.binned544=settings.get(radio::setting::ar8030_binned544);
         o.link.debug540=settings.get(radio::setting::ar8030_debug540);  // TEMPORARY debug540
-        o.link.race_mode=settings.get(radio::setting::ar8030_race_mode);
+        o.link.link_fallback_mode=settings.get(radio::setting::ar8030_link_fallback_mode);
         if(settings.get(dvr::setting::dvr_dir)=="/media/dvr"){
             // Run101: card auto-mounts /mnt/sd on ar9311 boards;
             // /media/dvr never exists there, SD log silently RAM.
@@ -1284,17 +1296,17 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                   if(g_bytecap_land.observe(bh,bv)){ receiver.screen->note_pipeline_config_change(13);
                       printf("bytecap mode change: t=%.1f commanded %s (%d) landed - segment OFF/SOFT/HARD A/B here\n",
                              now/1e6, bv==2?"HARD":bv==1?"SOFT":"OFF", bv); } }
-                static int seen_race_rung=-2; static uint64_t last_fallback_inform=0;
+                static int seen_link_fallback_rung=-2; static uint64_t last_fallback_inform=0;
                 static int pending_fallback_rung=-1, informed_rung=-2;
-                const int rr=radio_model.encoder().state().race_rung;
-                if(rr!=seen_race_rung){
+                const int rr=radio_model.encoder().state().link_fallback_rung;
+                if(rr!=seen_link_fallback_rung){
                     // Run103: defer-not-drop inside 5 s coalesce -
                     // latest rung informs once window opens; a flip
                     // back to the informed rung (or OFF) cancels.
-                    if(seen_race_rung!=-2 && rr>=0 && rr!=informed_rung)
+                    if(seen_link_fallback_rung!=-2 && rr>=0 && rr!=informed_rung)
                         pending_fallback_rung=rr;
                     else pending_fallback_rung=-1;
-                    seen_race_rung=rr; }
+                    seen_link_fallback_rung=rr; }
                 if(pending_fallback_rung>=0 && now-last_fallback_inform>=5000000){
                     receiver.screen->note_link_fallback_step(pending_fallback_rung);
                     informed_rung=pending_fallback_rung;
@@ -1458,9 +1470,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             model.backend.playback_error=playback.error;
             auto& gallery=model.backend.controls["gallery"];gallery={};gallery.known=true;gallery.enabled=true;gallery.action=true;
             gallery.text=std::to_string(playback.recordings.size())+" RECORDINGS";
-            { static int race_hold_sent = -1;
+            { static int degraded_hold_sent = -1;
               const int hold = 5;  // degraded hold 5 s at every rung (was 30 off R2)
-              if (hold != race_hold_sent) { race_hold_sent = hold; receiver.screen->set_degraded_hold_s(hold); } }
+              if (hold != degraded_hold_sent) { degraded_hold_sent = hold; receiver.screen->set_degraded_hold_s(hold); } }
             // The one recording state the menu reads: the stream
             // recorder's.
             auto recording=recorder.state();

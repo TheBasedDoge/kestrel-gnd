@@ -114,7 +114,7 @@ struct UnitState {
     bool hts_poke = false;       // TEMPORARY: takes VIDEO > HTS Poke (its info's htspoke=1, sc231ai only)
     bool binned544 = false;      // takes VIDEO > Binned 544 (its info's binned544=1)
     bool debug540 = false;       // TEMPORARY: takes the debug540 rows (its info's debug540=1)
-    bool race = false;         // takes VIDEO > Race Mode rungs (its info's race=1)
+    bool link_fallback = false;         // takes VIDEO > Link Fallback rungs (its info's linkfallback=1)
     bool low_power = false;    // drawing standby power (cmd 0x05 bytes 29-30)
     bool vtx_temp_valid = false;
     float vtx_cpu_c = 0;       // its SoC, cmd 0x05 byte 1

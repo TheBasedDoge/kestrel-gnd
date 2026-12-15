@@ -961,14 +961,14 @@ void Ar8030Link::poll_resends() {
         }
         snr_done_ = si.q_frame; snr_done_valid_ = true;
         snr_sum_ += sum; snr_n_ += n;
-        // Race Mode's predictive term: mean SNR and the newest MCS
+        // Link Fallback's predictive term: mean SNR and the newest MCS
         // label among known frames (margin only; loss dominates).
         if (n) {
-            race_snr_x10_.store(sum * 10 / (n * 4));
-            race_snr_ms_.store(now_ms());  // freshness = producer, not value change
+            link_fallback_snr_x10_.store(sum * 10 / (n * 4));
+            link_fallback_snr_ms_.store(now_ms());  // freshness = producer, not value change
             for (int k = 0; k < 64; k++) {
                 const uint32_t w = si.q_word[k];
-                if (w >> 30 & 1) { race_mcs_label_.store((int)((w >> 24) & 15) - 2); break; }
+                if (w >> 30 & 1) { link_fallback_mcs_label_.store((int)((w >> 24) & 15) - 2); break; }
             }
         }
     }

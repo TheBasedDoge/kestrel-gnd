@@ -1,7 +1,7 @@
 // Run103 delivery gate: audit fixes wiring truth.
 #include "base/prune88.hpp"
 #include "display/late_fraction.hpp"
-#include "radio/race_mode.hpp"
+#include "radio/link_fallback.hpp"
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -21,8 +21,8 @@ int main(){
     // Early measurement cap is frame period.
     CHECK(display::LateFraction::kBinHiUs==16700.0,"phase cap 16.7ms");
     // Margin per-band: R2 floor needs own sustain.
-    race::Ladder lad; lad.set_mode(race::Mode::Auto,0);
-    race::Sample s; s.valid=true;s.d_known=60;s.fec_valid=true;s.fec_error=0.01;
+    link_fallback::Ladder lad; lad.set_mode(link_fallback::Mode::Auto,0);
+    link_fallback::Sample s; s.valid=true;s.d_known=60;s.fec_valid=true;s.fec_error=0.01;
     s.margin_valid=true;s.margin_db=10;
     for(uint64_t t=100;t<=40000;t+=100) lad.tick(s,true,t);
     s.margin_db=1.5;

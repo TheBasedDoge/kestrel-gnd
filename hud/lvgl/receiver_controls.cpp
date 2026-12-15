@@ -20,8 +20,8 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     details.air_power_mw = linked ? g.link.air_pwr_mw : 0;
     details.air_live_dbm = linked ? air_.state().live_dbm : 0;
     { const auto e0 = encoder_.state();
-      details.race_mode = e0.race_mode; details.race_rung = e0.race_rung;
-      details.race_score = e0.race_score; }
+      details.link_fallback_mode = e0.link_fallback_mode; details.link_fallback_rung = e0.link_fallback_rung;
+      details.link_fallback_score = e0.link_fallback_score; }
     details.video_mbps = linked ? g.video_mbps : 0;
     details.link_mbps = linked ? g.link.rx_data_rate_kbps / 1000.0f : 0;
     details.standby = linked && unit.low_power;
@@ -148,12 +148,12 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     choice("Ring Cap",e.ring_cap_ms,true,true,table(air::kArRingCapVals,air::kArRingCapLabels,air::kArRingCapCount));
     { auto& rc = controls_["Ring Cap"];
       rc.known = true; rc.enabled = true;
-      rc.reason = std::string("Age bound on the air unit's packet ring: OFF today exactly, 8 ms, or 4 ms. Persisted; Race Mode owns it while active.")
+      rc.reason = std::string("Age bound on the air unit's packet ring: OFF today exactly, 8 ms, or 4 ms. Persisted; Link Fallback owns it while active.")
         + (!(linked && u.ring_cap) ? " HELD not-running: unlinked or air capability ringcap absent; value persisted and sent when capability arrives." : ""); }
     choice("Bitrate Share",e.bitrate_share,true,true,table(air::kArShareVals,air::kArShareLabels,air::kArShareCount));
     { auto& rc = controls_["Bitrate Share"];
       rc.known = true; rc.enabled = true;
-      rc.reason = std::string("Video's flat share of link throughput: CURRENT today exactly, 50/42/36%. Persisted; only ever lowers the bitrate, Race Mode wins while active.")
+      rc.reason = std::string("Video's flat share of link throughput: CURRENT today exactly, 50/42/36%. Persisted; only ever lowers the bitrate, Link Fallback wins while active.")
         + (!(linked && u.bitrate_share) ? " HELD not-running: unlinked or air capability bitrateshare absent; value persisted and sent when capability arrives." : ""); }
     // Codec Clock split (run 89): ONE six-state row, always
     // present so goggle half applies unlinked; air half held loud
@@ -235,16 +235,16 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
         if(controls_["HTS Poke"].enabled)
             controls_["HTS Poke"].reason="Bench poke: 2240 is normal. Bench only, do not fly it.";
     }
-    // Race Mode: always listed and editable (OFF must be reachable
-    // before/without a link); actuation needs race=1, and the reason
+    // Link Fallback: always listed and editable (OFF must be reachable
+    // before/without a link); actuation needs linkfallback=1, and the reason
     // says truthfully when it cannot actuate.
-    choice("Race Mode",e.race_mode,true,true,{{0,"OFF"},{1,"AUTO"},{2,"LOCK R0"}});
-    { auto& rc = controls_["Race Mode"];
+    choice("Link Fallback",e.link_fallback_mode,true,true,{{0,"OFF"},{1,"AUTO"},{2,"LOCK R0"}});
+    { auto& rc = controls_["Link Fallback"];
       rc.known = true; rc.enabled = true;
-      rc.reason = e.race_mode == 0 ? "Off is today's behaviour exactly."
-        : !linked ? "Armed: actuates when an air unit that says race=1 links."
-        : !u.race ? "This air unit does not take Race Mode (it never said race=1): score logs, nothing actuates."
-        : e.race_score < 0 ? "No score signal (Open8030 resend map absent): ladder holds at R2."
+      rc.reason = e.link_fallback_mode == 0 ? "Off is today's behaviour exactly."
+        : !linked ? "Armed: actuates when an air unit that says linkfallback=1 links."
+        : !u.link_fallback ? "This air unit does not take Link Fallback (it never said linkfallback=1): score logs, nothing actuates."
+        : e.link_fallback_score < 0 ? "No score signal (Open8030 resend map absent): ladder holds at R2."
         : "AUTO owns Link Profile and Ring Cap while active; Max Bandwidth/Bitrate ceilings still bind. Whole-picture DVR recording turns strips/beam racing off."; }
     // Max Exposure: only where the air unit takes it live (its info's maxexp=1).
     if(linked && (u.features & air::kFeatMaxExp))
@@ -336,7 +336,7 @@ std::string ReceiverControls::apply(const std::string& id,int value,uint64_t now
         }
     }
     else if(id=="HTS Poke") encoder_.set_hts_poke(value);  // TEMPORARY
-    else if(id=="Race Mode") encoder_.set_race_mode(value);
+    else if(id=="Link Fallback") encoder_.set_link_fallback_mode(value);
     else if(id=="Max Exposure") encoder_.set_max_exposure(value);
     else if(id=="Anti-Flicker") encoder_.set_antiflicker(value);
     else if(id=="Video Mode") camera_.set_mode(value);

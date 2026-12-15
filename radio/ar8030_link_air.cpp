@@ -69,15 +69,15 @@ void Ar8030Link::clear_air_info() {
     air_takes_chroma_qp_ = air_takes_queue_reorder_ =
     air_takes_predict_ = air_takes_byte_cap_ = air_takes_hts_poke_ =
     air_takes_binned544_ = air_takes_debug540_ =
-    air_takes_retx_cap_ = air_takes_race_ = false;
+    air_takes_retx_cap_ = air_takes_link_fallback_ = false;
     model_.update_unit([](air::UnitState &a) {
         a.early_frac = a.ring_cap = a.bitrate_share = a.binning_filter =
         a.codec_clock = a.rdo_skip = a.strip_shape = a.loop_filter =
         a.strip_geom = a.search_prune = a.strip_overlap = a.chroma_qp =
         a.queue_reorder = a.predict_mcs = a.byte_cap = a.hts_poke =
-        a.binned544 = a.debug540 = a.race = false;
+        a.binned544 = a.debug540 = a.link_fallback = false;
     });
-    race_width_cap_ = false; race_send_ = -2; race_rung_ = -1;  // no stranded Race cap
+    link_fallback_width_cap_ = false; link_fallback_send_ = -2; link_fallback_rung_ = -1;  // no stranded Link Fallback cap
     printf("ar8030: link down - capability flags cleared, saved settings resend on relink info\n");
     if (air_cam_ != air::kCamAll) {
         air_cam_ = air::kCamAll;
@@ -361,7 +361,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
         std::vector<std::vector<uint8_t>> ka;
         if (max_kbps > 0) ka.push_back(sky_proto.build_u32(sky::CMD_KA_MAX_BITRATE, (uint32_t)max_kbps));
         if (feat & kAirFeatMaxBw)
-            ka.push_back(sky_proto.build_u8(sky::CMD_KA_MAX_BW, (uint8_t)(race_eff_max_bw() == 0 ? 40 : race_eff_max_bw())));
+            ka.push_back(sky_proto.build_u8(sky::CMD_KA_MAX_BW, (uint8_t)(link_fallback_eff_max_bw() == 0 ? 40 : link_fallback_eff_max_bw())));
         for (const auto& f : ka) {
             const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
             printf("ar8030: handshake[+] seq=0x%02X cmd 0x%02X len=%zu -> %d   (kestrel-air setting, %s)\n",
@@ -1445,21 +1445,22 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (d5) request_setting(CAM_DEBUG540, debug540.load());
         }
     }
-    // Race Mode (race=1): likewise a bool of its own. On first sight
-    // the current rung is parked for the radio thread and the caps
-    // re-sent, so a relink/air restart actuates without the menu.
+    // Link Fallback (linkfallback=1; pre-rename race=1 also accepted):
+    // likewise a bool of its own. On first sight the current rung is
+    // parked for the radio thread and the caps re-sent, so a
+    // relink/air restart actuates without the menu.
     {
         bool rc = false;
         for (const auto &e : kv)
-            if (e.first == "race" && e.second == "1") rc = true;
-        if (rc != air_takes_race_) {
-            air_takes_race_ = rc;
-            model_.update_unit([&](air::UnitState &a) { a.race = rc; });
-            if (rc && race_mode_.load() != 0 && race_rung_.load() >= 0) {
-                race_send_ = race_rung_.load();
+            if (link_fallback::capability_advertised(e.first, e.second)) rc = true;
+        if (rc != air_takes_link_fallback_) {
+            air_takes_link_fallback_ = rc;
+            model_.update_unit([&](air::UnitState &a) { a.link_fallback = rc; });
+            if (rc && link_fallback_mode_.load() != 0 && link_fallback_rung_.load() >= 0) {
+                link_fallback_send_ = link_fallback_rung_.load();
                 caps_now(true);
             }
-            if (!rc) { race_width_cap_ = false; caps_now(true); }
+            if (!rc) { link_fallback_width_cap_ = false; caps_now(true); }
         }
     }
     // Link Profile for the air radio (retxcap=1): likewise a bool of its
@@ -1529,9 +1530,9 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
                 if (air_takes_debug540_) request_setting(CAM_DEBUG540, debug540.load());  // TEMPORARY
                 if (air_takes_retx_cap_) request_setting(CAM_LINK_PROFILE, air_link_profile());
                 if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
-                request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 ? 40 : race_eff_max_bw());
-                if (air_takes_race_ && race_mode_.load() != 0 && race_rung_.load() >= 0)
-                    race_send_ = race_rung_.load();
+                request_setting(CAM_MAX_BW, link_fallback_eff_max_bw() == 0 ? 40 : link_fallback_eff_max_bw());
+                if (air_takes_link_fallback_ && link_fallback_mode_.load() != 0 && link_fallback_rung_.load() >= 0)
+                    link_fallback_send_ = link_fallback_rung_.load();
             }
             air_run_ = it->second;
         } else { ++it; continue; }
@@ -1662,7 +1663,7 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
             printf("ar8030: its own settings went in the handshake\n");
         } else {
             if (max_kbps > 0) request_setting(CAM_MAX_KBPS, max_kbps);
-            if (feat & kAirFeatMaxBw) request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 ? 40 : race_eff_max_bw());
+            if (feat & kAirFeatMaxBw) request_setting(CAM_MAX_BW, link_fallback_eff_max_bw() == 0 ? 40 : link_fallback_eff_max_bw());
             // Off too: an air unit that kept running since an on is still logging.
         }
     } else {
@@ -1696,7 +1697,7 @@ void Ar8030Link::send_caps() {
         if (t - tried >= 2000) {
             tried = t;
             const bool live = (req & 1) != 0;
-            const int mhz = race_eff_max_bw();
+            const int mhz = link_fallback_eff_max_bw();
             int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1, rc_bwa = 1, rc_rtx = 1;   // 1: not sent
             if (mhz > 0 || live) {
                 const uint8_t gear = mhz == 0 || mhz >= 40 ? 5 : mhz >= 20 ? 4 : mhz >= 10 ? 3 : 2;
@@ -1712,7 +1713,7 @@ void Ar8030Link::send_caps() {
                 // AUTO goes too (0xff, no cap): the radio keeps a cap until
                 // told otherwise, so one chosen before (a goggle restart, or a
                 // radio not restarted since) would hold under AUTO.
-                const int eff_mcs = race_eff_max_mcs();
+                const int eff_mcs = link_fallback_eff_max_mcs();
                 const uint8_t cap = eff_mcs < 0 ? 0xff : (uint8_t)(int8_t)eff_mcs;
                 rc_mcs = arlink_request(0x0c5a0036, &cap, 1, nullptr, 0, &got, 500);
             }
@@ -1721,7 +1722,7 @@ void Ar8030Link::send_caps() {
             // reply is the one in use and how many the config has.
             uint8_t lp_reply[2] = {0, 0};
             {
-                const uint8_t lp = (uint8_t)race_eff_profile();
+                const uint8_t lp = (uint8_t)link_fallback_eff_profile();
                 rc_lp = arlink_request(0x0c5a0038, &lp, 1, lp_reply, sizeof lp_reply, &got, 500);
             }
             if (steady || live) {
@@ -1737,22 +1738,22 @@ void Ar8030Link::send_caps() {
                 const uint8_t bwa = bw_auto ? 1 : 0;
                 rc_bwa = arlink_request(0x0c5a0039, &bwa, 1, bwa_reply, sizeof bwa_reply, &got, 500);
             }
-            // Race Mode's resend cap (request 0x0c5a003a): the rung's
-            // cap/off while race actuates, cleared otherwise so the
+            // Link Fallback's resend cap (request 0x0c5a003a): the rung's
+            // cap/off while Link Fallback actuates, cleared otherwise so the
             // manual Link Profile's cap stands exactly as today. Sent
             // at every caps pass (link-up included): a stale override
             // from a previous session must not outlive OFF.
             {
                 uint8_t rtx[2];
-                if (race_active() && race_rung_.load() >= 0) {
-                    const auto& a = race::kRungs[race_rung_.load()];
+                if (link_fallback_active() && link_fallback_rung_.load() >= 0) {
+                    const auto& a = link_fallback::kRungs[link_fallback_rung_.load()];
                     rtx[0] = (uint8_t)a.retx_cap_frames;
                     rtx[1] = (uint8_t)a.retx_off_frames;
                 } else { rtx[0] = 0xff; rtx[1] = 0; }
                 uint8_t rtx_reply[3] = {0, 0, 0};
                 rc_rtx = arlink_request(0x0c5a003a, rtx, 2, rtx_reply, sizeof rtx_reply, &got, 500);
-                if (rc_rtx == 0 && race_active())
-                    printf("ar8030: race retx cap %u/off %u in use (override %u)\n",
+                if (rc_rtx == 0 && link_fallback_active())
+                    printf("ar8030: link fallback retx cap %u/off %u in use (override %u)\n",
                            rtx_reply[0], rtx_reply[1], rtx_reply[2]);
             }
             auto rc = [](int r) { return r == 1 ? std::string("not sent") : std::to_string(r); };
@@ -1763,8 +1764,8 @@ void Ar8030Link::send_caps() {
             // reply byte. The radio may still run its config's.
             printf("ar8030: caps: %s (SET 22 -> %s), MCS %s (-> %s), steady latency %s (-> %s), link profile %s (-> %s, %u of %u in use), auto bandwidth %s (-> %s, in use %s)\n",
                    mhz ? ("up to " + std::to_string(mhz) + " MHz").c_str() : "AUTO", rc(rc_bw).c_str(),
-                   race_eff_max_mcs() < 0 ? "AUTO" : std::to_string(race_eff_max_mcs()).c_str(), rc(rc_mcs).c_str(),
-                   steady ? "on" : "off", rc(rc_st).c_str(), kProfile[race_eff_profile() % 3], rc(rc_lp).c_str(),
+                   link_fallback_eff_max_mcs() < 0 ? "AUTO" : std::to_string(link_fallback_eff_max_mcs()).c_str(), rc(rc_mcs).c_str(),
+                   steady ? "on" : "off", rc(rc_st).c_str(), kProfile[link_fallback_eff_profile() % 3], rc(rc_lp).c_str(),
                    (unsigned)lp_reply[0], (unsigned)lp_reply[1],
                    bw_auto ? "AUTO" : "off", rc(rc_bwa).c_str(),
                    rc_bwa == 1 ? "unknown (not sent; radio config stands)"
@@ -1791,57 +1792,57 @@ void Ar8030Link::request_air_idr() {
     printf("ar8030: asked the air unit for a keyframe (seq=0x%02X) -> %d\n", f[3], w);
 }
 
-// Race Mode (radio/race_mode.hpp): the score and ladder on the stats
+// Link Fallback (radio/link_fallback.hpp): the score and ladder on the stats
 // thread, the rung frame on the radio thread. OFF returns at once -
 // no tick, no send, no cap touched: today's behaviour exactly.
-void Ar8030Link::race_send_pending() {
-    const int v = race_send_.exchange(-2);
+void Ar8030Link::link_fallback_send_pending() {
+    const int v = link_fallback_send_.exchange(-2);
     if (v == -2) return;
-    if (ctrl_sockfd < 0 || link_state_.load() != 2 || !air_takes_race_) return;
-    const std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_KA_RACE, (uint8_t)v);
+    if (ctrl_sockfd < 0 || link_state_.load() != 2 || !air_takes_link_fallback_) return;
+    const std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_KA_LINK_FALLBACK, (uint8_t)v);
     const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
     static int last_sent = -2;
     if (v != last_sent) {
-        printf("ar8030: race rung %s sent (cmd 0x4c) -> %d\n",
+        printf("ar8030: link fallback rung %s sent (cmd 0x4c) -> %d\n",
                v == 255 ? "off" : std::to_string(v).c_str(), w);
         last_sent = v;
     }
 }
 
-void Ar8030Link::race_housekeeping() {
+void Ar8030Link::link_fallback_housekeeping() {
     const uint64_t t = now_ms();
-    if (t - race_tick_ms_ < 100) return;
-    race_tick_ms_ = t;
-    const int mode = race_mode_.load();
+    if (t - link_fallback_tick_ms_ < 100) return;
+    link_fallback_tick_ms_ = t;
+    const int mode = link_fallback_mode_.load();
     if (mode == 0) {
-        if (race_ladder_mode_ != 0) {
-            race_ladder_.set_mode(race::Mode::Off, t);
-            race_ladder_mode_ = 0;
-            race_prev_valid_ = false;
-            race_was_linked_ = false;
+        if (link_fallback_ladder_mode_ != 0) {
+            link_fallback_ladder_.set_mode(link_fallback::Mode::Off, t);
+            link_fallback_ladder_mode_ = 0;
+            link_fallback_prev_valid_ = false;
+            link_fallback_was_linked_ = false;
         }
         return;
     }
     const bool linked = link_state_.load() == 2;
-    auto actuate = [&](const race::Ladder::Event& e) {
-        race_rung_ = race_ladder_.rung();
+    auto actuate = [&](const link_fallback::Ladder::Event& e) {
+        link_fallback_rung_ = link_fallback_ladder_.rung();
         // R2b width cap is ladder state now (run 37): sync the
         // atomic + CAM_MAX_BW to it on every actuation, width-only
         // events included. Narrowing only on sustained bad after
         // entering R2, never from the R0 start alone (run 107);
         // release on leaving R2.
-        if (race_ladder_.width_capped() != race_width_cap_.load()) {
-            race_width_cap_ = race_ladder_.width_capped();
-            if (race_width_cap_.load()) {
-                printf("ar8030: race R2a -> R2b width cap 20 MHz (%s, manual %d, score %.0f slow %.0f margin %.1f dB)\n",
-                       e.why, max_bw_mhz.load(), race_ladder_.fast_score(),
-                       race_ladder_.slow_score(),
-                       race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
-                           ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0);
+        if (link_fallback_ladder_.width_capped() != link_fallback_width_cap_.load()) {
+            link_fallback_width_cap_ = link_fallback_ladder_.width_capped();
+            if (link_fallback_width_cap_.load()) {
+                printf("ar8030: link fallback R2a -> R2b width cap 20 MHz (%s, manual %d, score %.0f slow %.0f margin %.1f dB)\n",
+                       e.why, max_bw_mhz.load(), link_fallback_ladder_.fast_score(),
+                       link_fallback_ladder_.slow_score(),
+                       link_fallback_mcs_label_.load() > -90 && link_fallback_snr_x10_.load() > 0
+                           ? link_fallback::margin_db(link_fallback_snr_x10_.load() / 10.0, link_fallback_mcs_label_.load()) : 99.0);
                 request_setting(CAM_MAX_BW, 20);
             } else {
-                printf("ar8030: race R2b width cap released (%s)\n", e.why);
-                request_setting(CAM_MAX_BW, race_eff_max_bw() == 0 || race_eff_max_bw() >= 40 ? 40 : 20);
+                printf("ar8030: link fallback R2b width cap released (%s)\n", e.why);
+                request_setting(CAM_MAX_BW, link_fallback_eff_max_bw() == 0 || link_fallback_eff_max_bw() >= 40 ? 40 : 20);
             }
         }
         if (e.changed)
@@ -1849,38 +1850,38 @@ void Ar8030Link::race_housekeeping() {
             // margin at the step is what tells a predictive
             // thin-margin step from a loss-driven one in the
             // range-walk log. 99 = absent/bogus inputs.
-            printf("ar8030: race R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %u down_confirm %u)%s\n",
-                   e.from, e.to, e.why, race_ladder_.fast_score(), race_ladder_.slow_score(),
-                   race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
-                   race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
-                       ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
-                   race_ladder_.r2_confirm(), race_ladder_.down_confirm(),
-                   air_takes_race_ ? "" : " [air unit does not take race: not actuated]");
-        if (air_takes_race_ && race_ladder_.rung() >= 0) race_send_ = race_ladder_.rung();
+            printf("ar8030: link fallback R%d -> R%d (%s, score %.0f slow %.0f, resent %.1f%% stall %.1f%%, margin %.1f dB, confirm %u down_confirm %u)%s\n",
+                   e.from, e.to, e.why, link_fallback_ladder_.fast_score(), link_fallback_ladder_.slow_score(),
+                   link_fallback_ladder_.resent_rate() * 100, link_fallback_ladder_.stall_rate() * 100,
+                   link_fallback_mcs_label_.load() > -90 && link_fallback_snr_x10_.load() > 0
+                       ? link_fallback::margin_db(link_fallback_snr_x10_.load() / 10.0, link_fallback_mcs_label_.load()) : 99.0,
+                   link_fallback_ladder_.r2_confirm(), link_fallback_ladder_.down_confirm(),
+                   air_takes_link_fallback_ ? "" : " [air unit does not take Link Fallback: not actuated]");
+        if (air_takes_link_fallback_ && link_fallback_ladder_.rung() >= 0) link_fallback_send_ = link_fallback_ladder_.rung();
         caps_now(true);
     };
-    if (mode != race_ladder_mode_) {
-        race_ladder_mode_ = mode;
-        race_prev_valid_ = false;
-        actuate(race_ladder_.set_mode(mode == 2 ? race::Mode::Race : race::Mode::Auto, t));
+    if (mode != link_fallback_ladder_mode_) {
+        link_fallback_ladder_mode_ = mode;
+        link_fallback_prev_valid_ = false;
+        actuate(link_fallback_ladder_.set_mode(mode == 2 ? link_fallback::Mode::LockR0 : link_fallback::Mode::Auto, t));
     }
-    if (linked && !race_was_linked_) {
-        race_prev_valid_ = false;
-        actuate(race_ladder_.link_up(t));
+    if (linked && !link_fallback_was_linked_) {
+        link_fallback_prev_valid_ = false;
+        actuate(link_fallback_ladder_.link_up(t));
     }
-    race_was_linked_ = linked;
+    link_fallback_was_linked_ = linked;
     // The 100 ms sample: counter deltas since the last tick. A reset
     // (radio restart, link re-form) invalidates one tick, never a
     // negative delta read as collapse.
-    race::Sample s;
+    link_fallback::Sample s;
     const uint32_t blocks = rs_blocks_.load(), known = rs_known_.load(), stalls = rs_stalls_.load();
-    if (linked && radio_fw == 1 && resend_known_.load() && race_prev_valid_ &&
-        known >= race_prev_known_ && blocks >= race_prev_blocks_ && stalls >= race_prev_stalls_) {
+    if (linked && radio_fw == 1 && resend_known_.load() && link_fallback_prev_valid_ &&
+        known >= link_fallback_prev_known_ && blocks >= link_fallback_prev_blocks_ && stalls >= link_fallback_prev_stalls_) {
         s.valid = true;
-        s.d_resent = blocks - race_prev_blocks_;
-        s.d_known = known - race_prev_known_;
-        s.d_stall = stalls - race_prev_stalls_;
-        const int fec_raw = race_fec_x10000_.load();
+        s.d_resent = blocks - link_fallback_prev_blocks_;
+        s.d_known = known - link_fallback_prev_known_;
+        s.d_stall = stalls - link_fallback_prev_stalls_;
+        const int fec_raw = link_fallback_fec_x10000_.load();
         s.fec_valid = fec_raw >= 0 && fec_raw < 9900;  // ~100% = absent/bogus
         s.fec_error = s.fec_valid ? fec_raw / 10000.0 : 0;
     }
@@ -1888,83 +1889,83 @@ void Ar8030Link::race_housekeeping() {
         // Freshness is the producer stamp (rf stores only when
         // frames seen): stable thin margin stays fresh, outage
         // ages out >2 s and ladder clears floor.
-        const int label = race_mcs_label_.load();
-        const int snr_x10 = race_snr_x10_.load();
-        const uint64_t stamp = race_snr_ms_.load();
+        const int label = link_fallback_mcs_label_.load();
+        const int snr_x10 = link_fallback_snr_x10_.load();
+        const uint64_t stamp = link_fallback_snr_ms_.load();
         const bool fresh = stamp && t >= stamp && t - stamp <= 2000;
         // Run 107: label >= -1 required - below that margin_db is
         // the 99 unknown-row sentinel, which must not read as
         // good margin for the burst gate (or score as margin).
         s.margin_valid = linked && radio_fw == 1 && fresh &&
                          label >= -1 && snr_x10 > 0;
-        s.margin_db = s.margin_valid ? race::margin_db(snr_x10 / 10.0, label) : 99;
+        s.margin_db = s.margin_valid ? link_fallback::margin_db(snr_x10 / 10.0, label) : 99;
     }
-    const bool prev_was_valid = race_prev_valid_;
-    race_prev_blocks_ = blocks; race_prev_known_ = known; race_prev_stalls_ = stalls;
-    race_prev_valid_ = linked && radio_fw == 1 && resend_known_.load();
+    const bool prev_was_valid = link_fallback_prev_valid_;
+    link_fallback_prev_blocks_ = blocks; link_fallback_prev_known_ = known; link_fallback_prev_stalls_ = stalls;
+    link_fallback_prev_valid_ = linked && radio_fw == 1 && resend_known_.load();
     static uint64_t last_valid_ms = 0;
     if (s.valid && s.d_known) last_valid_ms = t;
     const char* absent_why = s.valid && s.d_known ? "ok"
         : !linked ? "unlinked" : radio_fw != 1 ? "radio_fw"
         : !resend_known_.load() ? "no_resend_map" : !prev_was_valid ? "prev_invalid"
-        : known < race_prev_known_ || blocks < race_prev_blocks_ || stalls < race_prev_stalls_
+        : known < link_fallback_prev_known_ || blocks < link_fallback_prev_blocks_ || stalls < link_fallback_prev_stalls_
             ? "counter_reset" : "known_not_advancing";
     // Run 107 burst episodes: cumulative ignored count is
     // caller-side so it survives ladder resets (mode/link-up).
     static unsigned burst_ignored_total = 0;
-    const auto e = race_ladder_.tick(s, linked, t);
+    const auto e = link_fallback_ladder_.tick(s, linked, t);
     if (e.burst_ended) {
         if (e.burst_ignored) burst_ignored_total++;
-        printf("ar8030: race burst episode %s ticks %u peak_resent %.1f%% peak_stall %.1f%% min_margin %.1f dB peak_want R%d inhibited %d burst_ignored_total %u\n",
+        printf("ar8030: link fallback burst episode %s ticks %u peak_resent %.1f%% peak_stall %.1f%% min_margin %.1f dB peak_want R%d inhibited %d burst_ignored_total %u\n",
                e.burst_ignored ? "ignored" : "not ignored", e.burst_ticks,
                e.burst_peak_resent_rate * 100, e.burst_peak_stall_rate * 100,
                e.burst_min_margin_db, e.burst_peak_want,
                e.burst_inhibited ? 1 : 0, burst_ignored_total);
     }
-    race_rung_ = race_ladder_.rung();
-    race_score_ = last_valid_ms && t - last_valid_ms <= 1000
-        ? (int)(race_ladder_.fast_score() + 0.5) : -1;
+    link_fallback_rung_ = link_fallback_ladder_.rung();
+    link_fallback_score_ = last_valid_ms && t - last_valid_ms <= 1000
+        ? (int)(link_fallback_ladder_.fast_score() + 0.5) : -1;
     if (e.changed || e.width_changed) actuate(e);
     // 1 Hz refresh: the air unit lets go after 5 s of silence.
-    if (race_active() && linked && t - race_refresh_ms_ >= 1000) {
-        race_refresh_ms_ = t;
-        race_send_ = race_ladder_.rung();
+    if (link_fallback_active() && linked && t - link_fallback_refresh_ms_ >= 1000) {
+        link_fallback_refresh_ms_ = t;
+        link_fallback_send_ = link_fallback_ladder_.rung();
     }
     // DVR whole-picture recording kills strips/beam racing: warn,
     // never force the recording mode (design).
-    if (rec_stream_.load() && !race_rec_warned_) {
-        race_rec_warned_ = true;
-        printf("ar8030: race mode with a whole-picture DVR recording: strips and beam racing are off while it runs (share/ring/caps still apply) - strip-tracks recording keeps them\n");
+    if (rec_stream_.load() && !link_fallback_rec_warned_) {
+        link_fallback_rec_warned_ = true;
+        printf("ar8030: link fallback mode with a whole-picture DVR recording: strips and beam racing are off while it runs (share/ring/caps still apply) - strip-tracks recording keeps them\n");
     } else if (!rec_stream_.load()) {
-        race_rec_warned_ = false;
+        link_fallback_rec_warned_ = false;
     }
-    if (t - race_log_ms_ >= 5000) {
-        race_log_ms_ = t;
-        const int rung = race_ladder_.rung();
-        printf("ar8030: race %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s burst_ignored %u absent=%s\n",
-               mode == 2 ? "RACE" : "AUTO", rung,
-               race_ladder_.width_capped() ? "b" : rung == 2 ? "a" : "",
-               race_score_.load(), race_ladder_.slow_score(),
-               race_ladder_.resent_rate() * 100, race_ladder_.stall_rate() * 100,
-               race_ladder_.stall_count_1s(),
-               (unsigned long long)(race_ladder_.dwell_ms() / 1000),
-               race_fec_x10000_.load() >= 0 && race_fec_x10000_.load() < 9900
-                   ? race_fec_x10000_.load() / 100.0 : -1.0,
-               race_snr_x10_.load() > 0 ? race_snr_x10_.load() / 10.0 : -1.0,
-               race_mcs_label_.load() > -90 && race_snr_x10_.load() > 0
-                   ? race::margin_db(race_snr_x10_.load() / 10.0, race_mcs_label_.load()) : 99.0,
-               race_eff_profile(), race_eff_max_mcs(), race_eff_max_bw(),
-               air_takes_race_ ? "race=1" : "no-race", rec_stream_.load() ? "whole" : "off",
+    if (t - link_fallback_log_ms_ >= 5000) {
+        link_fallback_log_ms_ = t;
+        const int rung = link_fallback_ladder_.rung();
+        printf("ar8030: link fallback %s R%d%s score %d slow %.0f resent %.1f%% stall %.1f%% stalls1s %u dwell %llus fec %.1f%% snr %.1f margin %.1f profile %d mcs %d bw %d air %s rec %s burst_ignored %u absent=%s\n",
+               mode == 2 ? "LOCK R0" : "AUTO", rung,
+               link_fallback_ladder_.width_capped() ? "b" : rung == 2 ? "a" : "",
+               link_fallback_score_.load(), link_fallback_ladder_.slow_score(),
+               link_fallback_ladder_.resent_rate() * 100, link_fallback_ladder_.stall_rate() * 100,
+               link_fallback_ladder_.stall_count_1s(),
+               (unsigned long long)(link_fallback_ladder_.dwell_ms() / 1000),
+               link_fallback_fec_x10000_.load() >= 0 && link_fallback_fec_x10000_.load() < 9900
+                   ? link_fallback_fec_x10000_.load() / 100.0 : -1.0,
+               link_fallback_snr_x10_.load() > 0 ? link_fallback_snr_x10_.load() / 10.0 : -1.0,
+               link_fallback_mcs_label_.load() > -90 && link_fallback_snr_x10_.load() > 0
+                   ? link_fallback::margin_db(link_fallback_snr_x10_.load() / 10.0, link_fallback_mcs_label_.load()) : 99.0,
+               link_fallback_eff_profile(), link_fallback_eff_max_mcs(), link_fallback_eff_max_bw(),
+               air_takes_link_fallback_ ? "linkfallback=1" : "no-linkfallback", rec_stream_.load() ? "whole" : "off",
                burst_ignored_total, absent_why);
     }
 }
 
 // Predictive MCS shadow (run 66, radio/predict_mcs.hpp): its own
-// 100 ms tick on the stats thread beside race_housekeeping - it
-// cannot ride Race's, which returns at once when Race is OFF, and
-// the clean labels need Race-off flights. OFF returns on the one
+// 100 ms tick on the stats thread beside link_fallback_housekeeping - it
+// cannot ride Link Fallback's, which returns at once when Link Fallback is OFF, and
+// the clean labels need Link-Fallback-off flights. OFF returns on the one
 // atomic read (after printing totals once if it was on): today
-// exactly, Race scoring/ladder/caps untouched. SHADOW actuates
+// exactly, Link Fallback scoring/ladder/caps untouched. SHADOW actuates
 // nothing: no MCS cap (send_caps re-forms the link - rejected
 // permanently), no bitrate scale. It scores the three candidate
 // rules against MCS label drops within 500 ms, fire and verdict
@@ -2046,10 +2047,10 @@ void Ar8030Link::predict_housekeeping() {
 
     const uint32_t blocks = rs_blocks_.load(), known = rs_known_.load(),
                    stalls = rs_stalls_.load();
-    const int snr_x10 = race_snr_x10_.load();
-    const int label = race_mcs_label_.load();
+    const int snr_x10 = link_fallback_snr_x10_.load();
+    const int label = link_fallback_mcs_label_.load();
     const int bw = last_bw_idx.load();
-    const int fec_raw = race_fec_x10000_.load();
+    const int fec_raw = link_fallback_fec_x10000_.load();
     if (fec_raw != predict_fec_prev_) {
         predict_fec_prev_ = fec_raw;
         predict_fec_seen_ms_ = t;
@@ -2095,15 +2096,15 @@ void Ar8030Link::predict_housekeeping() {
         const uint32_t dk = known > p.known && blocks >= p.blocks &&
                             stalls >= p.stalls ? known - p.known : 0;
         printf("ar8030: predict shadow verdict rule %c +500ms mcs %d->%d %s "
-               "resent %.1f%% stall %.1f%% race %s\n",
+               "resent %.1f%% stall %.1f%% link-fallback %s\n",
                predict::kRules[p.rule].name, p.fire_label, label,
                hit ? ("drop_at +" + std::to_string(p.drop_at_ms) + "ms").c_str()
                    : "no drop",
                dk ? 100.0 * (blocks - p.blocks) / dk : -1.0,
                dk ? 100.0 * (stalls - p.stalls) / dk : -1.0,
-               race_mode_.load() == 0 ? "off"
+               link_fallback_mode_.load() == 0 ? "off"
                    : ("R" + std::to_string(p.fire_rung) + "->R" +
-                      std::to_string(race_rung_.load())).c_str());
+                      std::to_string(link_fallback_rung_.load())).c_str());
     }
 
     predict::Sample s;
@@ -2112,7 +2113,7 @@ void Ar8030Link::predict_housekeeping() {
         blocks >= predict_prev_blocks_ && stalls >= predict_prev_stalls_;
     if (counters_ok && predict::margin_inputs_valid(snr_x10, label)) {
         s.valid = true;
-        s.margin_db = race::margin_db(snr_x10 / 10.0, label);
+        s.margin_db = link_fallback::margin_db(snr_x10 / 10.0, label);
         s.resent_rate = (double)(blocks - predict_prev_blocks_) /
                         (known - predict_prev_known_);
         s.fec_valid = predict::fec_usable(fec_raw, fec_age);
@@ -2145,21 +2146,21 @@ void Ar8030Link::predict_housekeeping() {
                 p.rule = i;
                 p.fire_ms = t;
                 p.fire_label = label;
-                p.fire_rung = race_rung_.load();
+                p.fire_rung = link_fallback_rung_.load();
                 p.drop_at_ms = -1;
                 p.blocks = blocks; p.known = known; p.stalls = stalls;
                 break;
             }
             printf("ar8030: predict shadow fire rule %c margin %.1f dB slope %.1f dB/s "
-                   "snr %.1f mcs %d bw %d fec %s resent %.1f%% race %s\n",
+                   "snr %.1f mcs %d bw %d fec %s resent %.1f%% link-fallback %s\n",
                    predict::kRules[i].name, s.margin_db, s.slope_db_s,
                    snr_x10 / 10.0, label, bw,
                    s.fec_valid ? (std::to_string(fec_raw / 100.0) + "%").c_str()
                                : "absent",
                    s.resent_rate * 100,
-                   race_mode_.load() == 0 ? "off"
-                       : ("R" + std::to_string(race_rung_.load()) + " score " +
-                          std::to_string(race_score_.load())).c_str());
+                   link_fallback_mode_.load() == 0 ? "off"
+                       : ("R" + std::to_string(link_fallback_rung_.load()) + " score " +
+                          std::to_string(link_fallback_score_.load())).c_str());
         }
     }
 

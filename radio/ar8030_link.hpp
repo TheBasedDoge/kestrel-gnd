@@ -31,7 +31,7 @@
 #include "base/slice_times.hpp"
 #include "radio/frame_clock.hpp"
 #include "radio/ar8030_sky.hpp"
-#include "radio/race_mode.hpp"
+#include "radio/link_fallback.hpp"
 #include "radio/predict_mcs.hpp"
 #include "hal/decode_defer.hpp"
 
@@ -302,37 +302,37 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // profile row is an Open8030 setting here, and a cap left on the
         // downlink alone would silently outlive it.
         std::atomic<bool> air_takes_retx_cap_{false};     // written by the info, read by apply()
-        // Race Mode (radio/race_mode.hpp): the saved selection, the
+        // Link Fallback (radio/link_fallback.hpp): the saved selection, the
         // ladder's rung and score as last ticked (stats thread), and
-        // whether the air unit says race=1. Actuation happens only
-        // with race=1: without it the ladder still scores/logs where
+        // whether the air unit says linkfallback=1 (or legacy race=1).
+        // Actuation happens only with that capability: without it the ladder still scores/logs where
         // the counters exist, but nothing is sent and no cap moves -
         // never actuate blind. OFF: the ladder is not ticked at all.
-        std::atomic<int> race_mode_{0};        // 0 OFF, 1 AUTO, 2 RACE
-        std::atomic<int> race_rung_{-1};       // 0..2, -1 OFF
-        std::atomic<int> race_score_{-1};      // fast score 0..100, -1 none
-        std::atomic<bool> air_takes_race_{false};
+        std::atomic<int> link_fallback_mode_{0};        // 0 OFF, 1 AUTO, 2 LOCK R0
+        std::atomic<int> link_fallback_rung_{-1};       // 0..2, -1 OFF
+        std::atomic<int> link_fallback_score_{-1};      // fast score 0..100, -1 none
+        std::atomic<bool> air_takes_link_fallback_{false};
         // Fire-and-forget rung send parked for the radio thread (the
         // sky sequence counter is its alone): -2 none, 0..2 rung,
         // 255 off. Set on rung/mode/link changes and at 1 Hz refresh.
-        std::atomic<int> race_send_{-2};
+        std::atomic<int> link_fallback_send_{-2};
         // R2's width cap, once R2 has held ~500 ms (narrowing last);
         // widening waits for the up-step/OFF. Stats thread writes.
-        std::atomic<bool> race_width_cap_{false};
-        bool race_active() const { return race_mode_.load() != 0 && air_takes_race_.load(); }
-        int race_eff_profile() const { return race_active() ? 0 : link_profile.load(); }
-        int race_eff_max_mcs() const {
+        std::atomic<bool> link_fallback_width_cap_{false};
+        bool link_fallback_active() const { return link_fallback_mode_.load() != 0 && air_takes_link_fallback_.load(); }
+        int link_fallback_eff_profile() const { return link_fallback_active() ? 0 : link_profile.load(); }
+        int link_fallback_eff_max_mcs() const {
             const int m = max_mcs.load();
-            return race_active() && race_rung_.load() == 2 ? (m < 0 ? 6 : std::min(m, 6)) : m;
+            return link_fallback_active() && link_fallback_rung_.load() == 2 ? (m < 0 ? 6 : std::min(m, 6)) : m;
         }
-        int race_eff_max_bw() const {
+        int link_fallback_eff_max_bw() const {
             const int m = max_bw_mhz.load();
-            return race_active() && race_width_cap_.load() ? std::min(m == 0 ? 40 : m, 20) : m;
+            return link_fallback_active() && link_fallback_width_cap_.load() ? std::min(m == 0 ? 40 : m, 20) : m;
         }
-        void race_housekeeping();   // stats thread: score, ladder, logs
+        void link_fallback_housekeeping();   // stats thread: score, ladder, logs
         void predict_housekeeping(); // stats thread: predictive MCS shadow (run 66)
         // Stats-thread predictor state (predict_housekeeping alone).
-        // OFF returns on the one atomic read: today exactly, Race
+        // OFF returns on the one atomic read: today exactly, Link Fallback
         // untouched. SHADOW is log-only - no cap, no scale.
         struct PredictPending {
             bool used = false;
@@ -366,19 +366,19 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         unsigned predict_w_drops_ = 0, predict_w_hit_ = 0, predict_w_false_ = 0;
         void predict_reset_totals();
         void predict_print_totals(const char* why);
-        void race_send_pending();   // radio thread: the parked rung frame
-        // Stats-thread ladder state (race_housekeeping alone).
-        race::Ladder race_ladder_;
-        uint32_t race_prev_blocks_ = 0, race_prev_known_ = 0, race_prev_stalls_ = 0;
-        bool race_prev_valid_ = false;
-        int race_ladder_mode_ = -1;             // mode the ladder was set to
-        bool race_was_linked_ = false;
-        uint64_t race_tick_ms_ = 0, race_log_ms_ = 0, race_refresh_ms_ = 0;
-        bool race_rec_warned_ = false;
-        std::atomic<int> race_fec_x10000_{0};   // held LDPC error ratio
-        std::atomic<int> race_snr_x10_{0};      // q_words mean SNR, dB x10
-        std::atomic<int> race_mcs_label_{-99};  // q_words newest MCS label
-        std::atomic<uint64_t> race_snr_ms_{0}; // producer stamp (now_ms) of last SNR/label update
+        void link_fallback_send_pending();   // radio thread: the parked rung frame
+        // Stats-thread ladder state (link_fallback_housekeeping alone).
+        link_fallback::Ladder link_fallback_ladder_;
+        uint32_t link_fallback_prev_blocks_ = 0, link_fallback_prev_known_ = 0, link_fallback_prev_stalls_ = 0;
+        bool link_fallback_prev_valid_ = false;
+        int link_fallback_ladder_mode_ = -1;             // mode the ladder was set to
+        bool link_fallback_was_linked_ = false;
+        uint64_t link_fallback_tick_ms_ = 0, link_fallback_log_ms_ = 0, link_fallback_refresh_ms_ = 0;
+        bool link_fallback_rec_warned_ = false;
+        std::atomic<int> link_fallback_fec_x10000_{0};   // held LDPC error ratio
+        std::atomic<int> link_fallback_snr_x10_{0};      // q_words mean SNR, dB x10
+        std::atomic<int> link_fallback_mcs_label_{-99};  // q_words newest MCS label
+        std::atomic<uint64_t> link_fallback_snr_ms_{0}; // producer stamp (now_ms) of last SNR/label update
         int air_link_profile() const {
             return radio_fw.load() == 1 ? link_profile.load() : 1;
         }
