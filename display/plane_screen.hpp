@@ -57,7 +57,6 @@ class PlaneScreen : public hal::FrameSink {
     // Estimator (Ar9311Screen only): 0 CURRENT (today's stack),
     // 1 LSQ-4S (4 s least squares over camera timestamps).
     // Applies live; other screens ignore it.
-    virtual void set_estimator_mode(int) {}
     // Pipeline config change (Ar9311Screen only, run 39): a menu
     // toggle that steps the ready-cap pipeline delay - 1 video
     // mode, 2 Codec Clock, 3 Strips, 4 Early Strip, 5 Bitrate

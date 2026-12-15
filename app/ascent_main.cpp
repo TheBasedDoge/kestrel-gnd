@@ -420,8 +420,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
            printf("display: late target stored %d%% - session-only gated arm, rewritten OFF loud (run 90)\n",stored);}}
         receiver.screen->set_late_target_pct(0);
         // Estimator: CURRENT only (LSQ deleted run 87).
-        if(settings.get(display::setting::estimator_mode)!=0){settings.set(display::setting::estimator_mode,0);settings.flush();printf("display: estimator LSQ stored - deleted, rewritten CURRENT (run 87)\n");}
-        receiver.screen->set_estimator_mode(0);
+        // estimator_mode key scrubbed above; CURRENT is the only estimator.
         // Tear Fallback (saved setting, default ON = today):
         // OFF never suspends racing into whole-picture timing.
         receiver.screen->set_tear_fallback(settings.get(display::setting::tear_fallback) != 0);
@@ -712,9 +711,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                     ? "Fast settle SCHED pinned - scheduled acquisition, 45 s long-fit TRACK update 5 s"
                     : "Fast settle SCHED pinned - STANDARD/FAST deleted as live choices (run96), stored SCHED");
             }
-            if(id=="slack_floor" || id=="span_target" || id=="phase_auto") {
-                return std::string("Deleted: Slack Floor walk/tick gone run98, constant 6.0 ms base, Span/AUTO pricing gone");
-            }
             if(id=="late_target") {
                 if(value != 0 && value != 1 && value != 2 && value != 5)
                     throw std::runtime_error("Late target is OFF, 1%, 2% or 5% (run 90 gated, session-only)");
@@ -728,6 +724,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 // Run99: toast claims RUNNING only after verifying
                 // the controller actually consumed the command.
                 const int running = receiver.screen->late_target_pct();
+                session_late_pct = running;
                 if (running != value)
                     return std::string("Late target COMMANDED ") +
                         std::to_string(value) + "% != RUNNING " +
@@ -749,11 +746,6 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 return std::string("Phase target (bench, session-only) ") +
                     (value > 0 ? "+" : "") + std::to_string(value) +
                     " ms - resets to 0 at power cycle; extremes are escape-zone/non-settling";
-            }
-            if(id=="estimator") {
-                settings.set(display::setting::estimator_mode,0); settings.flush();
-                receiver.screen->set_estimator_mode(0);
-                return std::string("Estimator CURRENT - LSQ shadow-only, log comparison only");
             }
             if(id=="tear_fallback") {
                 const bool on = value != 0;

@@ -65,10 +65,10 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // Ours: the cap on the video link's bandwidth, MHz (20
                 // or 40), sky cmd 0x41 - kestrel-air only. 0x30F.
                 CAM_MAX_BW,
-                // Ours: the air unit's flight logs on or off (HUD >
-                // Debug Info), sky cmd 0x42 - kestrel-air only. Not a
-                // menu command id (0x310 up are the RF controls).
-                CAM_AIR_LOGS,
+                // Reserved in place: air logs deleted run99.
+                // CamField ordinals are positional, so this slot
+                // stays; sky cmd 0x42 is a reserved wire code.
+                CAM_AIR_LOGS_RESERVED,
                 // Ours, not menu ids either: AUTO in a known country
                 // (region_auto_apply). The air unit's work channel
                 // list, sky cmd 0x29 (region_q_lists_, the value its
@@ -278,7 +278,6 @@ inline bool operator!=(const State& a, const State& b) { return !(a == b); }
 // in order, and saves what is a setting). The radio carries them out on its
 // own thread (radio::Link::apply), in order, so its settings have one writer.
 namespace cmd {
-struct AirLogs { bool on; };
 struct CameraSetting { int field; int value; };           // CamField
 struct RfControl { int field; int value; int fixed_mhz; };   // RfField; fixed_mhz: RF_CHAN's, else -1
 struct MaxBitrate { int kbps; };
@@ -319,7 +318,7 @@ struct Bind {};
 struct RegionChanged {};
 struct ScanScreen { bool open; };     // the channel-scan screen: scan fast while open
 }  // namespace cmd
-using Command = std::variant<cmd::AirLogs, cmd::CameraSetting, cmd::RfControl,
+using Command = std::variant<cmd::CameraSetting, cmd::RfControl,
                              cmd::MaxBitrate, cmd::MaxBandwidth, cmd::Firmware, cmd::FrameMode,
                              cmd::MaxMcs, cmd::Steady, cmd::ChannelHop, cmd::VideoMode, cmd::Bind,
                              cmd::RegionChanged, cmd::ScanScreen, cmd::MaxExposure, cmd::Strips,

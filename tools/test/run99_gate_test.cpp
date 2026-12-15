@@ -136,9 +136,8 @@ int main() {
         LatePending menu;
         LateTarget screen;
         menu.command(2);  // commanded, never consumed (run90/91 shape)
-        // Pending not yet consumed is not a judged mismatch yet;
-        // simulate the consumer dropping it: mirror stale.
-        menu.pending.store(-1);
+        // Pending stays set: the consumer never ran. Judged
+        // seconds must count this, not require pending clear.
         CHECK(!menu.note_judged_second(screen), "1 judged s: no block");
         CHECK(!menu.note_judged_second(screen), "2 judged s: no block");
         CHECK(menu.note_judged_second(screen),

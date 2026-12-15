@@ -137,7 +137,6 @@ Ticket EncoderPart::set_race_mode(int mode) {
 Ticket AirRadioPart::set_tx_power(int mw) { return ticket(m_.post(cmd::RfControl{RF_TX_POWER, mw, -1}), mw); }
 
 Ticket UnitPart::set_standby(bool on) { return ticket(m_.post(cmd::CameraSetting{CAM_STANDBY, on ? 1 : 0}), on); }
-Ticket UnitPart::set_logs(bool on) { return ticket(m_.post(cmd::AirLogs{on}), on); }
 
 Ticket GroundRadioPart::set_firmware(int firmware) {
     const CommandMsg m = m_.post(cmd::Firmware{firmware});

@@ -101,7 +101,6 @@ class UnitPart final : public detail::Held<air::Unit> {
 public:
     using Held::Held;
     Ticket set_standby(bool on) override;
-    Ticket set_logs(bool on) override;
 };
 
 class GroundRadioPart final : public detail::Held<gnd::Radio> {

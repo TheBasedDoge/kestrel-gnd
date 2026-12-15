@@ -110,10 +110,8 @@ Ar8030Link::~Ar8030Link() { disconnect_bb(); }
 // loads with restarts it here.
 void Ar8030Link::apply(const radio::Command& c) {
     using namespace radio;
-    static_assert(std::variant_size_v<Command> == 40, "a new command: carry it out here (and save it in Model::save if it is a setting)");
-    if (const auto* a = std::get_if<cmd::AirLogs>(&c)) {
-        (void)a;
-    } else if (const auto* a = std::get_if<cmd::CameraSetting>(&c)) {
+    static_assert(std::variant_size_v<Command> == 39, "a new command: carry it out here (and save it in Model::save if it is a setting)");
+    if (const auto* a = std::get_if<cmd::CameraSetting>(&c)) {
         request_setting(a->field, a->value);
     } else if (const auto* a = std::get_if<cmd::RfControl>(&c)) {
         // A channel picked on the channel page is FIXED from here on

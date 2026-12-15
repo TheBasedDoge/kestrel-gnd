@@ -11,6 +11,8 @@ get_filename_component(SRC "${SRC}" ABSOLUTE)
 # code paths, and are skipped).
 set(forbidden
     "air_logs"
+    "AirLogs"
+    "set_logs"
     "trap_grace"
     "kMaxClampTicks"
     "kMaxFreezeCycles"
@@ -20,6 +22,10 @@ set(forbidden
     "kestrel-beamrace"
     "kestrel-screenlock"
     "cam_lock_control"
+    "cam_lock"
+    "set_camera_lock"
+    "estimator_mode"
+    "set_estimator_mode"
     "\"cam_lock\""
     "\"commit_lead\""
     "span_target_us"
@@ -48,7 +54,7 @@ set(allow_line_regexes
     "int (phase_auto|span_target|front_phase) = 0"
     "count\\(s\\.(phase_auto|span_target|front_phase)"
     "Setting<int> (span_target|phase_auto|front_phase|slack_floor_us)"
-    "slack_floor|span_target|phase_auto")
+    "estimator_mode.,.ar8030_binning_filter")
 
 file(GLOB_RECURSE sources RELATIVE "${SRC}"
     "${SRC}/app/*.cpp" "${SRC}/app/*.hpp"

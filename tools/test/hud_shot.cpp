@@ -135,7 +135,6 @@ struct FakeAirRadio : Fake<air::Radio> {
 };
 struct FakeUnit : Fake<air::Unit> {
     Ticket set_standby(bool on) override { return ask(on); }
-    Ticket set_logs(bool on) override { return ask(on); }
 };
 struct FakeFc : air::Fc {
     std::deque<air::FcChunk> q;

@@ -303,16 +303,20 @@ struct LatePending {
     // is also checked against the controller itself, not just
     // commanded-vs-mirror.
     bool note_judged_second(const LateTarget& lt) {
-        const bool mismatch = pending.load() < 0 &&
-            (commanded.load() != running.load() ||
-             running.load() != lt.mode_pct());
+        // Pending still set at a judged second means the
+        // consumer never ran (run90/91 shape): that counts.
+        // The tick consumes before noting, so a landed command
+        // has pending clear and commanded == running here.
+        const bool mismatch =
+            commanded.load() != running.load() ||
+            running.load() != lt.mode_pct();
         if (!mismatch) { mismatch_s_.store(0); return false; }
         return mismatch_s_.fetch_add(1) + 1 > 2;
     }
     unsigned mismatch_s() const { return mismatch_s_.load(); }
     bool wiring_fault(const LateTarget& lt) const {
         return mismatch_s_.load() > 2 ||
-            (pending.load() < 0 && running.load() != lt.mode_pct());
+            running.load() != lt.mode_pct();
     }
   private:
     std::atomic<unsigned> mismatch_s_{0};

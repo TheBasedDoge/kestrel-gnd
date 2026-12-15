@@ -24,7 +24,6 @@ struct Encoder : Fake<air::Encoder,air::EncoderState> { Ticket set_max_bitrate(i
 struct Air : Fake<air::Radio,air::RadioState> { bool take_resend(air::Resend&) override {return false;} uint64_t resends_dropped() const override {return 0;} Ticket set_tx_power(int v) override { return request(v); } };
 struct Unit : Fake<air::Unit,air::UnitState> {
     Ticket set_standby(bool v) override { return request(v); }
-    Ticket set_logs(bool v) override { return request(v); }
 };
 struct Ground : Fake<gnd::Radio,gnd::RadioState> {
     Ticket set_firmware(int v) override {return request(v);}

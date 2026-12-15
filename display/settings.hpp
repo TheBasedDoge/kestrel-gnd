@@ -121,7 +121,6 @@ inline constexpr Setting<int> front_phase{"front_phase", 0};
 // Estimator: CURRENT only. LSQ-4S deleted run 87 (actuation,
 // shadow and SCHED-base reseed); key kept so old settings files
 // load, stored non-zero loudly rewritten 0 at startup.
-inline constexpr Setting<int> estimator_mode{"estimator_mode", 0};
 // Tear Fallback (DISPLAY > ADVANCED, run 32): the degraded
 // fallback that suspends beam racing into whole-picture timing
 // for the hold after 2 consecutive bad seconds (severe tears

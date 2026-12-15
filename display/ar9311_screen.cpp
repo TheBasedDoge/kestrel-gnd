@@ -820,6 +820,7 @@ class Ar9311Screen final : public PlaneScreen {
                        source_.c_str(), ppm, clock_lock_.trim_ppm());
             } else {
                 clock_lock_.reset();
+                live_target_applied_ = -1;  // reset lock: no phantom target step
                 if (settle_mode_.load() == 2) clock_lock_.seed_baseline_rate();
                 printf("screen lock: air unit %s, camera rate not known yet (baseline prior -210/60)\n", source_.c_str());
             }
@@ -1530,15 +1531,18 @@ class Ar9311Screen final : public PlaneScreen {
                     // resume never actuates on transient data.
                     // Holding freezes/ages window, never segments:
                     // disturbance refill cost deleted (open audit).
+                    const int late_prev_state = late_prev_state_;
                     late_prev_state_ = int(lout.state);
                     // Target step noted at composition next judged second (run99 choke point).
                     late_offset_us_.store(late_target_.offset_us());
                     if (lout.disarm) {
-                        late_pending_.note_disarm();
+                        std::lock_guard<std::mutex> lk(late_mu_);
+                        if (late_pending_.pending.load() < 0)
+                            late_pending_.note_disarm();
                         printf("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
                                lout.hold_reason);
-                    } else if (false) {
-                    } else if (lout.clamp_hit) {
+                    } else if (lout.clamp_hit &&
+                               late_prev_state != int(display::LateTarget::State::Clamped)) {
                         printf("display: late target CLAMP hit offset %+.0f us hits %u (run 90)\n",
                                lout.offset_us, late_target_.clamp_hits());
                     }
@@ -2171,6 +2175,10 @@ class Ar9311Screen final : public PlaneScreen {
         const bool on = mode != 0;
         const bool tear = mode == 2;
         if (on == beam_race_ && tear == beam_tear_) return;
+        if (beam_tear_ && !tear && phase_target_ms_.load() != 0) {
+            const int was = phase_target_ms_.exchange(0);
+            printf("display: manual Phase %+d ms auto-zeroed leaving TEAR (bench dial containment)\n", was);
+        }
         beam_degraded_.store(false);
         degrade_mode_changed_.store(true);  // tick: grace + count reset
         beam_race_ = on;
@@ -2246,9 +2254,6 @@ class Ar9311Screen final : public PlaneScreen {
     }
     // Estimator: CURRENT only (LSQ deleted run 87); the menu
     // row is pruned, stored values rewritten by ascent_main.
-    void set_estimator_mode(int) override {
-        printf("display: estimator CURRENT (LSQ deleted run 87, one phase owner)\n");
-    }
     // Pipeline config change (run 39): menu thread stores the
     // code, the tick resets the fits before feeding that
     // second's straddling samples (see lsq_config_pending_).
