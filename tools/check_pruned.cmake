@@ -249,7 +249,7 @@ list(SORT sources)
 set(hits 0)
 set(scanned 0)
 foreach(f IN LISTS sources)
-    if(f MATCHES "^third_party/" OR f MATCHES "^\\.git/" OR
+    if(f MATCHES "^third_party/" OR f MATCHES "^\\.git/" OR f MATCHES "^build[^/]*/" OR
        f MATCHES "^tools/test/pruned_fixture/" OR
        f STREQUAL "tools/check_pruned.cmake")
         continue()
