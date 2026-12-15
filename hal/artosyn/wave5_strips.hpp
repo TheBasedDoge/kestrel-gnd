@@ -184,6 +184,7 @@ private:
     bool slot_free(const Slot& s) const { return s.pic < 0 && !s.queued && !s.hold_mask && s.owner && s.owner.use_count() == 1; }
     void wake();
     void log_stats();
+    void disarm_hold_timer();  // run thread: cancel + drain timerfd
 
     const VideoCodec codec_;
     const std::string device_;
@@ -234,8 +235,21 @@ private:
     double hold_phase_min_us_[kMax] = {1e18, 1e18, 1e18, 1e18};
     unsigned long hold_displaced_ = 0, hold_early_ = 0,
                   hold_refused_next_ = 0, hold_expired_ = 0,
-                  hold_refused_stale_ = 0, hold_blocked_ = 0;
+                  hold_refused_stale_ = 0, hold_blocked_ = 0,
+                  hold_refused_late_ = 0, hold_refused_toggle_ = 0,
+                  hold_releases_ = 0, hold_release_late_ = 0;
+    // e0 over decided hold queries (run106): excursion/late
+    // distribution against the assigned refresh.
+    double hold_e0_sum_ = 0, hold_e0_min_ = 1e18, hold_e0_max_ = -1e18;
+    unsigned long hold_e0_n_ = 0;
     uint64_t hold_late_max_us_ = 0, hold_deadline_joiner_us_ = 0;
+    // Microsecond release timer (run106, hal/tear_hold.hpp):
+    // timerfd in the run loop's poll set, armed abstime at the
+    // nearest hold release, disarmed when none/due. Run thread
+    // only; -1 = creation failed, poll timeout shrinks instead.
+    int hold_timer_fd_ = -1;
+    uint64_t hold_timer_armed_us_ = 0;  // abstime armed, 0 = disarmed
+    unsigned long hold_timer_wakes_ = 0;
     int64_t hold_blocked_pic_ = -1;
     uint64_t last_reap_ewma_us_ = 0;  // measured last-strip flight->reap
     int64_t hold_pic_ = -1;  // picture with held strips pending

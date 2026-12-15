@@ -350,13 +350,21 @@ class Ar9311Screen final : public PlaneScreen {
     // the mode-change log line and beam state reads tear-front.
     std::weak_ptr<void> front_owner_;  // under mutex_
     std::atomic<uint64_t> front_shown_{0};
-    // One-strip hold snapshot (run105): last real flip vblank +
-    // trim-derived period, published by the screen thread on
-    // flip, read by the strips thread in tear_hold(). Same
-    // anchor margin judging uses; stale >1 s fail-opens both.
+    // Per-strip hold snapshot (run105/106): last real flip
+    // vblank + trim-derived period, published by the screen
+    // thread on flip, read by the strips thread in tear_hold().
+    // Same anchor margin judging uses; stale >1 s fail-opens
+    // both. expected_margin_us_ is the assigned-refresh
+    // expectation (hal/tear_hold.hpp): effective beam target +
+    // commit lead, published at the tick's target composition
+    // and initialised to base+lead. tear_hold_on_ is the
+    // toggle's consumer state (menu thread writes).
     std::atomic<double> vblank_anchor_us_{0};
     bool reseed_flip_ = false;  // run thread: force a flip to re-anchor
     std::atomic<double> period_snapshot_us_{0};
+    std::atomic<double> expected_margin_us_{
+        display::kBaseBeamTargetUs + double(display::kCommitLeadDefaultUs)};
+    std::atomic<bool> tear_hold_on_{true};
     double front_tick_vblank_ = 0;  // run thread: predicted tick owed (no flips in front mode)
     // Degraded mode: when torn or refused pictures exceed the rolling 1 s
     // budget (see clock_lock_tick), racing is suspended for 30 s and the
@@ -1012,6 +1020,14 @@ class Ar9311Screen final : public PlaneScreen {
                       display::kBaseBeamTargetUs, front, phase_ms);
             if (eff != clock_lock_.beam_target_us())
                 clock_lock_.set_beam_target_us(eff);
+            // Tear-hold expectation (run106): slack is measured
+            // to vblank-lead, so an on-target picture has
+            // V* - strip0_done = eff + lead. Published here, at
+            // the one composition of eff (base + Phase dial
+            // clamped / Late offset clamped), never hardcoded
+            // in the decision.
+            expected_margin_us_.store(
+                eff + double(display::kCommitLeadDefaultUs));
             // Run99 target-step choke point: note eff-prev_eff
             // for the LIVE target (beam eff while racing, slack
             // target otherwise) here, where it actually moves,
@@ -2380,6 +2396,20 @@ class Ar9311Screen final : public PlaneScreen {
                on ? "2 bad seconds suspend racing into whole-picture timing for the hold, live within 1 s"
                   : "racing never suspends, however deep the severe tears; counting/logging continue, live within 1 s");
     }
+    // Tear Hold toggle (run106): consumer state only - the
+    // setting/menu live in ascent_main. Commanded and running
+    // on one line so a silent never-engages is readable; the
+    // strips joiner reads the same atomic through
+    // tear_hold_enabled() and the decision's refused_toggle.
+    void set_tear_hold(bool on) override {
+        tear_hold_on_.store(on);
+        printf("display: tear hold commanded %s RUNNING %s\n",
+               on ? "on" : "off",
+               tear_hold_on_.load() ? "on" : "off");
+    }
+    bool tear_hold_enabled() const override {
+        return tear_hold_on_.load();
+    }
     // OSD Overlay: silent here - ascent_main prints the setting
     // change; the menu forcing the plane back on is not a
     // setting change and must not spam the log. The screen-lock
@@ -2464,10 +2494,17 @@ class Ar9311Screen final : public PlaneScreen {
         std::lock_guard<std::mutex> lock(mutex_);
         return front_tear() ? front_owner_ : std::weak_ptr<void>{};
     }
-    // One-strip hold (run105): screen owns vblank/period/geometry,
-    // joiner owns packet/slot/eta; decision is the pure function.
+    // Per-strip hold (run105/106): screen owns anchor/period/
+    // geometry/expected margin, joiner owns packet/slot/eta/
+    // expected offset; decision is the pure function, which
+    // picks the assigned refresh V* on the anchor grid itself.
     hal::TearHoldDecision tear_hold(const hal::TearHoldQuery& q) const override {
         if (!front_tear()) return {};
+        if (!tear_hold_on_.load()) {
+            hal::TearHoldDecision d;
+            d.refused_toggle = true;
+            return d;
+        }
         const double anchor = vblank_anchor_us_.load();
         const double period = period_snapshot_us_.load();
         if (!anchor || !(period > 0) || !vtotal_ ||
@@ -2475,14 +2512,18 @@ class Ar9311Screen final : public PlaneScreen {
             // Eligible shape but the flip anchor fossilised in
             // TEAR (no flips, UI commits only): counted loud in
             // the joiner log, never a silent never-engages.
+            // Freshness is judged here as before; the decision
+            // gets the anchor itself, not next-vblank-after-now.
             hal::TearHoldDecision d;
             d.refused_stale_anchor = true;
             return d;
         }
-        const double v = display::next_vblank_period_us(anchor, period,
-                                                        q.now_us);
-        return hal::tear_hold_decide(q, v, period, period / double(vtotal_),
-                                     uint32_t(height_), true);
+        hal::TearHoldQuery qq = q;
+        qq.expected_margin_us = expected_margin_us_.load();
+        return hal::tear_hold_decide(qq, anchor, period,
+                                     period / double(vtotal_),
+                                     uint32_t(height_), true,
+                                     tear_hold_on_.load());
     }
     uint64_t presented() const override { return presented_.load(); }
     uint64_t overlay_presented() const override { return ui_updates_.load(); }

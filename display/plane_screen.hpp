@@ -76,6 +76,12 @@ class PlaneScreen : public hal::FrameSink {
     // severe/torn counting continues. Applies live; other
     // screens ignore it.
     virtual void set_tear_fallback(bool) {}
+    // Tear Hold (Ar9311Screen only, run106): ON (default) holds
+    // strips of a too-early TEAR picture to its assigned
+    // refresh (hal/tear_hold.hpp); OFF feeds every strip as it
+    // comes and releases any hold in flight. Applies live;
+    // other screens ignore it.
+    virtual void set_tear_hold(bool) {}
     // OSD Overlay (Ar9311Screen only, run 69): ON (default) is
     // today; OFF commits the ARGB overlay plane fb=0, pricing
     // its scanout read + blend (display/osd_overlay.hpp). The

@@ -12,6 +12,8 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 #include "base/ltrace.hpp"
 #include "hal/codec_clock_state.hpp"
@@ -289,7 +291,24 @@ void Wave5Strips::close_dev(Dev& d) {
     d = Dev();
 }
 
+// Cancel the release timer and drain any pending expiration:
+// teardown/drop/quit must not leave it armed against slots that
+// are gone. Run thread only (every teardown caller is).
+void Wave5Strips::disarm_hold_timer() {
+    if (hold_timer_fd_ < 0) return;
+    if (hold_timer_armed_us_) {
+        itimerspec its{};
+        timerfd_settime(hold_timer_fd_, 0, &its, nullptr);
+        hold_timer_armed_us_ = 0;
+    }
+    uint64_t expirations;
+    if (read(hold_timer_fd_, &expirations, sizeof(expirations)) < 0) {
+        /* none pending */
+    }
+}
+
 void Wave5Strips::teardown(bool for_good, bool exiting) {
+    disarm_hold_timer();
     for (Dev& d : dev_) close_dev(d);
     // The screen lets go of the pictures from these buffers first (a picture
     // it shows holds its buffer), then the buffers go.
@@ -776,12 +795,14 @@ bool Wave5Strips::exact_feed(int k) {
         return false;
     }
     d.waiting = -1;
-    // Per-strip hold (run105, hal/tear_hold.hpp): strip k>=1 of a
-    // front-buffer picture that would show rows in the current
-    // refresh is held at feed until vblank, independently per
-    // strip; packet stays queue front, queued bit reserves slot.
-    // Release early - feed now - if the next picture's strip k
-    // queues behind it, TEAR stops live, or picture given up.
+    // Per-strip hold (run105/106, hal/tear_hold.hpp): strip k>=1
+    // of a too-early front-buffer picture that would show rows
+    // in the previous refresh is held at feed until its assigned
+    // refresh V*, independently per strip; packet stays queue
+    // front, queued bit reserves slot. Release early - feed
+    // now - if the next picture's strip k queues behind it,
+    // TEAR stops live, the hold toggle goes off, or picture
+    // given up.
     const uint64_t eta_us = 3600 + (dev_[k].coded > 264
                                         ? (dev_[k].coded - 264) * 6 : 0);
     if (k >= 1 && n_ >= 2 && slot_[s].pic == pts) {
@@ -794,11 +815,18 @@ bool Wave5Strips::exact_feed(int k) {
                 queued_packets = in_[k].packets.size();
             }
             if (now < sl.hold_release_us[k] && queued_packets <= 1 &&
-                !sl.given_up && out_->front_tear())
-                return false;  // still held; run() polls to release
+                !sl.given_up && out_->front_tear() &&
+                out_->tear_hold_enabled())
+                return false;  // still held; timerfd wakes at release
             if (now < sl.hold_release_us[k]) hold_early_++;
-            else if (now - sl.hold_release_us[k] > hold_late_max_us_)
-                hold_late_max_us_ = now - sl.hold_release_us[k];
+            else {
+                hold_releases_++;
+                if (now > sl.hold_release_us[k]) {
+                    hold_release_late_++;
+                    if (now - sl.hold_release_us[k] > hold_late_max_us_)
+                        hold_late_max_us_ = now - sl.hold_release_us[k];
+                }
+            }
             if (k == n_ - 1)
                 sl.hold_us = now > sl.hold_since_us[k]
                                  ? now - sl.hold_since_us[k] : 0;
@@ -821,6 +849,13 @@ bool Wave5Strips::exact_feed(int k) {
             q.front_slot = !front.expired() && sl.owner &&
                            !sl.owner.owner_before(front) &&
                            !front.owner_before(sl.owner);
+            // Expected strip0->k done offset from the span EWMA
+            // (0 = unknown before span samples); expected margin
+            // is the screen's, filled in tear_hold().
+            q.expected_offset_us =
+                span_samples_ && n_ > 1
+                    ? double(k) * double(span_ewma_us_) / double(n_ - 1)
+                    : 0;
             // Next picture's strip k already queueing behind:
             // fail open this strip independently.
             bool next_queued = false;
@@ -830,6 +865,14 @@ bool Wave5Strips::exact_feed(int k) {
             }
             const TearHoldDecision hd = out_->tear_hold(q);
             if (hd.refused_stale_anchor) hold_refused_stale_++;
+            if (hd.refused_late) hold_refused_late_++;
+            if (hd.refused_toggle) hold_refused_toggle_++;
+            if (hd.period_us > 0) {  // e0 was computed
+                hold_e0_sum_ += hd.e0_us;
+                if (hd.e0_us < hold_e0_min_) hold_e0_min_ = hd.e0_us;
+                if (hd.e0_us > hold_e0_max_) hold_e0_max_ = hd.e0_us;
+                hold_e0_n_++;
+            }
             if (hd.release_us && next_queued) hold_refused_next_++;
             if (hd.release_us && !next_queued) {
                 hold_pic_ = pts;
@@ -1315,27 +1358,37 @@ void Wave5Strips::log_stats() {
         unsigned long holds = 0;
         for (int k = 0; k < kMax; k++) holds += hold_count_[k];
         if (holds || hold_displaced_ || hold_early_ || hold_refused_next_ ||
-            hold_expired_ || hold_refused_stale_ || hold_blocked_) {
+            hold_expired_ || hold_refused_stale_ || hold_blocked_ ||
+            hold_refused_late_ || hold_refused_toggle_ || hold_e0_n_) {
             auto phase_ms = [&](int k) {
                 return hold_phase_min_us_[k] > 1e17
                            ? 0.0 : hold_phase_min_us_[k] / 1000.0;
             };
-            printf("strips: tear hold per strip s1 %lu s2 %lu s3 %lu held to vblank "
-                   "(split mean %.2f ms, held phase min %.2f/%.2f/%.2f ms), "
+            printf("strips: tear hold %s per strip s1 %lu s2 %lu s3 %lu held to assigned vblank "
+                   "(split mean %.2f ms, held phase min %.2f/%.2f/%.2f ms, "
+                   "e0 mean/min/max %+.2f/%+.2f/%+.2f ms n=%lu), "
                    "%lu displaced, %lu blocked, %lu early releases, "
-                   "refused next/stale %lu/%lu, %lu expired, "
-                   "release late max %.2f ms, last-strip reap %.2f ms\n",
+                   "refused next/stale/late/toggle %lu/%lu/%lu/%lu, %lu expired, "
+                   "%lu releases %lu late max %lu us, last-strip reap %.2f ms\n",
+                   out_->tear_hold_enabled() ? "on" : "off",
                    hold_count_[1], hold_count_[2], hold_count_[3],
                    holds ? hold_split_sum_ / holds / 1000.0 : 0.0,
                    phase_ms(1), phase_ms(2), phase_ms(3),
+                   hold_e0_n_ ? hold_e0_sum_ / hold_e0_n_ / 1000.0 : 0.0,
+                   hold_e0_n_ ? hold_e0_min_ / 1000.0 : 0.0,
+                   hold_e0_n_ ? hold_e0_max_ / 1000.0 : 0.0,
+                   hold_e0_n_,
                    hold_displaced_, hold_blocked_, hold_early_,
-                   hold_refused_next_, hold_refused_stale_, hold_expired_,
-                   hold_late_max_us_ / 1000.0,
+                   hold_refused_next_, hold_refused_stale_,
+                   hold_refused_late_, hold_refused_toggle_,
+                   hold_expired_, hold_releases_, hold_release_late_,
+                   (unsigned long)hold_late_max_us_,
                    last_reap_ewma_us_ / 1000.0);
         }
     }
     if (loops_ > 100000) {   // ~4 a strip is the norm (2400 at 2 strips): flag a busy loop
-        printf("strips: busy - %lu loops in 5 s; woken by packets %lu", loops_, woke_[0]);
+        printf("strips: busy - %lu loops in 5 s; woken by packets %lu, hold timer %lu",
+               loops_, woke_[0], hold_timer_wakes_);
         for (int k = 0; k < n_; k++) printf(", strip %d's decoder %lu (events 0x%x)", k, woke_[k + 1], woke_ev_[k + 1]);
         printf("\n");
     }
@@ -1386,6 +1439,7 @@ void Wave5Strips::log_stats() {
     defer_centre_clean_.clear();
     for (auto& r : reap_) r.clear();
     loops_ = 0;
+    hold_timer_wakes_ = 0;
     for (auto& w : woke_) w = 0;
     for (auto& e : woke_ev_) e = 0;
     joined_ = incomplete_ = waits_ = errors_ = decodes_ = 0;
@@ -1395,6 +1449,12 @@ void Wave5Strips::log_stats() {
     }
     hold_displaced_ = hold_early_ = hold_blocked_ = 0;
     hold_refused_next_ = hold_expired_ = hold_refused_stale_ = 0;
+    hold_refused_late_ = hold_refused_toggle_ = 0;
+    hold_releases_ = hold_release_late_ = 0;
+    hold_e0_sum_ = 0;
+    hold_e0_min_ = 1e18;
+    hold_e0_max_ = -1e18;
+    hold_e0_n_ = 0;
     hold_late_max_us_ = 0;
     hold_split_sum_ = 0;
     incomplete_slot_ = incomplete_error_ = incomplete_retire_ = incomplete_dropped_ = 0;
@@ -1404,6 +1464,15 @@ void Wave5Strips::log_stats() {
 
 void Wave5Strips::run() {
     pthread_setname_np(pthread_self(), "strips");
+    // Microsecond hold-release timer (run106): joins the poll
+    // set below. Creation failure is loud once and the poll
+    // timeout shrinks to the release instead (ms granularity).
+    hold_timer_fd_ = timerfd_create(CLOCK_MONOTONIC,
+                                    TFD_NONBLOCK | TFD_CLOEXEC);
+    if (hold_timer_fd_ < 0)
+        fprintf(stderr, "strips: timerfd_create: %s - hold releases "
+                        "fall back to the poll timeout\n",
+                strerror(errno));
     for (;;) {
         bool quit, stop, dropped, any = false;
         int n, ov;
@@ -1429,13 +1498,19 @@ void Wave5Strips::run() {
             for (In& in : in_) in.packets.clear();
             continue;
         }
-        if (dropped)
+        if (dropped) {
+            // Held strips early-release in exact_feed below (or
+            // on the next decoder wake); the timer must not stay
+            // armed against a dropped picture. A hold created
+            // later this pass rearms at the poll.
+            disarm_hold_timer();
             for (Slot& s : slot_) {
                 if (s.pic < 0) continue;
                 if (!s.given_up) { incomplete_++; incomplete_dropped_++; }
                 s.given_up = true;
                 if (!s.queued) s.pic = -1;
             }
+        }
         if (!active_) {
             if (any && n >= 2 && now >= retry_after_us_) {
                 begin();
@@ -1550,7 +1625,7 @@ void Wave5Strips::run() {
         // usual state, and polling it spun this thread at a whole core,
         // starving the radio's reads (lost video). Only decoders holding a
         // buffer are polled; the rest wait for a packet's wake or the timeout.
-        pollfd pf[kMax + 1];
+        pollfd pf[kMax + 2];
         int cnt = 0;
         pf[cnt++] = {wake_fd_, POLLIN, 0};
         for (int k = 0; k < n_; k++) {
@@ -1565,22 +1640,60 @@ void Wave5Strips::run() {
                                 !(k >= 1 && s.hold_release_us[k]));
             if (held || !d.exact) pf[cnt++] = {d.fd, short(POLLIN | POLLPRI), 0};
         }
-        int who[kMax + 1] = {0};
+        int who[kMax + 2];
+        for (int i = 0; i < kMax + 2; i++) who[i] = 0;
         for (int i = 1, k = 0; k < n_; k++)
             if (i < cnt && pf[i].fd == dev_[k].fd) who[i++] = k + 1;
+        const int normal_ms = cnt > 1 ? 5 : 2;
         uint64_t hold_release = 0;
         for (const Slot& s : slot_)
             for (int k = 1; k < kMax; k++)
                 if (s.hold_release_us[k] &&
                     (!hold_release || s.hold_release_us[k] < hold_release))
                     hold_release = s.hold_release_us[k];
-        poll(pf, cnt,
-             tear_hold_poll_ms(get_time_us(), hold_release, cnt > 1 ? 5 : 2));
+        // Arm the timerfd at the nearest release (us precision;
+        // the ms poll timeout alone released up to ~1 ms late).
+        // Due/no release disarms: exact_feed feeds a due strip
+        // next pass, and if its decoder cannot take it yet,
+        // decoder events + the normal timeout bound the wait.
+        const uint64_t poll_now = get_time_us();
+        const TearHoldTimer tm = tear_hold_timer(poll_now, hold_release);
+        int timeout_ms = normal_ms;
+        if (hold_timer_fd_ >= 0) {
+            if (tm.arm && hold_timer_armed_us_ != tm.abstime_us) {
+                itimerspec its{};
+                its.it_value.tv_sec = time_t(tm.abstime_us / 1000000);
+                its.it_value.tv_nsec = long(tm.abstime_us % 1000000) * 1000;
+                if (timerfd_settime(hold_timer_fd_, TFD_TIMER_ABSTIME,
+                                    &its, nullptr) == 0)
+                    hold_timer_armed_us_ = tm.abstime_us;
+                else
+                    hold_timer_armed_us_ = 0;  // retry next pass
+            } else if (!tm.arm && hold_timer_armed_us_) {
+                disarm_hold_timer();
+            }
+            pf[cnt] = {hold_timer_fd_, POLLIN, 0};
+            who[cnt] = -1;  // timer wake, counted apart below
+            cnt++;
+        } else if (hold_release) {
+            // No timerfd: shrink the poll timeout to the release
+            // (ceil ms, floor 1 - due wakes next pass, no spin).
+            const uint64_t ms = tm.due ? 1
+                : (hold_release - poll_now + 999) / 1000;
+            if (ms < uint64_t(timeout_ms)) timeout_ms = int(ms);
+        }
+        poll(pf, cnt, timeout_ms);
         ++loops_;
         for (int i = 0; i < cnt; i++)
-            if (pf[i].revents) { ++woke_[who[i]]; woke_ev_[who[i]] |= pf[i].revents; }
+            if (pf[i].revents) {
+                if (who[i] < 0) ++hold_timer_wakes_;
+                else { ++woke_[who[i]]; woke_ev_[who[i]] |= pf[i].revents; }
+            }
         uint64_t v;
         if (read(wake_fd_, &v, sizeof(v)) < 0) { /* not woken */ }
+        if (hold_timer_fd_ >= 0 &&
+            read(hold_timer_fd_, &v, sizeof(v)) > 0)
+            hold_timer_armed_us_ = 0;  // fired; rearm next pass
         for (int k = 0; k < n_; k++)
             if (dev_[k].fd >= 0) service(k);
         for (int k = 0; k < n_; k++)
@@ -1589,7 +1702,11 @@ void Wave5Strips::run() {
             if (s.given_up && s.pic >= 0 && !s.queued) s.pic = -1;
         log_stats();
     }
-    teardown(true, true);
+    teardown(true, true);  // disarms the hold timer
+    if (hold_timer_fd_ >= 0) {
+        close(hold_timer_fd_);
+        hold_timer_fd_ = -1;
+    }
 }
 
 }  // namespace hal
