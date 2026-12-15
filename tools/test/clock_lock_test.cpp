@@ -1211,9 +1211,13 @@ int main() {
           q.note_target_step(-2000); q.set_beam_target_us(6000);
           q.update(61, 7500, 16667, true, 2, false);  // credit -1500
           q.note_target_step(2000); q.set_beam_target_us(8000);
-          q.update(62, 8000, 16667, true, 2, false);  // +500 explained
+          // Unqualified: consumption deferred, so the second
+          // net-zero conversion runs with stored credit present
+          // (qualified seconds would consume instead and never
+          // exercise the conversion - re-review 2).
+          q.update(62, 8000, 16667, false, 2, false);  // +500 explained
           q.note_target_step(-2000); q.set_beam_target_us(6000);
-          q.update(63, 8000, 16667, true, 2, false);  // credit -2000
+          q.update(63, 8000, 16667, false, 2, false);  // credit -2000
           q.update(64, 6000, 16667, true, 2, false);  // return -2000
           CHECK(q.jump_count() == 0 && q.late_segment_count() == 0 &&
                 q.last_innov_sample().explained_us < -1900,
