@@ -296,6 +296,10 @@ bool try_open(bool loud_fail) {
     if (!state.pruned_this_enable) {
         number = prune(log_dir, &rotated);
         state.pruned_this_enable = true;
+        // Reserve the pruned number even if this open fails:
+        // a retry must reuse it, not restart at #1 and have
+        // the next rotation delete the newest log as oldest.
+        state.last_number = number - 1;
     } else {
         number = state.last_number + 1;  // reopen: no rotation
     }

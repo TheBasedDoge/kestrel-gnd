@@ -1202,6 +1202,23 @@ int main() {
                 q.last_innov_sample().explained_us == 0,
                 "L8 no phantom credit after expiry: jump %u expl %.0f",
                 q.jump_count(), q.last_innov_sample().explained_us); }
+        { auto q = settled95();  // second reversal, stored credit coexists
+          // Re-review: conversion must -= pending_explained,
+          // not assign over stored credit from the first
+          // reversal, or the known -2000 return jumps.
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(60, 7500, 16667, false, 2, false);
+          q.note_target_step(-2000); q.set_beam_target_us(6000);
+          q.update(61, 7500, 16667, true, 2, false);  // credit -1500
+          q.note_target_step(2000); q.set_beam_target_us(8000);
+          q.update(62, 8000, 16667, true, 2, false);  // +500 explained
+          q.note_target_step(-2000); q.set_beam_target_us(6000);
+          q.update(63, 8000, 16667, true, 2, false);  // credit -2000
+          q.update(64, 6000, 16667, true, 2, false);  // return -2000
+          CHECK(q.jump_count() == 0 && q.late_segment_count() == 0 &&
+                q.last_innov_sample().explained_us < -1900,
+                "L8 second reversal return explained: jump %u expl %.0f",
+                q.jump_count(), q.last_innov_sample().explained_us); }
         { auto q = settled95();  // credit expiry: late follow unexplained
           unsigned seg0 = q.segment_id();
           q.note_target_step(2000); q.set_beam_target_us(8000);

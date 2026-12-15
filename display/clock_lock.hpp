@@ -571,7 +571,10 @@ class ClockLock {
                 // a phantom pending_explained_ that would mask
                 // an unrelated opposite jump indefinitely and
                 // tax the next genuine step.
-                step_credit_us_ = -pending_explained_us_;
+                // -=, not =: stored credit from an earlier
+                // step may coexist (re-review: assignment
+                // discarded it and a known return jumped).
+                step_credit_us_ -= pending_explained_us_;
                 step_credit_until_t_ = t + 10.0;
                 pending_explained_us_ = 0;
             }
