@@ -14,7 +14,7 @@ option(KESTREL_GATE_TESTS_ONLY "Build only the Dec-13 delivery-gate tests (host,
 function(kestrel_gate_tests)
     foreach(gate_test tear_fallback_test prune88_test
             late_fraction_test late_target_test run92_gate_test
-            run98_gate_test run99_gate_test run100_gate_test run101_gate_test strip_phase_test
+            run98_gate_test run99_gate_test run100_gate_test run101_gate_test run102_gate_test run103_gate_test strip_phase_test
             capture_fit_test air_lsq_test thermal_soak_test
             late_strip_test decode_defer_test panel_period_test
             clock_lock_test pacing_stats_test)
