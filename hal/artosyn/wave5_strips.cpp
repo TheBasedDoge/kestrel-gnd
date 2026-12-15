@@ -1667,8 +1667,17 @@ void Wave5Strips::run() {
                 if (timerfd_settime(hold_timer_fd_, TFD_TIMER_ABSTIME,
                                     &its, nullptr) == 0)
                     hold_timer_armed_us_ = tm.abstime_us;
-                else
+                else {
+                    // Loud once: silent fallback to the ms poll
+                    // timeout is the run105 precision bug shape.
+                    static bool warned = false;
+                    if (!warned) {
+                        warned = true;
+                        fprintf(stderr, "strips: hold timerfd_settime failed (%s) - release falls back to poll timeout\n",
+                                strerror(errno));
+                    }
                     hold_timer_armed_us_ = 0;  // retry next pass
+                }
             } else if (!tm.arm && hold_timer_armed_us_) {
                 disarm_hold_timer();
             }
