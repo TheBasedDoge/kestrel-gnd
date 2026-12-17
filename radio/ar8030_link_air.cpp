@@ -76,6 +76,15 @@ void Ar8030Link::clear_air_info() {
     air_takes_log_stream_ = false;
     air_log_cap_known_ = false;
     air_log_gate_.set_capability(air_log::Gate::Cap::Unknown);
+    // Applied-state echo likewise: capability unknown until the
+    // next info judges it and judged state starts over. No
+    // disable is sent into a dead link; echo_enabled_sent_
+    // keeps a disable owed across the drop (the log-stream
+    // gate's precedent), paid at relink if Debug is then off.
+    air_takes_echo_ = false;
+    air_echo_cap_known_ = false;
+    echo_cand_have_ = false;
+    echo_.reset_link();
     model_.update_unit([](air::UnitState &a) {
         a.early_frac = a.ring_cap = a.bitrate_share = a.binning_filter =
         a.codec_clock = a.rdo_skip = a.strip_shape = a.loop_filter =
@@ -370,6 +379,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
             ka.push_back(sky_proto.build_u8(sky::CMD_KA_MAX_BW, (uint8_t)(link_fallback_eff_max_bw() == 0 ? 40 : link_fallback_eff_max_bw())));
         for (const auto& f : ka) {
             const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
+            if (w > 0) echo_record_frame(f, now_ms());
             printf("ar8030: handshake[+] seq=0x%02X cmd 0x%02X len=%zu -> %d   (kestrel-air setting, %s)\n",
                    f[3], f[6], f.size(), w, sky_cfg_key.c_str());
         }
@@ -487,6 +497,7 @@ void Ar8030Link::feed_fc(const uint8_t *buf, int n) {
 void Ar8030Link::sky_ack_done(int status) {
     printf("ar8030: sky ack cmd=0x%02X status=%d (%s)\n",
            sky_ack_.cmd, status, status == 0 ? "accepted" : "REJECTED");
+    if (status == 0) echo_.note_ack(sky_ack_.cmd, now_ms());
     if (status == 0) {
         const int v = sky_ack_.value;
         switch (sky_ack_.field) {
@@ -1053,6 +1064,9 @@ void Ar8030Link::apply_pending_settings() {
         int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
         printf("ar8030: set %s = %d (cmd 0x%02X) -> %d\n", name, item.second, cmd, w);
         if (w > 0) {
+            echo_record_frame(f, now_ms());
+            if (cmd == sky::CMD_KA_BYTE_CAP)
+                echo_.note_bc_commanded(item.second, now_ms(), true);
             sky_ack_.field = item.first;
             sky_ack_.value = item.second;
             sky_ack_.cmd = cmd;
@@ -1441,6 +1455,22 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (bc) request_setting(CAM_BYTE_CAP, byte_cap.load());
         }
     }
+    // Applied-state echo (echo=1): likewise a bool of its own,
+    // like bytecap. No menu row: Debug Info commands the enable
+    // through echo_housekeeping. Judged on the first info, not
+    // only on change, so incapable air is known (loud once per
+    // link-up while Debug is on) and never sent 0x5f.
+    {
+        bool ec = false;
+        for (const auto &e : kv)
+            if (e.first == "echo" && e.second == "1") ec = true;
+        if (!air_echo_cap_known_ || ec != air_takes_echo_) {
+            air_echo_cap_known_ = true;
+            air_takes_echo_ = ec;
+            echo_print_events(echo_.set_capability(true, ec, now_ms()));
+            if (!ec) echo_enabled_sent_ = false;
+        }
+    }
     // Air log stream (logstream=1): likewise a bool of its own.
     // No menu row: Debug Info commands it through the gate
     // (air_log_housekeeping). An info without it is an old
@@ -1542,6 +1572,10 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (!air_run_.empty() && it->second != air_run_) {
                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
                 air_log_gate_.air_run_changed();  // log stream re-enabled, loud flags re-armed
+                // Echo enable was the restarted air's RAM state too:
+                // housekeeping sends it again (capability permitting).
+                echo_enabled_sent_ = false;
+                echo_.set_enabled(false, now_ms());
                 model_.update_unit([](air::UnitState &a) { ++a.restart_n; });
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
@@ -1711,6 +1745,11 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
         air_log_cap_known_ = true;
         air_takes_log_stream_ = false;
         air_log_gate_.set_capability(air_log::Gate::Cap::Incapable, false);
+        // Stock air has no echo either: incapable, never sent 0x5f.
+        air_echo_cap_known_ = true;
+        air_takes_echo_ = false;
+        echo_enabled_sent_ = false;
+        echo_print_events(echo_.set_capability(true, false, now_ms()));
         printf("ar8030: the air unit is the stock air app (no kestrel-air announcement in its "
                "version message): latency timed from its packet stamps (whole ms), the "
                "standard radio frame, no Max Bandwidth / Max Bitrate (kestrel-air only)\n");
@@ -1845,6 +1884,10 @@ void Ar8030Link::link_fallback_send_pending() {
     if (ctrl_sockfd < 0 || link_state_.load() != 2 || !air_takes_link_fallback_) return;
     const std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_KA_LINK_FALLBACK, (uint8_t)v);
     const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
+    if (w > 0)
+        echo_.record_lf_send(f[3], v == 255 ? -1 : v,
+                             echo_shadow::hash16(f[6], f.data() + 7, 1),
+                             now_ms());
     static int last_sent = -2;
     if (v != last_sent) {
         printf("ar8030: link fallback rung %s sent (cmd 0x4c) -> %d\n",
@@ -2023,6 +2066,155 @@ void Ar8030Link::air_log_housekeeping() {
                (unsigned long long)sc.deferred,
                (unsigned long long)sc.resets,
                sidecar.empty() ? "(closed/none)" : sidecar.c_str());
+    }
+}
+
+// Applied-state echo (run114, shadow): record a sent frame in
+// the echo history if its cmd is recordable. Seq/cmd/payload
+// come from the built frame, exactly as sent.
+void Ar8030Link::echo_record_frame(const std::vector<uint8_t>& f,
+                                   uint64_t now) {
+    if (f.size() < 12 || !echo_shadow::recordable(f[6])) return;
+    const unsigned body = (unsigned)(f[4] | (f[5] << 8)) >> 4;
+    if (body < 1 || 6 + body + 5 != f.size()) return;
+    echo_.record_send(f[3], f[6],
+                      echo_shadow::hash16(f[6], f.data() + 7, body - 1),
+                      now);
+}
+
+void Ar8030Link::echo_print_events(const echo_shadow::Events& ev) {
+    for (int i = 0; i < ev.n; i++) {
+        const echo_shadow::Event& e = ev.items[i];
+        switch (e.kind) {
+            case echo_shadow::Event::Kind::Unknown:
+                printf("ar8030: echo UNKNOWN reason=%s\n", e.reason);
+                break;
+            case echo_shadow::Event::Kind::Diverged:
+                printf("ar8030: echo DIVERGED reason=%s\n", e.reason);
+                break;
+            case echo_shadow::Event::Kind::Recovered:
+                printf("ar8030: echo RECOVERED reason=%s\n", e.reason);
+                break;
+            case echo_shadow::Event::Kind::WiringFault:
+                printf("ar8030: WIRING FAULT echo divergence channel=%s "
+                       "reason=%s commanded != running %.1f judged s - "
+                       "WIRING FAULT delivery-blocking\n",
+                       echo_shadow::channel_name(e.channel), e.reason,
+                       e.div_s);
+                break;
+        }
+    }
+}
+
+// Debug Info commands the echo as it commands the log stream:
+// enable=1 only after echo=1 was said and Debug is on, disable
+// when Debug goes off, nothing sent to incapable air or into a
+// dead link. Judging and the 5 s summary ride the same 100 ms
+// tick on the radio thread; the summary prints while Debug is
+// on (the shadow's bench mode), counts are the 5 s window,
+// unknown_s/div_s are cumulative judged time this link.
+void Ar8030Link::echo_housekeeping() {
+    const uint64_t t = now_ms();
+    if (t - echo_tick_ms_ < 100) return;
+    echo_tick_ms_ = t;
+    const bool debug_on = sd_log::enabled();
+    const bool linked = link_state_.load() == 2;
+    if (debug_on && !echo_debug_was_on_) {
+        echo_.snapshot_and_reset_window();  // window starts at Debug on
+        echo_log_ms_ = t;
+    }
+    echo_debug_was_on_ = debug_on;
+
+    const bool desired = debug_on && air_takes_echo_ && linked;
+    if (desired != echo_enabled_sent_ && t >= echo_send_retry_ms_) {
+        const int v = desired ? 1 : 0;
+        if (air_takes_echo_ && linked && ctrl_sockfd >= 0) {
+            const std::vector<uint8_t> f =
+                sky_proto.build_u8(sky::KA_CMD_ECHO, (uint8_t)v);
+            const int w =
+                bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
+            if (w > 0) {
+                echo_enabled_sent_ = desired;
+                echo_send_failed_value_ = -1;
+                echo_.set_enabled(desired, t);
+                if (desired) echo_.snapshot_and_reset_window();
+                printf("ar8030: echo %s commanded (cmd 0x5f, echo=1, "
+                       "Debug Info %s) -> %d%s\n",
+                       v ? "enable" : "disable", v ? "ON" : "OFF", w,
+                       v ? "; running proof is the first accepted echo TLV"
+                         : "");
+            } else {
+                echo_send_retry_ms_ = t + 1000;
+                if (echo_send_failed_value_ != v) {
+                    echo_send_failed_value_ = v;
+                    printf("ar8030: WARNING echo %s commanded (cmd 0x5f, "
+                           "echo=1) -> %d - send failed, retrying; further "
+                           "failures quiet until a send lands\n",
+                           v ? "enable" : "disable", w);
+                }
+            }
+        } else if (air_echo_cap_known_ && !air_takes_echo_) {
+            // Incapable air: never send 0x5f to it, and it cannot
+            // be echoing at our command - no disable owed.
+            echo_enabled_sent_ = false;
+            echo_.set_enabled(false, t);
+        }
+        // Else link down / capability unknown: no send into a
+        // dead link; echo_enabled_sent_ keeps the enable (or
+        // the disable owed if Debug went off) across the drop,
+        // settled at relink once INFO judges capability.
+    }
+    // Judging follows the landed enable; after a flap the air
+    // may still be echoing at our earlier command.
+    echo_.set_enabled(desired && echo_enabled_sent_, t);
+
+    echo_shadow::TickInput in;
+    in.debug_on = debug_on;
+    in.linked = linked;
+    in.lf_cap = air_takes_link_fallback_.load();
+    in.bc_cap = air_takes_byte_cap_.load();
+    in.lf_cmd = link_fallback_mode_.load() == 0
+                    ? -1
+                    : link_fallback_rung_.load();
+    const int bc = byte_cap.load();
+    in.bc_cmd = bc < 0 ? 0 : bc > 2 ? 2 : bc;
+    echo_print_events(echo_.tick(in, t));
+
+    if ((debug_on || echo_enabled_sent_) && t - echo_log_ms_ >= 5000) {
+        echo_log_ms_ = t;
+        const echo_shadow::Snapshot s = echo_.snapshot_and_reset_window();
+        char lf_echo[16], bc_echo[16], bc_scale[16], seq[16], cmd[16];
+        char ack_lag[32], echo_lag[32], age[16], lf_fs[16];
+        if (s.lf_echo == -2) snprintf(lf_echo, sizeof lf_echo, "na");
+        else snprintf(lf_echo, sizeof lf_echo, "%d", s.lf_echo);
+        if (s.lf_fs < 0) snprintf(lf_fs, sizeof lf_fs, "na");
+        else snprintf(lf_fs, sizeof lf_fs, "%d", s.lf_fs);
+        if (s.bc_echo < 0) snprintf(bc_echo, sizeof bc_echo, "na");
+        else snprintf(bc_echo, sizeof bc_echo, "%d", s.bc_echo);
+        if (s.bc_scale < 0) snprintf(bc_scale, sizeof bc_scale, "na");
+        else snprintf(bc_scale, sizeof bc_scale, "%d", s.bc_scale);
+        if (s.seq < 0) snprintf(seq, sizeof seq, "na");
+        else snprintf(seq, sizeof seq, "%d", s.seq);
+        if (s.cmd < 0) snprintf(cmd, sizeof cmd, "na");
+        else snprintf(cmd, sizeof cmd, "0x%02x", s.cmd);
+        if (s.ack_p50 < 0) snprintf(ack_lag, sizeof ack_lag, "na");
+        else snprintf(ack_lag, sizeof ack_lag, "%d/%d", s.ack_p50, s.ack_p99);
+        if (s.echo_p50 < 0) snprintf(echo_lag, sizeof echo_lag, "na");
+        else snprintf(echo_lag, sizeof echo_lag, "%d/%d", s.echo_p50, s.echo_p99);
+        if (s.age_ms_max < 0) snprintf(age, sizeof age, "na");
+        else snprintf(age, sizeof age, "%d", s.age_ms_max);
+        printf("ar8030: echo5s state=%s cap=%d en=%d pics=%llu echo=%llu "
+               "dup=%llu stale=%llu malformed=%llu unknown_s=%.1f div_s=%.1f "
+               "lf_cmd=%d lf_echo=%s bc_cmd=%d bc_echo=%s bc_scale=%s "
+               "seq=%s cmd=%s ack_lag_ms=%s echo_lag_ms=%s age_ms_max=%s "
+               "lf_fs=%s\n",
+               echo_shadow::chan_name(s.overall), s.cap ? 1 : 0,
+               s.enabled ? 1 : 0, (unsigned long long)s.pics,
+               (unsigned long long)s.echo, (unsigned long long)s.dup,
+               (unsigned long long)s.stale,
+               (unsigned long long)s.malformed, s.unknown_s, s.div_s,
+               s.lf_cmd, lf_echo, s.bc_cmd, bc_echo, bc_scale, seq, cmd,
+               ack_lag, echo_lag, age, lf_fs);
     }
 }
 

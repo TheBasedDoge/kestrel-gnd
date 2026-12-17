@@ -559,6 +559,7 @@ void Ar8030Link::run() {
         }
         link_fallback_send_pending();   // fire-and-forget, before the ack queue
         air_log_housekeeping();         // Debug Info -> air log stream gate
+        echo_housekeeping();            // Debug Info -> applied-state echo (shadow)
         apply_pending_settings();
         // Rotate taken: the mode the air unit runs, sent again, is what makes
         // the camera turn. Without it the video stopped until the silence

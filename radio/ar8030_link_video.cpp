@@ -258,6 +258,29 @@ void Ar8030Link::emit_nal(const uint8_t* nal, size_t len) {
                         hseq_valid = true;
                     }
                 }
+                // Applied-state echo commit (run114, shadow): the
+                // candidate stashed by the extras walk is judged
+                // only now - sane header, first slice, !stale,
+                // forward pic_seq/cap32 dedupe inside the machine.
+                // Resync backlog is counted stale, never judged.
+                {
+                    const bool cand_match = echo_cand_have_ &&
+                        echo_cand_pic_ == hseq && echo_cand_cap32_ == cap32;
+                    if (echo_cand_have_ && !cand_match) {
+                        echo_.note_candidate_dropped();
+                        echo_cand_have_ = false;
+                    }
+                    const bool first_slice = !numbered || vhdr_.idx == 0;
+                    if (first_slice || cand_match) {
+                        const echo_shadow::Sample cand = echo_cand_;
+                        if (cand_match) echo_cand_have_ = false;
+                        echo_print_events(echo_.on_picture(
+                            hseq, cap32, first_slice, hdr_stale_, resync_,
+                            cand_match ? &cand : nullptr, now_ms(),
+                            new_pic && hkind == late_strip::Kind::Behind &&
+                                !hdr_stale_));
+                    }
+                }
                 if (hdr_stale_) return;
                 // kestrel-air tags every header (byte 33 'K', 10 protocol, 11 features).
                 if (len >= 42 && nal[33] == 0x4B) {
@@ -641,17 +664,34 @@ void Ar8030Link::consume_bytes(const uint8_t* data, size_t len) {
                 if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
                 const uint32_t pl = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
                                     ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
-                for (uint32_t e = 0; e + 6 <= ext && pl > 0 && pl < AR_MAX_ACCUM;) {
-                    const uint8_t *t = h + 42 + e;
-                    if (t[0] < 2) break;
-                    if (t[0] == 6 && t[1] == 0x02) {
-                        xor_want_ = (uint32_t)t[2] | (uint32_t)t[3] << 8 | (uint32_t)t[4] << 16 | (uint32_t)t[5] << 24;
+                if (pl > 0 && pl < AR_MAX_ACCUM) {
+                    // One walk collects the slice checksum (06 02
+                    // <XOR32>) AND the applied-state echo candidate
+                    // (08 03 ...): the walk must not break at XOR,
+                    // and a malformed echo TLV never disturbs XOR
+                    // or pkt_end_pos_ below (radio/echo_shadow.hpp).
+                    const echo_shadow::Extras ex =
+                        echo_shadow::parse_extras(h + 42, ext);
+                    if (ex.have_xor) {
+                        xor_want_ = ex.xor32;
                         xor_start_ = accum_base_ + nal_start + 42 + ext;
                         xor_len_ = pl;
                         xor_pending_ = true;
-                        break;
                     }
-                    e += t[0];
+                    echo_.note_parse(ex.malformed, ex.dup_echo);
+                    if (ex.have_echo) {
+                        const uint16_t pic =
+                            (uint16_t)(h[12] | (h[13] << 8));
+                        const uint32_t cap =
+                            (uint32_t)h[18] | ((uint32_t)h[19] << 8) |
+                            ((uint32_t)h[20] << 16) | ((uint32_t)h[21] << 24);
+                        if (echo_cand_have_)
+                            echo_.note_candidate_dropped();
+                        echo_cand_have_ = true;
+                        echo_cand_ = ex.echo;
+                        echo_cand_pic_ = pic;
+                        echo_cand_cap32_ = cap;
+                    }
                 }
             }
             // A packet header, whole: where its packet ends.

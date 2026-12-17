@@ -248,7 +248,22 @@ enum Cmd : uint8_t {
                                   // 0x4f is the next free command
                                   // (0x40..0x4e taken). Remove with the
                                   // debug menu.
+    // Applied-state echo (run114, shadow): u8 0/1 enable for the
+    // strip-0 extras echo TLV (radio/echo_shadow.hpp) -
+    // kestrel-air that says echo=1 in its info. Sent only with
+    // that capability and Debug Info on; never to incapable air.
+    // 0x5f is the next free command (0x40..0x5e taken).
+    KA_CMD_ECHO           = 0x5f,
 };
+
+// Slice-extras TLV ids (the extras after the 42-byte packet
+// header). Cross-check vs kestrel_air.h on the air side: these
+// values and the echo TLV layout in radio/echo_shadow.hpp must
+// match the air's exactly, neither side may drift alone.
+inline constexpr uint8_t kExtrasXorTlvId = 0x02;   // 06 02 <XOR32>
+inline constexpr uint8_t kExtrasXorTlvLen = 6;
+inline constexpr uint8_t kExtrasEchoTlvId = 0x03;  // 08 03 seq cmd hash16 state16
+inline constexpr uint8_t kExtrasEchoTlvLen = 8;
 
 // The FPV-channel (ch0) video modes this camera accepts, taken from the mode
 // list in the stock GlassesUI binary rather than guessed. ch1 (the air unit's

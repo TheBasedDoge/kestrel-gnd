@@ -35,6 +35,7 @@
 #include "base/air_log.hpp"
 #include "radio/predict_mcs.hpp"
 #include "hal/decode_defer.hpp"
+#include "radio/echo_shadow.hpp"
 
 // Direct AR8030 video source.
 //
@@ -311,6 +312,35 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         void air_log_send(int value, uint64_t t, const char* context);
         void air_log_housekeeping();  // radio thread: gate tick + sends
         void note_air_log_chunk(const air_log::Chunk& chunk);
+        // Applied-state echo (run114, radio/echo_shadow.hpp):
+        // shadow only - log + grader, no menu row, no model/HUD
+        // state, no actuator reads it. Its info said echo=1: a
+        // bool of its own, like bytecap. Debug Info commands the
+        // enable beside the log stream (echo_housekeeping on the
+        // radio thread); 0x5f is never sent to incapable air.
+        // All echo state is radio-thread-local: sends, INFO,
+        // picture commit and housekeeping share that thread, so
+        // no new lock or thread.
+        std::atomic<bool> air_takes_echo_{false};
+        bool air_echo_cap_known_ = false;  // an info/announce judged it
+        echo_shadow::Machine echo_;
+        bool echo_enabled_sent_ = false;   // 0x5f=1 landed, not yet disabled
+        uint64_t echo_tick_ms_ = 0, echo_log_ms_ = 0;
+        uint64_t echo_send_retry_ms_ = 0;
+        int echo_send_failed_value_ = -1;
+        bool echo_debug_was_on_ = false;
+        // Candidate stashed by the extras walk (consume_bytes),
+        // committed by the header's emit_nal once sane/first-
+        // slice/!stale/forward-dedupe are judged there.
+        bool echo_cand_have_ = false;
+        echo_shadow::Sample echo_cand_{};
+        uint16_t echo_cand_pic_ = 0;
+        uint32_t echo_cand_cap32_ = 0;
+        void echo_housekeeping();          // radio thread, beside air_log
+        void echo_print_events(const echo_shadow::Events& ev);
+        // Record a sent sky frame (seq/cmd/payload from the built
+        // frame) if its cmd is in the recordable class.
+        void echo_record_frame(const std::vector<uint8_t>& f, uint64_t now);
         std::atomic<bool> air_takes_hts_poke_{false};     // TEMPORARY, written by the info, read by apply()
         // Its info said binned544=1: likewise a bool of its own.
         std::atomic<bool> air_takes_binned544_{false};      // written by the info, read by apply()

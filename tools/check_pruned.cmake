@@ -5,7 +5,7 @@
 # Whole tree, all text extensions, excluding third_party/ and
 # .git/. Reserved wire codes, rollback tombstones, the startup
 # key scrub, log-field names, absence-asserting tests, and the
-# two explicitly gated remnants below are the only allowed
+# explicitly gated remnants below are the only allowed
 # mentions, allowlisted by exact file+term: the same term in any
 # other file fails. Run by ctest as `pruned_symbols`, or by hand:
 #
@@ -25,6 +25,8 @@ get_filename_component(SRC "${SRC}" ABSOLUTE)
 set(forbidden_ids
     camera_lock span_target phase_auto front_phase slack_floor
     commit_lead estimator_mode genlock buffer binned544 debug540
+    binning_filter rdo_skip strip_shape loop_filter strip_geom
+    search_prune chroma_qp
     fast_encode strip_profile safety_latch misc)
 set(forbidden_camera_lock_regex "Camera Lock|cam_lock|camera_lock|camera-lock|CameraLock")
 set(forbidden_camera_lock_needles "Camera Lock" "cam_lock" "camera_lock" "camera-lock" "CameraLock")
@@ -60,6 +62,30 @@ set(forbidden_binned544_sample "int binned544;")
 set(forbidden_debug540_regex "debug540|Debug540|DEBUG540")
 set(forbidden_debug540_needles "debug540" "Debug540" "DEBUG540")
 set(forbidden_debug540_sample "int debug540;")
+# Reserved wire codes 0x4d/0x54/0x55/0x56/0x58/0x59/0x5b
+# (run114): menu surface pruned run88, send stack retained
+# under group B below until the support window closes.
+set(forbidden_binning_filter_regex "binningfilter|binning_filter|Binning Filter|BINNING_FILTER")
+set(forbidden_binning_filter_needles "binningfilter" "binning_filter" "Binning Filter" "BINNING_FILTER")
+set(forbidden_binning_filter_sample "int binning_filter;")
+set(forbidden_rdo_skip_regex "rdoskip|rdo_skip|RDO Skip|RDO_SKIP")
+set(forbidden_rdo_skip_needles "rdoskip" "rdo_skip" "RDO Skip" "RDO_SKIP")
+set(forbidden_rdo_skip_sample "int rdo_skip;")
+set(forbidden_strip_shape_regex "stripshape|strip_shape|Strip Shape|STRIP_SHAPE")
+set(forbidden_strip_shape_needles "stripshape" "strip_shape" "Strip Shape" "STRIP_SHAPE")
+set(forbidden_strip_shape_sample "int strip_shape;")
+set(forbidden_loop_filter_regex "loopfilter|loop_filter([^_a-z]|$)|Loop Filter|LOOP_FILTER")
+set(forbidden_loop_filter_needles "loopfilter" "loop_filter" "Loop Filter" "LOOP_FILTER")
+set(forbidden_loop_filter_sample "int loop_filter;")
+set(forbidden_strip_geom_regex "stripgeom|strip_geom([^a-z]|$)|Strip Geom|STRIP_GEOM")
+set(forbidden_strip_geom_needles "stripgeom" "strip_geom" "Strip Geom" "STRIP_GEOM")
+set(forbidden_strip_geom_sample "int strip_geom;")
+set(forbidden_search_prune_regex "searchprune|search_prune|Search Prune|SEARCH_PRUNE")
+set(forbidden_search_prune_needles "searchprune" "search_prune" "Search Prune" "SEARCH_PRUNE")
+set(forbidden_search_prune_sample "int search_prune;")
+set(forbidden_chroma_qp_regex "chromaqp|chroma_qp([^_a-z]|$)|Chroma QP|CHROMA_QP")
+set(forbidden_chroma_qp_needles "chromaqp" "chroma_qp" "Chroma QP" "CHROMA_QP")
+set(forbidden_chroma_qp_sample "int chroma_qp;")
 set(forbidden_fast_encode_regex "FastEncode|fast_encode|fast-encode|Fast Encode")
 set(forbidden_fast_encode_needles "FastEncode" "fast_encode" "fast-encode" "Fast Encode")
 set(forbidden_fast_encode_sample "// Fast Encode profile")
@@ -87,7 +113,12 @@ set(forbidden_misc_sample "bool air_logs;")
 #    batched change with an old->new map). radio/ar8030_sky.hpp
 #    genlock: reserved wire codes 0x47/0x48 comment. Tests named
 #    here assert absence or feed tombstone fixtures - they must
-#    name the term to prove it is gone/rewritten.
+#    name the term to prove it is gone/rewritten. Run114 adds
+#    the seven reserved-code terms (0x4d/54/55/56/58/59/5b) in
+#    their scrub/tombstone (ascent_main, prune88 + test),
+#    reserved-wire (ar8030_sky), settings-record log-name
+#    (ar8030_link_video) and disturbance-kind name
+#    (plane_screen) files only.
 #    Expiry: support window excludes pre-prune builds AND a
 #    migration fixture boots clean; then delete group A whole.
 set(allowlist_a
@@ -128,9 +159,52 @@ set(allowlist_a
     "tools/test/prune88_test.cpp|span_target"
     "tools/test/run101_gate_test.cpp|slack_floor"
     "tools/test/run102_gate_test.cpp|buffer"
-    "tools/test/run102_gate_test.cpp|misc")
+    "tools/test/run102_gate_test.cpp|misc"
+    "app/ascent_main.cpp|binning_filter"
+    "app/ascent_main.cpp|rdo_skip"
+    "app/ascent_main.cpp|strip_shape"
+    "app/ascent_main.cpp|loop_filter"
+    "app/ascent_main.cpp|strip_geom"
+    "app/ascent_main.cpp|search_prune"
+    "app/ascent_main.cpp|chroma_qp"
+    "base/prune88.hpp|binning_filter"
+    "base/prune88.hpp|rdo_skip"
+    "base/prune88.hpp|strip_shape"
+    "base/prune88.hpp|loop_filter"
+    "base/prune88.hpp|strip_geom"
+    "base/prune88.hpp|search_prune"
+    "base/prune88.hpp|chroma_qp"
+    "display/plane_screen.hpp|rdo_skip"
+    "display/plane_screen.hpp|strip_shape"
+    "display/plane_screen.hpp|loop_filter"
+    "display/plane_screen.hpp|strip_geom"
+    "display/plane_screen.hpp|search_prune"
+    "display/plane_screen.hpp|chroma_qp"
+    "radio/ar8030_link_video.cpp|binning_filter"
+    "radio/ar8030_link_video.cpp|rdo_skip"
+    "radio/ar8030_link_video.cpp|strip_shape"
+    "radio/ar8030_link_video.cpp|loop_filter"
+    "radio/ar8030_link_video.cpp|strip_geom"
+    "radio/ar8030_link_video.cpp|search_prune"
+    "radio/ar8030_link_video.cpp|chroma_qp"
+    "radio/ar8030_sky.hpp|binning_filter"
+    "radio/ar8030_sky.hpp|rdo_skip"
+    "radio/ar8030_sky.hpp|strip_shape"
+    "radio/ar8030_sky.hpp|loop_filter"
+    "radio/ar8030_sky.hpp|strip_geom"
+    "radio/ar8030_sky.hpp|search_prune"
+    "radio/ar8030_sky.hpp|chroma_qp"
+    "tools/test/prune88_test.cpp|binning_filter"
+    "tools/test/prune88_test.cpp|rdo_skip"
+    "tools/test/prune88_test.cpp|strip_shape"
+    "tools/test/prune88_test.cpp|loop_filter"
+    "tools/test/prune88_test.cpp|strip_geom"
+    "tools/test/prune88_test.cpp|search_prune"
+    "tools/test/prune88_test.cpp|chroma_qp")
 # B. 88b send-stack (audit L3, delete-after-bench): capability-
 #    gated binned/debug send paths retained so a paired old air
+#    (run114: the seven reserved-code send paths likewise - the
+#    stack may not grow; any new file naming a term fails)
 #    unit holding a nonstandard tuple is driven back to standard;
 #    prune88 zeroes both and the keys are scrubbed at startup, so
 #    nothing nonstandard can be commanded from this build. These
@@ -169,7 +243,98 @@ set(allowlist_b
     "tools/test/hud_shot.cpp|binned544"
     "tools/test/hud_shot.cpp|debug540"
     "tools/test/model_test.cpp|binned544"
-    "tools/test/model_test.cpp|debug540")
+    "tools/test/model_test.cpp|debug540"
+    "hud/lvgl/receiver_controls_tests.cpp|binning_filter"
+    "hud/lvgl/receiver_controls_tests.cpp|rdo_skip"
+    "hud/lvgl/receiver_controls_tests.cpp|strip_shape"
+    "hud/lvgl/receiver_controls_tests.cpp|loop_filter"
+    "hud/lvgl/receiver_controls_tests.cpp|strip_geom"
+    "hud/lvgl/receiver_controls_tests.cpp|search_prune"
+    "hud/lvgl/receiver_controls_tests.cpp|chroma_qp"
+    "radio/ar8030_config.hpp|binning_filter"
+    "radio/ar8030_config.hpp|rdo_skip"
+    "radio/ar8030_config.hpp|strip_shape"
+    "radio/ar8030_config.hpp|loop_filter"
+    "radio/ar8030_config.hpp|strip_geom"
+    "radio/ar8030_config.hpp|search_prune"
+    "radio/ar8030_config.hpp|chroma_qp"
+    "radio/ar8030_link.cpp|binning_filter"
+    "radio/ar8030_link.cpp|rdo_skip"
+    "radio/ar8030_link.cpp|strip_shape"
+    "radio/ar8030_link.cpp|loop_filter"
+    "radio/ar8030_link.cpp|strip_geom"
+    "radio/ar8030_link.cpp|search_prune"
+    "radio/ar8030_link.cpp|chroma_qp"
+    "radio/ar8030_link.hpp|binning_filter"
+    "radio/ar8030_link.hpp|rdo_skip"
+    "radio/ar8030_link.hpp|strip_shape"
+    "radio/ar8030_link.hpp|loop_filter"
+    "radio/ar8030_link.hpp|strip_geom"
+    "radio/ar8030_link.hpp|search_prune"
+    "radio/ar8030_link.hpp|chroma_qp"
+    "radio/ar8030_link_air.cpp|binning_filter"
+    "radio/ar8030_link_air.cpp|rdo_skip"
+    "radio/ar8030_link_air.cpp|strip_shape"
+    "radio/ar8030_link_air.cpp|loop_filter"
+    "radio/ar8030_link_air.cpp|strip_geom"
+    "radio/ar8030_link_air.cpp|search_prune"
+    "radio/ar8030_link_air.cpp|chroma_qp"
+    "radio/model.cpp|binning_filter"
+    "radio/model.cpp|rdo_skip"
+    "radio/model.cpp|strip_shape"
+    "radio/model.cpp|loop_filter"
+    "radio/model.cpp|strip_geom"
+    "radio/model.cpp|search_prune"
+    "radio/model.cpp|chroma_qp"
+    "radio/model.hpp|binning_filter"
+    "radio/model.hpp|rdo_skip"
+    "radio/model.hpp|strip_shape"
+    "radio/model.hpp|loop_filter"
+    "radio/model.hpp|strip_geom"
+    "radio/model.hpp|search_prune"
+    "radio/model.hpp|chroma_qp"
+    "radio/radio.hpp|binning_filter"
+    "radio/radio.hpp|rdo_skip"
+    "radio/radio.hpp|strip_shape"
+    "radio/radio.hpp|loop_filter"
+    "radio/radio.hpp|strip_geom"
+    "radio/radio.hpp|search_prune"
+    "radio/radio.hpp|chroma_qp"
+    "radio/settings.hpp|binning_filter"
+    "radio/settings.hpp|rdo_skip"
+    "radio/settings.hpp|strip_shape"
+    "radio/settings.hpp|loop_filter"
+    "radio/settings.hpp|strip_geom"
+    "radio/settings.hpp|search_prune"
+    "radio/settings.hpp|chroma_qp"
+    "system/air/encoder.hpp|binning_filter"
+    "system/air/encoder.hpp|rdo_skip"
+    "system/air/encoder.hpp|strip_shape"
+    "system/air/encoder.hpp|loop_filter"
+    "system/air/encoder.hpp|strip_geom"
+    "system/air/encoder.hpp|search_prune"
+    "system/air/encoder.hpp|chroma_qp"
+    "system/air/unit.hpp|binning_filter"
+    "system/air/unit.hpp|rdo_skip"
+    "system/air/unit.hpp|strip_shape"
+    "system/air/unit.hpp|loop_filter"
+    "system/air/unit.hpp|strip_geom"
+    "system/air/unit.hpp|search_prune"
+    "system/air/unit.hpp|chroma_qp"
+    "tools/test/hud_shot.cpp|binning_filter"
+    "tools/test/hud_shot.cpp|rdo_skip"
+    "tools/test/hud_shot.cpp|strip_shape"
+    "tools/test/hud_shot.cpp|loop_filter"
+    "tools/test/hud_shot.cpp|strip_geom"
+    "tools/test/hud_shot.cpp|search_prune"
+    "tools/test/hud_shot.cpp|chroma_qp"
+    "tools/test/model_test.cpp|binning_filter"
+    "tools/test/model_test.cpp|rdo_skip"
+    "tools/test/model_test.cpp|strip_shape"
+    "tools/test/model_test.cpp|loop_filter"
+    "tools/test/model_test.cpp|strip_geom"
+    "tools/test/model_test.cpp|search_prune"
+    "tools/test/model_test.cpp|chroma_qp")
 # C. Record tuples deleted run103 (W4); group empty.
 set(allowlist_c)
 

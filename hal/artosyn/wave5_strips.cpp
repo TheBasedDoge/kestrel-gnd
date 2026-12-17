@@ -933,7 +933,7 @@ bool Wave5Strips::exact_feed(int k) {
     // one strip's decode from now (log_stats measures it every 5 s; ~3.6 ms
     // on the SteadyDigital, unmeasured on the VR04 - change the constant
     // if the log reads far from it). The 3600 was calibrated on a 264-row
-    // last strip (1080p CURRENT geometry); Strip Geom FRONT1/FRONT2 grow
+    // last strip (1080p CURRENT geometry); nonstandard splits grow
     // it to 328 coded rows, ~64 rows at ~6 us/row marginal decode, so the
     // ETA grows by that much past 264 - every geometry shipped before
     // run 63 keeps 3600 exactly. Span EWMA still corrects the early ETA;
