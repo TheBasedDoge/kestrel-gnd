@@ -33,15 +33,22 @@ int main(){
    CHECK(lp.command(1) && lp.consume(c)==1 && c.mode_pct()==1 && !lp.wiring_fault(c),
          "run93 pending consumer arms mode1");
    CHECK(lp.command(0) && lp.consume(c)==0 && c.mode_pct()==0,"run93 pending disarm"); }
- // Late missing reconciliation
+ // Late missing reconciliation. Run113: strip count is
+ // explicit (the strips=0 default that let slots vanish
+ // from the strip denominator is deleted); missing and
+ // superseded pictures contribute their slots, class-tagged.
  { display::LateFraction m;
    for(int i=0;i<100;++i)m.add_adopted(59.0+i/600.0,3000,false);
-   for(int i=0;i<10;++i)m.add_missing(59.5+i/600.0);
-   for(int i=0;i<5;++i)m.add_superseded(59.8+i/600.0);
+   for(int i=0;i<10;++i)m.add_missing(59.5+i/600.0,4,display::LateMissingClass::Unjudged);
+   for(int i=0;i<5;++i)m.add_superseded(59.8+i/600.0,4);
    auto mw=m.window(60,60);
    CHECK(mw.pic_total==115 && mw.pic_missing==10 && mw.pic_late==15 &&
          mw.pic_adopted+mw.pic_superseded+mw.pic_missing==mw.pic_total,
-         "run93 pic denominator recon missing=late (diagnostic)"); }
+         "run93 pic denominator recon missing=late (diagnostic)");
+   CHECK(mw.strip_missing==60 && mw.strip_total==60 &&
+         mw.strip_missing_by[int(display::LateMissingClass::Unjudged)]==40 &&
+         mw.strip_missing_by[int(display::LateMissingClass::SupersededAbsent)]==20,
+         "run113 missing/superseded slots counted by class, never vanish"); }
  // Jump event-switch / unqualified / near-edge segment no pulse
  auto feed=[&](display::ClockLock& cl,double slack,int ev,bool qual,double t){
    return cl.update(t,slack,16667,qual,ev,false); };

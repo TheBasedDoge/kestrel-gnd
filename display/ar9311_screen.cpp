@@ -9,6 +9,7 @@
 #include "display/banding_detector.hpp"
 #include "display/panel_period.hpp"
 #include "display/late_fraction.hpp"
+#include "display/late_population.hpp"
 #include "display/late_target.hpp"
 #include "display/strip_phase.hpp"
 #include "display/air_lsq.hpp"
@@ -472,11 +473,46 @@ class Ar9311Screen final : public PlaneScreen {
     display::ClockSkewLong clock_skew_;
     int skew_event_tag_ = -1;
     display::PeriodConstancy air_period_constancy_;
-    // Late strips (run112, display/late_fraction.hpp): direct
-    // pooled strip-phase quantile candidates 1/2/5/10%, strip-slot
-    // denominator incl missing/superseded slots counted late.
-    // Picture fraction is diagnostic only (pic_*). Run thread only.
-    display::LateFraction late_;
+    // Late strips (run112 semantics, run113 denominator):
+    // direct pooled strip-phase quantile candidates 1/2/5/10%,
+    // strip-slot denominator incl missing/superseded slots
+    // counted late. Picture fraction is diagnostic only
+    // (pic_*). Feeding is owned by the survivorship ledger
+    // (display/late_population.hpp): entry anchored at screen
+    // offer while TEAR-live, exactly-once per picture/strip.
+    // Run thread only; the decoder thread queues events under
+    // mutex_ (below) and never touches the ledger/fraction.
+    display::LatePopulation late_pop_;
+    display::LateFraction& late_ = late_pop_.fraction();
+    // Offer/overwrite/drop events from queue_frame (decoder
+    // thread, under mutex_), drained on the run thread before
+    // frame pick and before tick window reads.
+    struct LatePopEvent {
+        // CloseSegment rides the same deque (run113 F7):
+        // sequence-stamped under mutex_ at the flag setter,
+        // so ordering vs offers is exact - an offer queued
+        // after a TEAR toggle lands in the new segment, one
+        // queued before resolves/excludes in the old.
+        enum class Type { Offer, Overwritten, CloseSegment }
+            type = Type::Offer;
+        display::LatePopulation::Offer offer;
+        display::LateSegReason close_reason =
+            display::LateSegReason::Config;
+        double t_s = 0;  // overwrite/drop/close time
+    };
+    std::deque<LatePopEvent> late_events_;  // under mutex_
+    std::atomic<unsigned> late_events_dropped_{0};
+    // Segment-close snapshots collected during drain under
+    // mutex_, printed after unlock (run thread only).
+    std::vector<display::LatePopulation::SegmentSnapshot>
+        late_close_prints_;
+    int64_t late_prev_mismatch_ = 0;  // loud transition log
+    int64_t late_prev_anchor_mismatch_ = 0;
+    // Early picture currently shown (front or commit path):
+    // supersede resolution + segment-straddle margin guard.
+    uint64_t shown_early_pts_ = 0;
+    bool shown_early_valid_ = false;
+    uint64_t shown_early_seg_ = 0;
     // Run 90 gated late-% integral (display/late_target.hpp):
     // session-only, default OFF today-exact. Menu thread writes
     // mode atomic; run thread owns controller/offset.
@@ -486,9 +522,7 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<double> late_offset_us_{0};
     display::LateTarget late_target_;
     std::mutex late_mu_;  // menu arm vs run-thread tick (run96)
-    std::atomic<bool> late_segment_pending_{false};
     uint64_t late_last_judged_us_ = 0;
-    uint64_t pending_early_pts_ = 0;  // front early shown, whole not yet adopted
     unsigned skew_steps_seen_ = 0;    // jump segmentation trigger
     unsigned aged_pics_win_ = 0;
     unsigned slices_missing_win_ = 0;  // run90 population guard      // strip-phase pics at vblank age >2 s
@@ -537,12 +571,347 @@ class Ar9311Screen final : public PlaneScreen {
     bool early_ambiguous_ = false;  // assigned refresh ambiguous: censor, count missing loud
     bool early_boundary_flag_ = false;  // cliff/alias boundary for strip-phase pic
     unsigned alias_unwrapped_win_ = 0, alias_ambiguous_win_ = 0;
-    uint64_t early_reset_counted_pts_ = 0;  // reset already counted this pic missing; adopt must not recount
     void reset_assigner_state() {
         refresh_assigner_.reset();
         early_ambiguous_ = false;
         early_boundary_flag_ = false;
         early_boundary_valid_ = false;
+    }
+    // ---- Late population ledger wiring (run113) ----
+    // Decoder thread, mutex_ held: queue only, never feed the
+    // ledger/fraction or read run-thread globals. Snapshot
+    // fields are copied by value; slice done stamps are
+    // atomic loads, rows/expected/pic_seq are set before the
+    // unit is offered.
+    void queue_late_offer_locked(const DecodedUnit& frame) {
+        LatePopEvent ev;
+        ev.type = LatePopEvent::Type::Offer;
+        auto& o = ev.offer;
+        o.t_s = double(clock_us()) / 1e6;
+        o.pts = frame.pts;
+        o.early = frame.early;
+        o.tear_live = beam_tear_.load() && racing_live();
+        o.height = frame.height;
+        o.dec_end_us = frame.dec_end_ts;
+        if (frame.slices) {
+            o.expected = frame.slices->expected;
+            // pic_seq 0 is also the joiner's no-stamp value;
+            // treat it unknown rather than a repeating seq
+            // that would break the segment every picture.
+            o.seq = frame.slices->pic_seq > 0
+                        ? frame.slices->pic_seq : -1;
+            for (int i = 0; i < 4; ++i) {
+                o.rows[i] = frame.slices->s[i].row;
+                o.done_us[i] = frame.slices->s[i].done_us.load();
+            }
+        }
+        queue_late_event_locked(std::move(ev));
+    }
+    void queue_late_overwritten_locked(uint64_t pts) {
+        LatePopEvent ev;
+        ev.type = LatePopEvent::Type::Overwritten;
+        ev.offer.pts = pts;
+        ev.t_s = double(clock_us()) / 1e6;
+        queue_late_event_locked(std::move(ev));
+    }
+    void queue_late_event_locked(LatePopEvent ev) {
+        // Bounded: a stalled run loop must not grow this
+        // without limit. Drops are counted loud in the late
+        // pop line, never silent. Overflow never drops a
+        // CloseSegment: the oldest non-close event goes
+        // instead, an incoming non-close event drops itself
+        // when only closes are queued, and a close queued
+        // behind only closes exceeds the bound rather than
+        // vanish (a lost close merges two epochs' Late
+        // populations silently - the failure this prevents).
+        if (late_events_.size() >= 8192) {
+            const auto it = std::find_if(
+                late_events_.begin(), late_events_.end(),
+                [](const LatePopEvent& e) {
+                    return e.type !=
+                           LatePopEvent::Type::CloseSegment;
+                });
+            if (it != late_events_.end()) {
+                late_events_.erase(it);
+                ++late_events_dropped_;
+            } else if (ev.type !=
+                       LatePopEvent::Type::CloseSegment) {
+                ++late_events_dropped_;
+                return;
+            }
+        }
+        late_events_.push_back(std::move(ev));
+    }
+    void queue_late_close_locked(display::LateSegReason reason) {
+        LatePopEvent ev;
+        ev.type = LatePopEvent::Type::CloseSegment;
+        ev.close_reason = reason;
+        ev.t_s = double(clock_us()) / 1e6;
+        queue_late_event_locked(std::move(ev));
+    }
+    // Off-run-thread close request (menu/link/flush): enqueue
+    // under mutex_ so it sequences exactly against offers.
+    void queue_late_close(display::LateSegReason reason) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queue_late_close_locked(reason);
+    }
+    void flush_late_close_prints() {
+        for (const auto& snap : late_close_prints_)
+            print_late_segment_close(snap);
+        late_close_prints_.clear();
+    }
+    static std::string late_missing_by_class_str(
+            const uint64_t by_class[display::kLateMissingClasses]) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+            "never_offered=%llu superseded_absent=%llu "
+            "overwritten=%llu ambiguous=%llu unjudged=%llu "
+            "slices_missing=%llu boundary_invalid=%llu",
+            (unsigned long long)by_class[0],
+            (unsigned long long)by_class[1],
+            (unsigned long long)by_class[2],
+            (unsigned long long)by_class[3],
+            (unsigned long long)by_class[4],
+            (unsigned long long)by_class[5],
+            (unsigned long long)by_class[6]);
+        return buf;
+    }
+    void print_late_segment_close(
+            const display::LatePopulation::SegmentSnapshot& s) {
+        printf("late pop segment close: seg %llu reason %s age %.1fs "
+               "exp-slots %llu counted %llu present %llu "
+               "missing-by-class %s excluded offers %llu slots %llu "
+               "excluded-gap %llu excluded-reorder %llu "
+               "excluded-epoch %llu pending-open %llu "
+               "recon-mismatch %lld anchor-mismatch-pics %lld "
+               "anchor-mismatch-slots %lld\n",
+               (unsigned long long)s.seg_id,
+               display::late_seg_reason_name(s.reason),
+               s.t_close_s - s.t_start_s,
+               (unsigned long long)s.expected_slots,
+               (unsigned long long)s.counted_slots,
+               (unsigned long long)s.present_slots,
+               late_missing_by_class_str(s.missing_by_class).c_str(),
+               (unsigned long long)s.excluded_offers,
+               (unsigned long long)s.excluded_slots,
+               (unsigned long long)s.excluded_gap_slots,
+               (unsigned long long)s.excluded_reorder,
+               (unsigned long long)s.excluded_epoch_slots,
+               (unsigned long long)s.pending_open,
+               (long long)s.mismatch,
+               (long long)s.anchor_mismatch_pics,
+               (long long)s.anchor_mismatch_slots);
+        if (s.anchor_mismatch_pics != 0 ||
+            s.anchor_mismatch_slots != 0)
+            printf("late pop LATE POP ANCHOR MISMATCH segment %llu "
+                   "close anchor-mismatch-pics %lld "
+                   "anchor-mismatch-slots %lld - seq span vs "
+                   "accounted pictures do not balance\n",
+                   (unsigned long long)s.seg_id,
+                   (long long)s.anchor_mismatch_pics,
+                   (long long)s.anchor_mismatch_slots);
+        if (s.mismatch != 0)
+            printf("late pop LATE POP MISMATCH segment %llu close "
+                   "recon-mismatch %lld - denominator books do not "
+                   "balance, Late population untrusted\n",
+                   (unsigned long long)s.seg_id,
+                   (long long)s.mismatch);
+    }
+    // Run-thread tick closes (config / jump / source):
+    // enqueue CloseSegment in deque order against undrained
+    // offers, then drain immediately - offers queued before
+    // the close land in the closing segment, offers after
+    // it in the new one, and the close still lands this
+    // tick before any window read (tick semantics preserved;
+    // a direct close_segment here jumped the deque and
+    // re-homed undrained pre-close offers into the new
+    // segment). Pending entries exclude in the closing
+    // segment; nothing is seeded missing into the next.
+    void queue_late_close_and_drain(display::LateSegReason reason) {
+        queue_late_close(reason);
+        drain_late_events();
+    }
+    // Resolve an open entry from its offer snapshot
+    // (supersede/overwrite/whole-only adopt): present strips
+    // judged against the assigned refresh, only absent slots
+    // missing. Ambiguous censors all; no assigned refresh is
+    // boundary_invalid. Returns false when not open (already
+    // resolved/excluded - caller decides if that is a diag).
+    bool resolve_late_from_snapshot(
+            uint64_t pts,
+            display::LatePopulation::ResolveKind kind, double t_s) {
+        display::LatePopulation::Entry e;
+        if (!late_pop_.entry_snapshot(pts, e)) return false;
+        display::LatePopulation::Resolution r;
+        r.t_s = t_s;
+        r.pts = pts;
+        r.expected = e.expected;
+        r.boundary = e.boundary;
+        if (e.assignment_known && e.ambiguous) {
+            r.kind = display::LatePopulation::ResolveKind::Ambiguous;
+            return late_pop_.resolve(r);
+        }
+        if (!e.assignment_known || !(e.assigned_vblank_us > 0)) {
+            r.kind =
+                display::LatePopulation::ResolveKind::BoundaryInvalid;
+            return late_pop_.resolve(r);
+        }
+        r.kind = kind;
+        double worst = 0;
+        bool judged = false;
+        for (int i = 0; i < e.expected && i < 4; ++i) {
+            double ph = 0;
+            if (e.done_us[i] &&
+                display::strip_phase_us(e.assigned_vblank_us,
+                                        e.rows[i], e.height,
+                                        uint32_t(height_),
+                                        row_time_us(),
+                                        e.done_us[i], ph)) {
+                r.have[i] = true;
+                r.phase_us[i] = ph;
+                if (!judged || ph < worst) worst = ph;
+                judged = true;
+            }
+        }
+        r.judged = judged;
+        r.worst_us = worst;
+        return late_pop_.resolve(r);
+    }
+    // Drain queued decoder-thread events. mutex_ held by
+    // the caller (frame pick) or by drain_late_events()
+    // (tick): processing under the lock orders an offer
+    // before the pick that shows it. No printf under the
+    // lock: close snapshots collect into late_close_prints_
+    // and print after unlock. Batch-capped per loop
+    // iteration (FIFO order preserved; tick drains all
+    // before window reads). Overflow drops the oldest
+    // non-close event in queue_late_event_locked (never a
+    // CloseSegment) with a counter the grader fails on, and
+    // anchor/pending-age name the leak.
+    void drain_late_events_locked(size_t batch_cap) {
+        size_t done = 0;
+        while (!late_events_.empty() && done < batch_cap) {
+            ++done;
+            LatePopEvent ev = std::move(late_events_.front());
+            late_events_.pop_front();
+            if (ev.type == LatePopEvent::Type::CloseSegment) {
+                late_close_prints_.push_back(
+                    late_pop_.close_segment(ev.close_reason,
+                                            ev.t_s));
+                reset_assigner_state();
+                continue;
+            }
+            if (ev.type == LatePopEvent::Type::Overwritten) {
+                resolve_late_from_snapshot(
+                    ev.offer.pts,
+                    display::LatePopulation::ResolveKind::Overwritten,
+                    ev.t_s);
+                continue;
+            }
+            // Pts reuse while open with a new seq: resolve
+            // the old entry per-slot before the new offer
+            // enters (ledger auto-resolve is the backstop).
+            {
+                display::LatePopulation::Entry old;
+                if (late_pop_.entry_snapshot(ev.offer.pts, old) &&
+                    ev.offer.seq > 0 && old.seq > 0 &&
+                    ev.offer.seq != old.seq)
+                    resolve_late_from_snapshot(
+                        ev.offer.pts,
+                        display::LatePopulation::ResolveKind::Superseded,
+                        ev.offer.t_s);
+            }
+            const auto res = late_pop_.offer(ev.offer);
+            display::LatePopulation::SegmentSnapshot closed;
+            if (late_pop_.take_closed_snapshot(closed)) {
+                // Seq break inside offer: cadence epoch broke
+                // with it, reset before assigning the entry
+                // that opened the new segment. Print queued
+                // for after unlock, exactly once.
+                reset_assigner_state();
+                late_close_prints_.push_back(closed);
+            }
+            (void)res;
+            // Assigned refresh at entry, for every entered
+            // picture (shown, superseded, overwritten and
+            // whole-only alike): cadence continuity sees the
+            // whole stream, and resolution never guesses a
+            // refresh the assigner did not give. Normally one
+            // unassigned entry (this offer's); an epoch-
+            // restart replay enters its buffered pictures
+            // inside this offer, and all of them assign here
+            // in offer order before the next event drains.
+            for (const auto& e : late_pop_.unassigned_open()) {
+                const uint64_t strip0_done = e.done_us[0]
+                    ? e.done_us[0] : e.dec_end_us;
+                const double v =
+                    strip0_done ? vblank_for(strip0_done) : 0;
+                if (v && strip0_done) {
+                    const auto assigned = refresh_assigner_.assign(
+                        v, strip0_done,
+                        panel_period_now(strip0_done),
+                        expected_margin_us_.load());
+                    if (assigned.alias_unwrapped)
+                        ++alias_unwrapped_win_;
+                    if (assigned.ambiguous) ++alias_ambiguous_win_;
+                    late_pop_.set_assignment(
+                        e.pts, assigned.vblank_us,
+                        assigned.ambiguous,
+                        assigned.boundary ||
+                            assigned.alias_unwrapped);
+                } else {
+                    late_pop_.set_assignment(e.pts, 0, false, false);
+                }
+            }
+        }
+    }
+    void drain_late_events() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            drain_late_events_locked(SIZE_MAX);  // tick: drain all
+        }
+        flush_late_close_prints();
+    }
+    // Early picture shown (front or commit path): the
+    // previous shown early whose whole never adopted resolves
+    // superseded per-slot; this picture's boundary globals
+    // come from its ledger assignment in TEAR.
+    void note_early_shown(const DecodedUnit& frame) {
+        if (shown_early_valid_ && shown_early_pts_ != frame.pts)
+            resolve_late_from_snapshot(
+                shown_early_pts_,
+                display::LatePopulation::ResolveKind::Superseded,
+                double(frame.dec_end_ts) / 1e6);
+        shown_early_pts_ = frame.pts;
+        shown_early_valid_ = true;
+        shown_early_seg_ = late_pop_.seg_id();
+        late_pop_.mark_shown(frame.pts);
+        if (!beam_tear_.load()) return;  // gated: early_safe owns globals
+        display::LatePopulation::Entry e;
+        if (late_pop_.entry_snapshot(frame.pts, e) &&
+            e.assignment_known) {
+            early_ambiguous_ = e.ambiguous;
+            early_boundary_flag_ = e.boundary;
+            early_vblank_us_ = e.assigned_vblank_us;
+            early_boundary_valid_ =
+                e.assigned_vblank_us > 0 && !e.ambiguous;
+            if (early_boundary_valid_) {
+                early_boundary_us_ = e.assigned_vblank_us;
+                if (e.expected >= 2 && e.expected <= 4 && e.height) {
+                    const double reach = display::beam_reach_us_d(
+                        e.assigned_vblank_us, e.rows[e.expected - 1],
+                        e.height, uint32_t(height_), row_time_us());
+                    if (reach) early_boundary_us_ = reach;
+                }
+            }
+        } else {
+            // Excluded/straddle early: no assignment to judge
+            // by, margin unjudged rather than fossil-read.
+            early_ambiguous_ = false;
+            early_boundary_flag_ = false;
+            early_boundary_valid_ = false;
+            early_vblank_us_ = 0;
+        }
     }
     uint64_t ui_defer_since_us_ = 0;  // when the current UI-only deferral window started (run thread only)
     std::atomic<uint64_t> early_shown_{0}, early_adopted_{0}, early_late_{0}, early_refused_{0};
@@ -555,6 +924,8 @@ class Ar9311Screen final : public PlaneScreen {
         if (on == in_order_) return;
         std::lock_guard<std::mutex> lock(mutex_);
         in_order_ = on;
+        for (const auto& h : held_)
+            if (h) queue_late_overwritten_locked(h->pts);
         held_.clear();
         printf("screen lock: %s\n", on ? "pictures near the deadline - shown in order, one a refresh"
                                        : "pictures clear of the deadline - newest first again");
@@ -717,10 +1088,16 @@ class Ar9311Screen final : public PlaneScreen {
     // not menu-thread synchronous consumes or bad seconds.
     void apply_late_pending(uint64_t now, bool judged = false) {
         std::lock_guard<std::mutex> lock(late_mu_);
+        // Run113: link-loss gap segments the Late population
+        // whether or not Late/Phase is armed (shadow
+        // denominator too); offset revert below stays gated
+        // on an armed dial as before.
+        if (late_last_judged_us_ && now > late_last_judged_us_ &&
+            now - late_last_judged_us_ > 10000000)
+            queue_late_close(display::LateSegReason::LinkLoss);
         if (late_last_judged_us_ && now > late_last_judged_us_ &&
             now - late_last_judged_us_ > 10000000 &&
             (late_target_.mode_pct() != 0 || phase_target_ms_.load() != 0)) {
-            reset_assigner_state();
             const double delta = late_target_.link_loss();
             late_offset_us_.store(0);
             // Run101: Late % and Phase are persisted operating
@@ -736,7 +1113,7 @@ class Ar9311Screen final : public PlaneScreen {
         double delta = 0;
         if (const int lp = late_pending_.consume(late_target_, &delta); lp >= 0) {
             late_offset_us_.store(late_target_.offset_us());
-            late_segment_pending_.store(true);
+            queue_late_close(display::LateSegReason::LateSegment);
             printf("display: late target %s RUNNING (controller mode %d%%, persisted, offset step %+.0f us noted at composition, window discard pending tick)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
                    late_target_.mode_pct(), delta);
@@ -810,16 +1187,10 @@ class Ar9311Screen final : public PlaneScreen {
         if (!clock_lock_on_ || now < lock_next_us_) return;
         lock_next_us_ = now + 1000000;
         apply_late_pending(now, true);
-        bool late_segment_reset_this_second = false;
-        if (late_segment_pending_.exchange(false)) {
-            late_segment_reset_this_second = true;
-            late_.segment_reset(display::LateFraction::ResetReason::Config); reset_assigner_state();
-            if (pending_early_pts_) {
-                late_.add_missing(double(now) / 1e6, late_.expected_strips());
-                early_reset_counted_pts_ = pending_early_pts_;
-            }
-            pending_early_pts_ = 0;
-        }
+        // Run113: queued offer/overwrite events and pending
+        // segment closes land before this tick reads any
+        // Late window (innov1s, fit, 5 s log).
+        drain_late_events();
         // Run99: the /tmp beam-race hook is deleted. It silently
         // overrode the saved Beam Racing setting with no menu or
         // log indication (Alex: real HUD toggles, never /tmp).
@@ -832,7 +1203,11 @@ class Ar9311Screen final : public PlaneScreen {
             source = pending_source_;
         }
         if (!source.empty() && source != source_) {
+            const bool had_source = !source_.empty();
             source_ = source;
+            if (had_source)
+                queue_late_close_and_drain(
+                    display::LateSegReason::SourceChange);
             pacing_.discontinuity();  // another air unit: new measurement session
             duty_.reset();
             span_ewma_us_.store(-1);
@@ -922,12 +1297,8 @@ class Ar9311Screen final : public PlaneScreen {
                    kCfgNames[cfg >= 1 && cfg <= 13 ? cfg : 0],
                    (cfgmask & (cfgmask - 1)) ? "+more" : "");
             clock_skew_.reset();  // pipeline delay floor steps; air stamps do not
-            late_.segment_reset(display::LateFraction::ResetReason::Config); reset_assigner_state();
-            if (pending_early_pts_) {
-                late_.add_missing(double(now) / 1e6, late_.expected_strips());
-                early_reset_counted_pts_ = pending_early_pts_;
-            }
-            pending_early_pts_ = 0;
+            queue_late_close_and_drain(
+                display::LateSegReason::Config);
             for (const auto& pr : pairs) air_lsq_.feed(pr.first);
         } else {
             for (const auto& pr : pairs) air_lsq_.feed(pr.first);
@@ -1128,12 +1499,8 @@ class Ar9311Screen final : public PlaneScreen {
                 clock_lock_.late_segment_count() != late_seg_logged_;
             late_seg_logged_ = clock_lock_.late_segment_count();
             if (late_seg) {
-                late_.segment_reset(display::LateFraction::ResetReason::Jump); reset_assigner_state();
-                if (pending_early_pts_) {
-                    late_.add_missing(double(now) / 1e6, late_.expected_strips());
-                    early_reset_counted_pts_ = pending_early_pts_;
-                }
-                pending_early_pts_ = 0;
+                queue_late_close_and_drain(
+                    display::LateSegReason::Jump);
                 if (clock_lock_.jump_count() == jump_logged_)
                     printf("screen lock: t=%.1f late window segmented (fired confirm of latched candidate, no new jump count)\n",
                            double(now) / 1e6);
@@ -1541,13 +1908,14 @@ class Ar9311Screen final : public PlaneScreen {
                         "inner-not-settled";
                     lin.manual_phase_ms = phase_target_ms_.load();
                     lin.strip_window_valid = lw60.valid;
+                    lin.strip_watchdog_valid = lw60.watchdog_valid;
                     lin.strip_fill = lw60.strip_fill;
                     lin.strip_late_frac = lw60.strip_late_frac;
                     lin.strip_total = lw60.strip_total;
                     lin.severe_win = severe_win_;
                     lin.repeat_pct = repeat_pct;
                     lin.pacing_sd_us = pacing.sd_us;
-                    {   // Run96 fit10s residual quantile, update5s.
+                    {   // Run112 fit10s direct pooled strip quantile, update5s.
                         // All-strip denominator incl missing/
                         // superseded slots; NO forced valid/fill.
                         const auto lw10 = late_.window(now_s, 10);
@@ -1642,13 +2010,30 @@ class Ar9311Screen final : public PlaneScreen {
                         // nonzero manual Phase bench dial is
                         // always visible, never dormant-silent.
                         std::lock_guard<std::mutex> lk(phase_status_mu_);
-                        char lb[128];
-                        if (late_target_.mode_pct() != 0)
+                        char lb[192];
+                        if (late_target_.mode_pct() != 0) {
+                            // Run113: measured strip fraction
+                            // beside the dial, or why there is
+                            // none - commanded is not running
+                            // evidence on its own.
+                            char pop[48];
+                            if (lw60.valid)
+                                std::snprintf(pop, sizeof(pop),
+                                    " strip %.2f%%",
+                                    lw60.strip_late_frac * 100.0);
+                            else if (lin.strip_fit_unreachable)
+                                std::snprintf(pop, sizeof(pop),
+                                              " unreachable");
+                            else
+                                std::snprintf(pop, sizeof(pop),
+                                              " pop-invalid");
                             std::snprintf(lb, sizeof(lb),
-                                "LATE %d%% off %+.1fms %s",
+                                "LATE %d%% off %+.1fms %s%s",
                                 late_target_.mode_pct(),
                                 late_target_.offset_us() / 1000.0,
-                                display::LateTarget::state_name(lout.state));
+                                display::LateTarget::state_name(lout.state),
+                                pop);
+                        }
                         else
                             std::snprintf(lb, sizeof(lb),
                                 "PHASE %+dms BENCH persisted",
@@ -1657,13 +2042,47 @@ class Ar9311Screen final : public PlaneScreen {
                             (phase_status_.empty() ? "" : " " + phase_status_);
                     }
                 }
-                if (!lw60.valid && lw60.pic_adopted == 0)
-                    printf("late fraction POPULATION EMPTY: mode %d%% state %s offset %+.0f us total %u superseded %u fill %.2f frac na cand na resets %u - adopted feed starved, toggle cannot actuate\n",
+                // Run113: empty means no present strips in a
+                // valid window, whatever the pic diagnostic
+                // adopted count says (pic_adopted > 0 with
+                // strip_n == 0 is exactly the starved shape
+                // the old condition hid).
+                if (!lw60.valid && lw60.strip_n == 0)
+                    printf("late fraction POPULATION EMPTY: mode %d%% state %s offset %+.0f us total %u strip-total %u strip-n %u superseded %u fill %.2f frac na cand na resets %u seg %llu pending-open %zu excluded %llu - strip feed starved, toggle cannot actuate\n",
                            late_target_.mode_pct(),
                            display::LateTarget::state_name(lout.state),
-                           lout.offset_us, lw60.pic_total, lw60.pic_superseded,
-                           lw60.strip_fill, late_.resets());
-                printf("late strips %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u strip-frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d strip-frac %.2f%% cand2 %+.2f ms, 15s valid %d strip-frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u strip-clamp-lo/hi %u/%u\n",
+                           lout.offset_us, lw60.pic_total,
+                           lw60.strip_total, lw60.strip_n,
+                           lw60.pic_superseded,
+                           lw60.strip_fill, late_.resets(),
+                           (unsigned long long)late_pop_.seg_id(),
+                           late_pop_.pending_open(),
+                           (unsigned long long)late_pop_.excluded_offers());
+                // Candidate raws/applied and strip-frac read
+                // na when their window is invalid (run113):
+                // +0.00 / -1.00 sentinels read as measurements.
+                auto cand_str = [](bool valid, double raw_ms,
+                                   double applied_ms) {
+                    char b[32];
+                    if (!valid) std::snprintf(b, sizeof(b), "na/na");
+                    else std::snprintf(b, sizeof(b), "%+.2f/%+.2f",
+                                       raw_ms, applied_ms);
+                    return std::string(b);
+                };
+                auto frac_str = [](bool valid, double frac) {
+                    char b[32];
+                    if (!valid) std::snprintf(b, sizeof(b), "na");
+                    else std::snprintf(b, sizeof(b), "%.2f%%",
+                                       frac * 100.0);
+                    return std::string(b);
+                };
+                auto raw_str = [](bool valid, double raw_ms) {
+                    char b[32];
+                    if (!valid) std::snprintf(b, sizeof(b), "na");
+                    else std::snprintf(b, sizeof(b), "%+.2f", raw_ms);
+                    return std::string(b);
+                };
+                printf("late strips %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d pic-total %u pic-adopted %u pic-superseded %u pic-missing %u missing-pending %zu bnd %u pic-recon %u/%u late %u strip-frac %s fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %s 2%% %s 5%% %s 10%% %s clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d strip-frac %s cand2 %s ms, 15s valid %d strip-frac %s cand2 %s ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u strip-clamp-lo/hi %u/%u\n",
                        late_target_.mode_pct() ? "target" : "shadow",
                        late_target_.mode_pct(),
                        display::LateTarget::state_name(lout.state),
@@ -1680,31 +2099,37 @@ class Ar9311Screen final : public PlaneScreen {
                        lout.want_delta_us,
                        lw60.pic_depth_mean_us, lw60.pic_depth_p90_us,
                        lw60.valid ? 1 : 0, lw60.pic_total, lw60.pic_adopted,
-                       lw60.pic_superseded, lw60.pic_missing, pending_early_pts_ ? 1 : 0,
+                       lw60.pic_superseded, lw60.pic_missing, late_pop_.pending_open(),
                        lw60.pic_boundary,
                        lw60.pic_adopted + lw60.pic_superseded + lw60.pic_missing, lw60.pic_total,
                        lw60.strip_late,
-                       lw60.valid ? lw60.strip_late_frac * 100.0 : -1.0,
+                       frac_str(lw60.valid, lw60.strip_late_frac).c_str(),
                        lw60.strip_fill,
                        lw60.pic_depth_mean_us, lw60.pic_depth_p90_us,
                        lw60.pic_median_worst_us,
-                       lw60.valid ? lw60.strip_raw_offset_us[0] / 1000.0 : 0.0,
-                       late_.applied_us(0) / 1000.0,
-                       lw60.valid ? lw60.strip_raw_offset_us[1] / 1000.0 : 0.0,
-                       late_.applied_us(1) / 1000.0,
-                       lw60.valid ? lw60.strip_raw_offset_us[2] / 1000.0 : 0.0,
-                       late_.applied_us(2) / 1000.0,
-                       lw60.valid ? lw60.strip_raw_offset_us[3] / 1000.0 : 0.0,
-                       late_.applied_us(3) / 1000.0,
+                       cand_str(lw60.valid && lw60.strip_raw_valid[0],
+                                lw60.strip_raw_offset_us[0] / 1000.0,
+                                late_.applied_us(0) / 1000.0).c_str(),
+                       cand_str(lw60.valid && lw60.strip_raw_valid[1],
+                                lw60.strip_raw_offset_us[1] / 1000.0,
+                                late_.applied_us(1) / 1000.0).c_str(),
+                       cand_str(lw60.valid && lw60.strip_raw_valid[2],
+                                lw60.strip_raw_offset_us[2] / 1000.0,
+                                late_.applied_us(2) / 1000.0).c_str(),
+                       cand_str(lw60.valid && lw60.strip_raw_valid[3],
+                                lw60.strip_raw_offset_us[3] / 1000.0,
+                                late_.applied_us(3) / 1000.0).c_str(),
                        late_.clamp_hits(0), late_.clamp_hits(1),
                        late_.clamp_hits(2), late_.clamp_hits(3),
                        late_.deadband_us(1),
                        lw30.valid ? 1 : 0,
-                       lw30.valid ? lw30.strip_late_frac * 100.0 : -1.0,
-                       lw30.valid ? lw30.strip_raw_offset_us[1] / 1000.0 : 0.0,
+                       frac_str(lw30.valid, lw30.strip_late_frac).c_str(),
+                       raw_str(lw30.valid && lw30.strip_raw_valid[1],
+                               lw30.strip_raw_offset_us[1] / 1000.0).c_str(),
                        lw15.valid ? 1 : 0,
-                       lw15.valid ? lw15.strip_late_frac * 100.0 : -1.0,
-                       lw15.valid ? lw15.strip_raw_offset_us[1] / 1000.0 : 0.0,
+                       frac_str(lw15.valid, lw15.strip_late_frac).c_str(),
+                       raw_str(lw15.valid && lw15.strip_raw_valid[1],
+                               lw15.strip_raw_offset_us[1] / 1000.0).c_str(),
                        late_.resets(), repeat_pct, pacing.sd_us,
                        r0_commit_mean,
                        lw60.strip_total
@@ -1713,6 +2138,98 @@ class Ar9311Screen final : public PlaneScreen {
                        lw60.valid ? 1 : 0,
                        late_.clamp_lo(), late_.clamp_hi(),
                        late_.strip_clamp_lo(), late_.strip_clamp_hi());
+                // Run113 population ledger line: the
+                // denominator's books, every 5 s beside the
+                // fraction they feed. mismatch != 0 is loud
+                // on transition and on return to 0.
+                {
+                    uint64_t seg_missing_by[display::kLateMissingClasses];
+                    for (int ci = 0; ci < display::kLateMissingClasses; ++ci)
+                        seg_missing_by[ci] = late_pop_.missing_by_class(
+                            display::LateMissingClass(ci));
+                    const int64_t mismatch = late_pop_.mismatch();
+                    printf("late pop: t=%.1f seg %llu seg-age %.1fs "
+                           "exp-strips %d cmd/run/pend %d/%d/%d "
+                           "mismatch-s %u strip60 n/total/missing/late "
+                           "%u/%u/%u/%u present-frac %.3f exp-slots %llu "
+                           "counted %llu present %llu missing-by-class %s "
+                           "excluded offers %llu slots %llu "
+                           "excluded-gap %llu excluded-reorder %llu "
+                           "pending-open %zu pending-slots %llu "
+                           "pending-oldest-age %.1f "
+                           "recon-mismatch %lld anchor-mismatch-pics %lld "
+                           "anchor-mismatch-slots %lld dup-res %llu "
+                           "unknown-res %llu dup-offer %llu seq-breaks %llu "
+                           "gap-pics %llu exp-fallback %llu "
+                           "events-dropped %u\n",
+                           now_s,
+                           (unsigned long long)late_pop_.seg_id(),
+                           now_s - late_pop_.seg_start_s(),
+                           late_pop_.expected_strips(),
+                           late_pending_.commanded.load(),
+                           late_pending_.running.load(),
+                           late_pending_.pending.load(),
+                           late_pending_.mismatch_s(),
+                           lw60.strip_n, lw60.strip_total,
+                           lw60.strip_missing, lw60.strip_late,
+                           lw60.strip_total
+                               ? double(lw60.strip_n) / lw60.strip_total
+                               : 0.0,
+                           (unsigned long long)late_pop_.expected_slots(),
+                           (unsigned long long)late_pop_.counted_slots(),
+                           (unsigned long long)late_pop_.present_slots(),
+                           late_missing_by_class_str(seg_missing_by).c_str(),
+                           (unsigned long long)late_pop_.excluded_offers(),
+                           (unsigned long long)late_pop_.excluded_slots(),
+                           (unsigned long long)late_pop_.excluded_gap_slots(),
+                           (unsigned long long)late_pop_.excluded_reorder(),
+                           late_pop_.pending_open(),
+                           (unsigned long long)late_pop_.pending_open_slots(),
+                           late_pop_.pending_oldest_offer_s() >= 0
+                               ? now_s - late_pop_.pending_oldest_offer_s()
+                               : -1.0,
+                           (long long)mismatch,
+                           (long long)late_pop_.anchor_mismatch_pics(),
+                           (long long)late_pop_.anchor_mismatch_slots(),
+                           (unsigned long long)late_pop_.duplicate_resolutions(),
+                           (unsigned long long)late_pop_.unknown_resolutions(),
+                           (unsigned long long)late_pop_.duplicate_offers(),
+                           (unsigned long long)late_pop_.seq_breaks(),
+                           (unsigned long long)late_pop_.gap_pictures(),
+                           (unsigned long long)late_pop_.expected_fallbacks(),
+                           late_events_dropped_.load());
+                    if (mismatch != 0 && late_prev_mismatch_ == 0)
+                        printf("late pop LATE POP MISMATCH seg %llu "
+                               "recon-mismatch %lld - denominator "
+                               "books do not balance, Late "
+                               "population untrusted\n",
+                               (unsigned long long)late_pop_.seg_id(),
+                               (long long)mismatch);
+                    if (mismatch == 0 && late_prev_mismatch_ != 0)
+                        printf("late pop LATE POP MISMATCH cleared "
+                               "seg %llu recon-mismatch 0\n",
+                               (unsigned long long)late_pop_.seg_id());
+                    late_prev_mismatch_ = mismatch;
+                    const int64_t anchor_mismatch =
+                        late_pop_.anchor_mismatch_pics();
+                    if (anchor_mismatch != 0 &&
+                        late_prev_anchor_mismatch_ == 0)
+                        printf("late pop LATE POP ANCHOR MISMATCH "
+                               "seg %llu anchor-mismatch-pics %lld "
+                               "anchor-mismatch-slots %lld - seq "
+                               "span vs accounted pictures do not "
+                               "balance\n",
+                               (unsigned long long)late_pop_.seg_id(),
+                               (long long)anchor_mismatch,
+                               (long long)late_pop_.anchor_mismatch_slots());
+                    if (anchor_mismatch == 0 &&
+                        late_prev_anchor_mismatch_ != 0)
+                        printf("late pop LATE POP ANCHOR MISMATCH "
+                               "cleared seg %llu "
+                               "anchor-mismatch-pics 0\n",
+                               (unsigned long long)late_pop_.seg_id());
+                    late_prev_anchor_mismatch_ = anchor_mismatch;
+                }
             }
             torn_all_win_ = severe_win_ = 0;
             pic_margin_us_.clear();
@@ -2182,7 +2699,13 @@ class Ar9311Screen final : public PlaneScreen {
         }
         // The joiner offers early pictures; the screen takes them only
         // while beam racing. Whole pictures flow as before either way.
-        if (frame->early && !racing_live()) return;
+        // Run113: the refused early still queues a ledger offer
+        // event so the exclusion is counted, not vanished.
+        if (frame->early && !racing_live()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            queue_late_offer_locked(*frame);
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const bool early = frame->early;
@@ -2190,14 +2713,27 @@ class Ar9311Screen final : public PlaneScreen {
                 if (!latest_->early) ++lock_replaced_;
                 else if (!early && frame->pts == latest_->pts) ++lock_replaced_early_whole_;
                 else ++lock_replaced_early_next_;
+                // Run113: overwritten before pick resolves
+                // per-slot in the ledger - except an early
+                // overwritten by its own whole, which is the
+                // same entry completing, not a drop.
+                if (early || frame->pts != latest_->pts)
+                    queue_late_overwritten_locked(latest_->pts);
             }
             // An early picture is never held: its whole picture follows in
             // milliseconds, and holding it would show the oldest instead of
             // the newest - the opposite of racing.
             if (in_order_ && !early) {
                 held_.push_back(frame);
-                while (held_.size() > 1) { held_.pop_front(); ++held_dropped_; }
+                while (held_.size() > 1) {
+                    queue_late_overwritten_locked(held_.front()->pts);
+                    held_.pop_front(); ++held_dropped_;
+                }
             }
+            // Run113 ledger entry anchor: every offer queues
+            // here (decoder thread, mutex_ held); the run
+            // thread drains before frame pick / tick reads.
+            queue_late_offer_locked(*frame);
             const uint64_t frame_cap_air_us = frame->cap_air_us;   // before the move: frame is null after it
             // Span measurement only: an early picture's bottom ETA less
             // its strip-0 decode stamp is the strips' span EWMA the
@@ -2286,15 +2822,39 @@ class Ar9311Screen final : public PlaneScreen {
         if (mode < 0 || mode > 2) return;
         const bool on = mode != 0;
         const bool tear = mode == 2;
-        if (on == beam_race_ && tear == beam_tear_) return;
-        if (beam_tear_ && !tear && phase_target_ms_.load() != 0) {
+        bool leaving_tear = false;
+        {
+            // beam_tear_ store + CloseSegment enqueue atomic
+            // under mutex_ (the same lock queue_frame holds
+            // while stamping an offer's tear_live and
+            // enqueueing it): an offer queued before the
+            // toggle carries the old tear_live and lands in
+            // the closing segment, one queued after carries
+            // the new tear_live and lands in the new segment.
+            // Storing beam_tear_ before acquiring the lock
+            // let a racing offer take the new mode into the
+            // old segment. Degraded reset rides the same
+            // lock for the same reason (racing_live()).
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (on == beam_race_.load() &&
+                tear == beam_tear_.load())
+                return;
+            leaving_tear = beam_tear_.load() && !tear;
+            beam_degraded_.store(false);
+            degrade_mode_changed_.store(true);  // tick: grace + count reset
+            beam_race_.store(on);
+            beam_tear_.store(tear);
+            // Run113: TEAR-live toggle segments the Late
+            // population (run thread closes + logs; degraded
+            // suspension does not - entered entries resolve
+            // at adopt across a trip).
+            queue_late_close_locked(
+                display::LateSegReason::TearToggle);
+        }
+        if (leaving_tear && phase_target_ms_.load() != 0) {
             const int was = phase_target_ms_.exchange(0);
             printf("display: manual Phase %+d ms auto-zeroed leaving TEAR (bench dial containment)\n", was);
         }
-        beam_degraded_.store(false);
-        degrade_mode_changed_.store(true);  // tick: grace + count reset
-        beam_race_ = on;
-        beam_tear_ = tear;
         clock_lock_.set_beam_race(on);
         if (!on) clock_lock_.set_target_us(slack_target_us_.load());
         if (on) set_in_order(false);
@@ -2373,7 +2933,7 @@ class Ar9311Screen final : public PlaneScreen {
         if (code >= 1 && code <= 13) config_pending_.fetch_or(1 << (code - 1));
     }
     void note_link_fallback_step(int rung) override {
-        late_segment_pending_.store(true);
+        queue_late_close(display::LateSegReason::LateSegment);
         printf("screen lock: link fallback tier R%d step informed - Late window segmented once, offset held, no correction/reset\n", rung);
     }
     // Tear Fallback: the tick reads the atomic within a second.
@@ -2416,6 +2976,7 @@ class Ar9311Screen final : public PlaneScreen {
     }
     void request_flush() override {
         std::unique_lock<std::mutex> lock(mutex_);
+        queue_late_close_locked(display::LateSegReason::Flush);
         latest_.reset();
         held_.clear();
         wake_.notify_all();
@@ -2561,6 +3122,9 @@ class Ar9311Screen final : public PlaneScreen {
                 source_width=1920; source_height=1080;
             }
             while (!*stop_ && !failed_) {
+                // Close snapshots collected under mutex_ in
+                // drain print here, after unlock.
+                flush_late_close_prints();
                 drop_expired_fbs();
                 // Front mode makes no flips, so the per-second lock /
                 // degraded / camlock tick rides strip-0 adopts instead
@@ -2589,6 +3153,11 @@ class Ar9311Screen final : public PlaneScreen {
                 std::shared_ptr<DecodedUnit> frame;
                 {
                     std::unique_lock<std::mutex> lock(mutex_);
+                    // Run113: ledger events drain before frame
+                    // pick, so an offer is entered (and its
+                    // refresh assigned) before the pick that
+                    // shows/adopts it.
+                    drain_late_events_locked(1024);  // batch cap, FIFO
                     // In order: the oldest held picture, else nothing new.
                     frame = !in_order_ ? latest_ : held_.empty() ? showing.frame : held_.front();
                     // Front-buffer owner for the strips joiner: the
@@ -2596,8 +3165,16 @@ class Ar9311Screen final : public PlaneScreen {
                     // gates the query).
                     front_owner_ = showing.frame ? std::weak_ptr<void>(showing.frame->frame_ref)
                                                  : std::weak_ptr<void>{};
-                    if (!hold_video_ && frame && frame->dec_end_ts && clock_us() - frame->dec_end_ts > 2000000)
+                    if (!hold_video_ && frame && frame->dec_end_ts && clock_us() - frame->dec_end_ts > 2000000) {
+                        // Aged out unshown: resolve per-slot
+                        // overwritten, never vanish (run113).
+                        if (frame != showing.frame)
+                            resolve_late_from_snapshot(
+                                frame->pts,
+                                display::LatePopulation::ResolveKind::Overwritten,
+                                double(clock_us()) / 1e6);
                         frame.reset();
+                    }
                     // Adopt BEFORE the deadline wait: the whole of a
                     // picture shown early is already on screen (the
                     // decoder finished it in the scanned buffer), so
@@ -2612,11 +3189,35 @@ class Ar9311Screen final : public PlaneScreen {
                     if (frame && !frame->early && showing.frame && showing.frame->early &&
                         frame->pts == showing.frame->pts) {
                         ++early_adopted_;
-                        if (pending_early_pts_ == frame->pts)
-                            pending_early_pts_ = 0;
+                        // Run113: a segment close since this
+                        // early was shown excluded its entry in
+                        // the closing segment; margin/torn are
+                        // unjudged across the straddle and the
+                        // ledger resolve below is a counted
+                        // duplicate diagnostic, not a feed into
+                        // the new segment (seed-missing deleted).
                         const bool reset_counted =
-                            early_reset_counted_pts_ == frame->pts;
-                        if (reset_counted) early_reset_counted_pts_ = 0;
+                            shown_early_valid_ &&
+                            shown_early_pts_ == frame->pts &&
+                            shown_early_seg_ != late_pop_.seg_id();
+                        const bool late_entry_open =
+                            late_pop_.is_open(frame->pts);
+                        const bool late_tear_live =
+                            beam_tear_.load() && racing_live();
+                        bool late_resolved = false;
+                        auto late_resolve = [&](display::LatePopulation::Resolution r) {
+                            // Entered entries resolve regardless
+                            // of current mode (degraded trip
+                            // between early and whole counts
+                            // once); a non-open entry resolves
+                            // only as a TEAR-live diagnostic.
+                            if (!late_entry_open && !late_tear_live)
+                                return;
+                            r.t_s = double(frame->dec_end_ts) / 1e6;
+                            r.pts = frame->pts;
+                            late_pop_.resolve(r);
+                            late_resolved = true;
+                        };
                         // No fresh boundary (vblank stale >1 s in
                         // front mode, run 35): margin/tearing are
                         // unjudged, never read off a fossil boundary.
@@ -2644,28 +3245,29 @@ class Ar9311Screen final : public PlaneScreen {
                         // vblank as the margin above. Whole picture
                         // in hand, so every strip's done stamp is
                         // final; missing ones count as missing.
-                        if (!reset_counted && early_boundary_valid_ && !frame->slices &&
-                            beam_tear_.load() && racing_live()) {
+                        if (early_boundary_valid_ && !frame->slices &&
+                            (late_entry_open || late_tear_live)) {
                             // Population guard: never superseded-
                             // only denominator. Margin = last-
-                            // strip phase, judged late input.
+                            // strip phase, judged late input;
+                            // slots missing slices_missing.
                             ++slices_missing_win_;
-                            late_.add_adopted(
-                                double(frame->dec_end_ts) / 1e6,
-                                margin_us, false);
-                            late_.add_missing_strips(
-                                double(frame->dec_end_ts) / 1e6,
-                                late_.expected_strips());
+                            display::LatePopulation::Resolution r;
+                            r.kind = display::LatePopulation::ResolveKind::SlicesMissing;
+                            r.judged = !reset_counted;
+                            r.worst_us = margin_us;
+                            late_resolve(r);
                         }
-                        if (!reset_counted && early_ambiguous_ && beam_tear_.load() &&
-                            racing_live()) {
-                            // Ambiguous assigned refresh: missing loud,
-                            // never counted early (run112 alias censor).
-                            late_.add_missing(
-                                double(frame->dec_end_ts) / 1e6,
-                                late_.expected_strips());
+                        if (early_ambiguous_ &&
+                            (late_entry_open || late_tear_live)) {
+                            // Ambiguous assigned refresh: all
+                            // slots missing ambiguous, never
+                            // counted early (run112 alias censor).
+                            display::LatePopulation::Resolution r;
+                            r.kind = display::LatePopulation::ResolveKind::Ambiguous;
+                            late_resolve(r);
                         }
-                        if (!reset_counted && early_boundary_valid_ && early_vblank_us_ &&
+                        if (early_boundary_valid_ && early_vblank_us_ &&
                             frame->slices) {
                             uint32_t rows[4] = {};
                             uint64_t done[4] = {};
@@ -2681,17 +3283,25 @@ class Ar9311Screen final : public PlaneScreen {
                                 row_time_us(), period_now,
                                 beam_tear_.load() && racing_live(),
                                 early_boundary_flag_);
-                            // Late-fraction shadow feed (run 87):
-                            // TEAR front only, worst-strip phase,
-                            // boundary included. Vblank age >2 s
-                            // flags degraded measurement.
-                            if (pic.expected >= 1 && pic.expected <= 4)
-                                late_.set_expected_strips(pic.expected);
-                            if (!pic.judged && beam_tear_.load() &&
-                                racing_live()) {
-                                late_.add_missing(
-                                    double(frame->dec_end_ts) / 1e6,
-                                    late_.expected_strips());
+                            // Late feed via the ledger (run113):
+                            // present strips judged, absent
+                            // slots missing unjudged, exactly
+                            // once. Vblank age >2 s flags
+                            // degraded measurement.
+                            if (!late_resolved && !early_ambiguous_) {
+                                display::LatePopulation::Resolution r;
+                                r.kind = pic.judged
+                                    ? display::LatePopulation::ResolveKind::Adopted
+                                    : display::LatePopulation::ResolveKind::Unjudged;
+                                r.expected = pic.expected;
+                                r.judged = pic.judged;
+                                r.worst_us = pic.worst_us;
+                                r.boundary = pic.boundary;
+                                for (int si = 0; si < pic.expected && si < 4; ++si) {
+                                    r.have[si] = pic.have[si];
+                                    r.phase_us[si] = pic.phase_us[si];
+                                }
+                                late_resolve(r);
                             }
                             // Run97 capture-residual feed: strip
                             // capture (air cap + row readout) vs
@@ -2706,30 +3316,20 @@ class Ar9311Screen final : public PlaneScreen {
                                     capture_fit_.feed(cap, done[si], si);
                                 }
                             }
-                            if (pic.judged && beam_tear_.load() &&
-                                racing_live()) {
-                                late_.add_adopted(
-                                    double(frame->dec_end_ts) / 1e6,
-                                    pic.worst_us, pic.boundary);
-                                for (int si = 0; si < pic.expected; ++si)
-                                    late_.add_strip(
-                                        double(frame->dec_end_ts) / 1e6,
-                                        pic.phase_us[si], pic.have[si], si);
-                                if (last_vblank_us_ &&
-                                    frame->dec_end_ts > last_vblank_us_ &&
-                                    frame->dec_end_ts - last_vblank_us_ >
-                                        2000000)
-                                    ++aged_pics_win_;
-                            }
+                            if (pic.judged && last_vblank_us_ &&
+                                frame->dec_end_ts > last_vblank_us_ &&
+                                frame->dec_end_ts - last_vblank_us_ >
+                                    2000000)
+                                ++aged_pics_win_;
                         }
-                        if (!reset_counted && beam_tear_.load() && racing_live() &&
-                            !early_ambiguous_ &&
-                            !(early_boundary_valid_ && frame->slices)) {
-                            // Boundary-invalid/unjudged whole adopt:
-                            // denominator missing+late, never vanish.
-                            if (!(!frame->slices && early_boundary_valid_))
-                                late_.add_missing(double(frame->dec_end_ts) / 1e6,
-                                                  late_.expected_strips());
+                        if (!late_resolved && !early_ambiguous_ &&
+                            (late_entry_open || late_tear_live)) {
+                            // Boundary-invalid whole adopt: all
+                            // slots missing boundary_invalid,
+                            // never vanish.
+                            display::LatePopulation::Resolution r;
+                            r.kind = display::LatePopulation::ResolveKind::BoundaryInvalid;
+                            late_resolve(r);
                         }
                         if (!reset_counted && early_boundary_valid_ && !early_ambiguous_ && margin_us < 0) {
                             ++early_late_;
@@ -2763,15 +3363,13 @@ class Ar9311Screen final : public PlaneScreen {
                         same_owner(std::weak_ptr<void>(showing.frame->frame_ref), frame->frame_ref)) {
                         ++early_shown_;
                         ++front_shown_;
-                        // Never-adopted accounting (run 87 late
-                        // denominator): previous early picture
-                        // whose whole never adopted counts late.
-                        if (pending_early_pts_ &&
-                            pending_early_pts_ != frame->pts)
-                            late_.add_superseded(
-                                double(frame->dec_end_ts) / 1e6,
-                                late_.expected_strips());
-                        pending_early_pts_ = frame->pts;
+                        // Run113: previous shown early whose
+                        // whole never adopted resolves
+                        // superseded per-slot (present judged,
+                        // only absent missing); this picture's
+                        // boundary comes from its ledger
+                        // assignment at entry.
+                        note_early_shown(*frame);
                         const double v = vblank_for(frame->dec_end_ts);
                         if (v)
                             vblank_dual_.add(
@@ -2781,34 +3379,6 @@ class Ar9311Screen final : public PlaneScreen {
                                     ? double(frame->dec_end_ts -
                                              last_vblank_us_) / 1e6
                                     : 0);
-                        // Run112 assigned refresh: cadence continuity
-                        // disambiguates post-vblank slip (alias) from
-                        // genuine Early-high; ambiguous censors loud.
-                        const auto assigned = v
-                            ? refresh_assigner_.assign(
-                                  v, frame->dec_end_ts,
-                                  panel_period_now(frame->dec_end_ts),
-                                  expected_margin_us_.load())
-                            : display::RefreshAssigner::Assignment{};
-                        early_ambiguous_ = v && assigned.ambiguous;
-                        early_boundary_flag_ =
-                            assigned.boundary || assigned.alias_unwrapped;
-                        if (assigned.alias_unwrapped) ++alias_unwrapped_win_;
-                        if (early_ambiguous_) ++alias_ambiguous_win_;
-                        early_boundary_valid_ = v != 0 && !early_ambiguous_;
-                        early_vblank_us_ = assigned.vblank_us;
-                        if (v && !early_ambiguous_) {
-                            early_boundary_us_ = assigned.vblank_us;
-                            if (frame->slices && frame->slices->expected >= 2 &&
-                                frame->slices->expected <= 4) {
-                                const uint32_t last_row =
-                                    frame->slices->s[frame->slices->expected - 1].row;
-                                const double reach = display::beam_reach_us_d(
-                                    assigned.vblank_us, last_row, frame->height,
-                                    uint32_t(height_), row_time_us());
-                                if (reach) early_boundary_us_ = reach;
-                            }
-                        }
                         presented_stats_.add_flip(
                             frame->dec_end_ts,
                             panel_period_now(frame->dec_end_ts));
@@ -2942,43 +3512,17 @@ class Ar9311Screen final : public PlaneScreen {
                 }
                 if (frame && frame->early && frame != showing.frame) {
                     ++early_shown_;
-                    // TEAR mode: the gate never ran, so set the torn
-                    // boundary the gate would have: beam reach of the
-                    // last strip's first row (V + 11.80 ms at 1080p,
-                    // as gated mode and the VRX Pro renderer judge it.
-                    // The flip's own vblank (the old boundary) called
-                    // nearly every raced picture torn at span 8-11 ms
-                    // while none tore visibly - and adopt starvation
-                    // hid that by counting only ~1/50 of them. The two
-                    // fixes ship together or degraded trips constantly.
-                    if (beam_tear_) {
-                        const double v = vblank_for(frame->dec_end_ts);
-                        const auto assigned = v
-                            ? refresh_assigner_.assign(
-                                  v, frame->dec_end_ts,
-                                  panel_period_now(frame->dec_end_ts),
-                                  expected_margin_us_.load())
-                            : display::RefreshAssigner::Assignment{};
-                        early_ambiguous_ = v && assigned.ambiguous;
-                        early_boundary_flag_ =
-                            assigned.boundary || assigned.alias_unwrapped;
-                        if (assigned.alias_unwrapped) ++alias_unwrapped_win_;
-                        if (early_ambiguous_) ++alias_ambiguous_win_;
-                        early_boundary_valid_ = v != 0 && !early_ambiguous_;
-                        early_vblank_us_ = assigned.vblank_us;
-                        if (v && !early_ambiguous_) {
-                            early_boundary_us_ = assigned.vblank_us;
-                            if (frame->slices && frame->slices->expected >= 2 &&
-                                frame->slices->expected <= 4) {
-                                const uint32_t last_row =
-                                    frame->slices->s[frame->slices->expected - 1].row;
-                                const double reach = display::beam_reach_us_d(
-                                    assigned.vblank_us, last_row, frame->height,
-                                    uint32_t(height_), row_time_us());
-                                if (reach) early_boundary_us_ = reach;
-                            }
-                        }
-                    } else {
+                    // Run113: shown early (front or commit
+                    // path) supersedes the previous shown
+                    // early per-slot and takes its boundary
+                    // from the ledger assignment at entry -
+                    // beam reach of the last strip's first
+                    // row (V + 11.80 ms at 1080p), as gated
+                    // mode and the VRX Pro renderer judge it.
+                    // Gated: early_safe already set the
+                    // boundary; note_early_shown leaves it.
+                    note_early_shown(*frame);
+                    if (!beam_tear_.load()) {
                         early_ambiguous_ = false;
                         early_boundary_flag_ = false;
                     }
@@ -3052,6 +3596,19 @@ class Ar9311Screen final : public PlaneScreen {
                             double(int64_t(last_vblank_us_) - int64_t(commit_us)));
                     }
                 }
+                // Run113 whole-only adopt: a whole picture
+                // committed without its early ever showing
+                // resolves from its entry snapshot (assigned
+                // via strip-0 done stamp at drain) instead
+                // of vanishing from the denominator. Entered
+                // entries only; excluded offers counted at
+                // offer. Before the tick reads any window.
+                if (video_changed && frame && !frame->early &&
+                    late_pop_.is_open(frame->pts))
+                    resolve_late_from_snapshot(
+                        frame->pts,
+                        display::LatePopulation::ResolveKind::Adopted,
+                        double(frame->dec_end_ts) / 1e6);
                 clock_lock_tick(double(last_vblank_us_), true);  // real flip
                 source_width = next_width;
                 source_height = next_height;

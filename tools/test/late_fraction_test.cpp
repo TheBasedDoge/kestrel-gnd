@@ -353,7 +353,7 @@ int main() {
             for (int i = 0; i < 594; ++i)
                 for (int si = 0; si < 4; ++si)
                     lf.add_strip(i / 60.0, 2000, true, si);
-            lf.add_missing_strips(9.5, int(missing));
+            lf.add_missing_strips(9.5, int(missing), LateMissingClass::Unjudged);
             return lf.window(9.99, 10);
         };
         const auto eq = mk(24);

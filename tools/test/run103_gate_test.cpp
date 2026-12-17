@@ -43,6 +43,28 @@ int main(){
     CHECK(has(scr,"late_segment_count"),"fired-only Late reset wired");
     CHECK(has(scr,"BENCH persisted"),"phase HUD persisted truth");
     CHECK(has(scr,"strip-clamp-lo/hi"),"strip clamp logged");
+    // Run113 verifier round2 close sequencing (G5): the
+    // TEAR toggle stores beam_tear_ and enqueues its
+    // CloseSegment atomically under mutex_ (same lock that
+    // stamps/enqueues offers), tick closes (config/jump/
+    // source) enqueue in deque order and drain this tick,
+    // and deque overflow never drops a CloseSegment.
+    CHECK(has(scr,"beam_tear_ store + CloseSegment enqueue atomic"),
+          "tear toggle store+close atomic under mutex");
+    CHECK(has(scr,"queue_late_close_locked(\n                display::LateSegReason::TearToggle)"),
+          "tear toggle close enqueued under lock");
+    CHECK(has(scr,"queue_late_close_and_drain(\n                    display::LateSegReason::SourceChange)"),
+          "source close deque-ordered");
+    CHECK(has(scr,"queue_late_close_and_drain(\n                display::LateSegReason::Config)"),
+          "config close deque-ordered");
+    CHECK(has(scr,"queue_late_close_and_drain(\n                    display::LateSegReason::Jump)"),
+          "jump close deque-ordered");
+    CHECK(!has(scr,"close_late_segment("),
+          "no direct late close bypassing deque");
+    CHECK(has(scr,"Overflow never drops a"),
+          "overflow never drops CloseSegment");
+    CHECK(has(scr,"unassigned_open()"),
+          "epoch-restart replay entries assigned at drain");
     auto main_cpp=slurp("app/ascent_main.cpp");
     CHECK(has(main_cpp,"bytecap mode change"),"bytecap segment log present");
     CHECK(has(main_cpp,"pending_fallback_rung"),"tier inform defer-not-drop");

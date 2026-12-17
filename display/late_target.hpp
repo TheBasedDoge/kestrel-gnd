@@ -85,6 +85,14 @@ struct LateTarget {
         // fallback). Same strip definition as the fit, longer
         // window for counting noise.
         bool strip_window_valid = false;
+        // Run113 watchdog validity: strip_total >= half the
+        // expected slots, no missing<=10% cap (Window::
+        // watchdog_valid). The sign watchdog fires on
+        // missing-heavy windows too; fit gates below keep
+        // their missing cap unchanged. strip_window_valid
+        // implies this when both come from one window, so
+        // the watchdog accepts either.
+        bool strip_watchdog_valid = false;
         double strip_fill = 0;       // 60 s strip_fill
         double strip_late_frac = 0;  // 60 s strip_late_frac
         unsigned strip_total = 0;    // 60 s strip slots (sigma)
@@ -168,7 +176,8 @@ struct LateTarget {
         // Strip fraction, same definition as pricing - a
         // picture-fraction excursion with strip fraction on
         // target (strip3-only tail) must not disarm.
-        if (in.strip_window_valid && in.strip_fill >= kMinFill &&
+        if ((in.strip_window_valid || in.strip_watchdog_valid) &&
+            in.strip_fill >= kMinFill &&
             in.strip_late_frac > target + 0.02 && offset_us_ < 0)
             return disarm("late>+2pp-with-negative-offset");
         // Severe/repeat log-only: no target kickback.

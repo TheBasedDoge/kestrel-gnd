@@ -761,7 +761,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             }
             if(id=="late_target") {
                 if(value != 0 && value != 1 && value != 2 && value != 5)
-                    throw std::runtime_error("Late target is OFF, 1%, 2% or 5% (persisted)");
+                    throw std::runtime_error("Late strips: OFF, 1%, 2% or 5% (persisted)");
                 session_late_pct = value;
                 if(value != 0 && session_phase_ms != 0) {
                     session_phase_ms = 0;
@@ -778,14 +778,14 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 const int running = receiver.screen->late_target_pct();
                 session_late_pct = running;
                 if (running != value)
-                    return std::string("Late target COMMANDED ") +
+                    return std::string("Late strips COMMANDED ") +
                         std::to_string(value) + "% != RUNNING " +
                         std::to_string(running) +
                         "% - WIRING FAULT, check log";
                 if (!late_flushed)
-                    return std::string("Late target RUNNING but settings flush FAILED - will not persist, check log");
-                return std::string(value == 0 ? "Late target OFF RUNNING - offset step noted at composition"
-                    : "Late target " + std::to_string(value) + "% ARMED RUNNING persisted residual-quantile, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
+                    return std::string("Late strips RUNNING but settings flush FAILED - will not persist, check log");
+                return std::string(value == 0 ? "Late strips OFF RUNNING - offset step noted at composition"
+                    : "Late strips " + std::to_string(value) + "% ARMED RUNNING persisted, default OFF - manual Phase 0, holds outside settled/pulse, watchdog disarms loud");
             }
             if(id=="phase_target") {
                 if(value < display::kPhaseTargetMinMs || value > display::kPhaseTargetMaxMs)
@@ -1384,18 +1384,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             late_control={}; late_control.known=true;
             late_control.enabled=settings.get(display::setting::beam_race)==2;
             late_control.reason=late_control.enabled ?
-                "Persisted residual-quantile, default OFF; manual Phase 0 mutually exclusive; holds on pulse/missing-heavy." :
-                "Late Target applies in TEAR front-buffer mode only.";
+                "Persisted, default OFF; manual Phase 0 mutually exclusive; holds on pulse/missing-heavy." :
+                "Late strips applies in TEAR front-buffer mode only.";
             // Running truth: screen may watchdog/link-loss disarm.
             session_late_pct=settings.get(display::setting::late_target_pct);
             late_control.value=session_late_pct;
             { char lb[64];
-              std::snprintf(lb,sizeof(lb),"%d%% ARMED off %+.1fms",
+              std::snprintf(lb,sizeof(lb),"Late strips %d%% ARMED off %+.1fms",
                   session_late_pct,
                   receiver.screen->late_target_offset_us()/1000.0);
-              late_control.text=session_late_pct==0 ? "OFF" :
+              late_control.text=session_late_pct==0 ? "Late strips OFF" :
                   receiver.screen->late_target_pct()==0 ? "DISARMED (watchdog, re-pick)" : lb; }
-            late_control.choices={{0,"OFF"},{1,"1% ARMED"},{2,"2% ARMED"},{5,"5% ARMED"}};
+            late_control.choices={{0,"Late strips OFF"},{1,"Late strips 1%"},{2,"Late strips 2%"},{5,"Late strips 5%"}};
             auto& tear_fallback_control=model.backend.controls["tear_fallback"];
             tear_fallback_control={}; tear_fallback_control.known=true;
             tear_fallback_control.enabled=settings.get(display::setting::beam_race)!=0;

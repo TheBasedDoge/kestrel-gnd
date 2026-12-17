@@ -58,12 +58,55 @@
 // strip fill drops and the window reads invalid rather than
 // diluted. Nothing here writes trim, base, prior, target or
 // saved state.
+//
+// Run113: who feeds this is the survivorship ledger
+// (display/late_population.hpp), anchored at screen offer
+// while TEAR-live, exactly-once per picture/strip across
+// adopt/supersede/overwrite/drop/epoch-end, seq-gap pictures
+// counted never_offered, pending at a segment close excluded
+// in the closing segment (never seeded missing into the
+// next). This header only buckets what the ledger feeds,
+// class-tagged; window validity keeps the missing<=10% fit
+// cap, watchdog_valid drops it (see Window).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
 namespace display {
+
+// Why a strip slot is missing (run113 survivorship ledger,
+// display/late_population.hpp). Every missing slot carries
+// exactly one class so the denominator's holes are named in
+// the log, never lumped or silently dropped. Excluded
+// pictures (non-TEAR/gated/degraded offers, epoch-straddle
+// pending) are NOT missing classes: they never enter the
+// denominator and are counted in the ledger snapshot instead.
+enum class LateMissingClass {
+    NeverOffered = 0,   // seq gap: picture never reached screen
+    SupersededAbsent,   // shown early, absent at supersede
+    Overwritten,        // latest_/held overwritten before pick
+    Ambiguous,          // alias-ambiguous assigned refresh: censored
+    Unjudged,           // adopted, slot absent/unjudged
+    SlicesMissing,      // adopted whole, no slice stamps
+    BoundaryInvalid,    // no assigned refresh to judge against
+    Count
+};
+inline const char* late_missing_class_name(LateMissingClass c) {
+    switch (c) {
+        case LateMissingClass::NeverOffered: return "never_offered";
+        case LateMissingClass::SupersededAbsent: return "superseded_absent";
+        case LateMissingClass::Overwritten: return "overwritten";
+        case LateMissingClass::Ambiguous: return "ambiguous";
+        case LateMissingClass::Unjudged: return "unjudged";
+        case LateMissingClass::SlicesMissing: return "slices_missing";
+        case LateMissingClass::BoundaryInvalid: return "boundary_invalid";
+        case LateMissingClass::Count: return "count";
+    }
+    return "?";
+}
+static constexpr int kLateMissingClasses =
+    int(LateMissingClass::Count);
 
 struct LateFraction {
     static constexpr double kBinLoUs = -14000.0;
@@ -98,6 +141,7 @@ struct LateFraction {
         uint16_t strip_hist_by[4][kBins] = {};  // per-strip medians (log)
         unsigned strip_n_by[4] = {};
         unsigned strip_n = 0, strip_missing = 0, strip_late = 0;
+        unsigned strip_missing_by[kLateMissingClasses] = {};
     };
 
     // One adopted picture's worst-strip phase (unwrapped).
@@ -118,9 +162,14 @@ struct LateFraction {
     // Per-strip phase (capture-row beam reach - decode done):
     // population all strips; present strip late iff phase < 0;
     // missing strip counts in the late floor, never dropped.
-    void add_strip(double t_s, double phase_us, bool have, int strip = -1) {
+    void add_strip(double t_s, double phase_us, bool have, int strip = -1,
+                   LateMissingClass absent = LateMissingClass::Unjudged) {
         Bucket& b = bucket_for(t_s);
-        if (!have) { ++b.strip_missing; return; }
+        if (!have) {
+            ++b.strip_missing;
+            ++b.strip_missing_by[int(absent)];
+            return;
+        }
         int bin = int((phase_us - kBinLoUs) / kBinWidthUs);
         // Saturation is loud, never a silent clamp: counted
         // like add_adopted's clamp_lo/clamp_hi (cumulative,
@@ -136,13 +185,23 @@ struct LateFraction {
     }
     // Every source picture contributes strip slots.
     // Superseded/missing/slices-missing/stranded pictures add
-    // missing strips (= late floor), never vanish.
-    void add_missing_strips(double t_s, int strips) {
-        if (strips > 0) bucket_for(t_s).strip_missing += unsigned(strips);
+    // missing strips (= late floor), never vanish. The strip
+    // count is explicit with no default (run113: the old
+    // strips=0 default let a caller count a picture in the
+    // pic diagnostic while its slots vanished from the strip
+    // denominator - the survivorship trap this run deletes).
+    void add_missing_strips(double t_s, int strips,
+                            LateMissingClass cls) {
+        if (strips <= 0) return;
+        Bucket& b = bucket_for(t_s);
+        b.strip_missing += unsigned(strips);
+        b.strip_missing_by[int(cls)] += unsigned(strips);
     }
-    void add_superseded(double t_s, int strips = 0) {
+    void add_superseded(double t_s, int strips,
+                        LateMissingClass cls =
+                            LateMissingClass::SupersededAbsent) {
         ++bucket_for(t_s).pic_superseded;
-        add_missing_strips(t_s, strips);
+        add_missing_strips(t_s, strips, cls);
     }
     void set_expected_strips(int n) {
         if (n >= 1 && n <= 4) expected_strips_ = n;
@@ -151,12 +210,13 @@ struct LateFraction {
     // Unjudged/boundary-invalid/stranded pictures count
     // missing (pic diagnostic and strip slots), never vanish.
     // pic_adopted+pic_superseded+pic_missing = pic_total.
-    void add_missing(double t_s, int strips = 0) {
+    void add_missing(double t_s, int strips, LateMissingClass cls) {
         ++bucket_for(t_s).pic_missing;
-        add_missing_strips(t_s, strips);
+        add_missing_strips(t_s, strips, cls);
     }
 
-    enum class ResetReason { Config, Jump, Link };
+    enum class ResetReason { Config, Jump, Link, TearToggle,
+                             SourceChange, Flush, SeqBreak };
     void segment_reset(ResetReason reason) {
         for (auto& b : buckets_) b = Bucket{};
         ++resets_;
@@ -178,10 +238,20 @@ struct LateFraction {
         // present, missing not heavy. A diluted or
         // missing-heavy window prices nothing.
         bool valid = false;
+        // Watchdog validity (run113): at least half the
+        // expected slots judged, with NO missing<=10% cap.
+        // A missing-heavy window prices nothing (valid=false,
+        // fit gates unchanged) but the sign watchdog must
+        // still fire on it - missing slots are late, and a
+        // window that is mostly missing with a negative
+        // offset is exactly the fighting failure it exists
+        // for. valid implies watchdog_valid.
+        bool watchdog_valid = false;
         // --- Strip population / pricing (actuating) ---
         unsigned strip_total = 0;    // present + missing slots
         unsigned strip_n = 0;        // present strips
         unsigned strip_missing = 0;  // missing slots (late floor)
+        unsigned strip_missing_by[kLateMissingClasses] = {};
         unsigned strip_late = 0;     // present strips, phase < 0
         // (strip_late + strip_missing) / strip_total: the
         // regulated fraction. 0 when strip_total == 0.
@@ -244,6 +314,8 @@ struct LateFraction {
             for (int si = 0; si < 4; ++si) w.strip_n_by[si] += b.strip_n_by[si];
             w.strip_n += b.strip_n;
             w.strip_missing += b.strip_missing;
+            for (int ci = 0; ci < kLateMissingClasses; ++ci)
+                w.strip_missing_by[ci] += b.strip_missing_by[ci];
             w.strip_late += b.strip_late;
             w.pic_adopted += b.pic_adopted;
             w.pic_superseded += b.pic_superseded;
@@ -262,9 +334,9 @@ struct LateFraction {
         w.strip_fill = window_s > 0
             ? double(w.strip_total) /
                   (60.0 * window_s * expected_strips_) : 0;
-        w.valid = window_s > 0 &&
-            w.strip_total >= unsigned(30 * window_s * expected_strips_) &&
-            w.strip_n > 0 &&
+        w.watchdog_valid = window_s > 0 &&
+            w.strip_total >= unsigned(30 * window_s * expected_strips_);
+        w.valid = w.watchdog_valid && w.strip_n > 0 &&
             double(w.strip_missing) <= 0.10 * double(w.strip_total);
         if (w.strip_n)
             w.strip_median_us = phase_quantile(strip_hist, w.strip_n, 0.5);

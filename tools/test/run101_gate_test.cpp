@@ -101,7 +101,7 @@ int main() {
                 for (int i = 0; i < 240; ++i)
                     lf.add_strip(sec + 0.5, 6000, true, i % 4);
             }
-            lf.add_missing_strips(9.5, int(missing));
+            lf.add_missing_strips(9.5, int(missing), LateMissingClass::Unjudged);
             return lf.window(9.99, 10);
         };
         // strip_total = 2400 + missing; missing 49 => 2.0%
@@ -122,7 +122,7 @@ int main() {
             for (int i = 0; i < 594; ++i)
                 for (int si = 0; si < 4; ++si)
                     lf.add_strip(i / 60.0, 6000, true, si);
-            lf.add_missing_strips(9.5, 24);
+            lf.add_missing_strips(9.5, 24, display::LateMissingClass::Unjudged);
             const auto eq = lf.window(9.99, 10);
             CHECK(!eq.strip_unreachable[0] &&
                       std::fabs(eq.strip_tail_n[0]) < 1e-6,

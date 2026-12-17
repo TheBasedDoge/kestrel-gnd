@@ -300,6 +300,7 @@ if(KESTREL_TESTS)
     kestrel_test(prune88_test)       # base/prune88.hpp: header only
     kestrel_test(panel_period_test)  # display/panel_period.hpp: header only
     kestrel_test(late_fraction_test) # display/late_fraction.hpp: header only
+    kestrel_test(late_population_test) # display/late_population.hpp: header only
     kestrel_test(late_target_test)   # display/late_target.hpp: header only
     kestrel_test(run92_gate_test)    # delivery gate: Late armed/population/constant
     kestrel_test(run98_gate_test)    # one candidate, symmetric level, frame servo, step history
