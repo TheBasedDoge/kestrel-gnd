@@ -3,6 +3,7 @@
 #include <atomic>
 // Shared native AR9311 composition root: existing radio, software HUD, platform media.
 #include "base/ltrace.hpp"
+#include "base/air_log.hpp"
 #include "base/sd_log.hpp"
 #include "hud/settings.hpp"
 #include "base/thermal_soak.hpp"
@@ -385,9 +386,9 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
           // Commanded is not writing (run104 L22): claim from the
           // actual open log, fault loud when there is none.
           if(dbg&&sd_path.empty())
-              printf("debug info startup ON: SD log FAULT commanded ON but NOT WRITING (retrying on sync tick, check card mount/space; one store hud_debug; air logs not commanded, air handler is a no-op)\n");
+              printf("debug info startup ON: SD log FAULT commanded ON but NOT WRITING (retrying on sync tick, check card mount/space; one store hud_debug; air log streams to the SD sidecar when the air says logstream=1)\n");
           else
-              printf("debug info startup %s: SD log %s%s (one store hud_debug; air logs not commanded, air handler is a no-op)\n",
+              printf("debug info startup %s: SD log %s%s (one store hud_debug; air log streams to <log>.air.log when the air says logstream=1, OFF closes both)\n",
                      dbg?"ON":"OFF",dbg?"writing ":"disabled",sd_path.c_str()); }
         o.link.max_exp_us=settings.get(radio::setting::ar8030_max_exp_us);
         o.link.antiflicker_hz=settings.get(radio::setting::ar8030_antiflicker_hz);
@@ -727,10 +728,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
                 { auto prefs = model.preferences(); prefs.debug = on; model.set_preferences(prefs); }
                 const std::string sd_path=sd_log::current_path();
                 if(on&&sd_path.empty()) {
-                    printf("debug info ON: SD log FAULT commanded ON but NOT WRITING (retrying on sync tick, check card mount/space) flush=%d (air logs not commanded)\n",flushed);
+                    printf("debug info ON: SD log FAULT commanded ON but NOT WRITING (retrying on sync tick, check card mount/space) flush=%d (air log sidecar waits for the card too)\n",flushed);
                     return std::string("Debug Info ON - SD log NOT WRITING (retrying, check card)");
                 }
-                printf("debug info %s: SD log %s%s flush=%d (air logs not commanded)\n",on?"ON":"OFF",on?"writing ":"closed",sd_path.c_str(),flushed);
+                printf("debug info %s: SD log %s%s flush=%d (air log streamed to <log>.air.log when the air says logstream=1; OFF closes both)\n",on?"ON":"OFF",on?"writing ":"closed",sd_path.c_str(),flushed);
                 return std::string(on?"Debug Info ON - SD log writing":"Debug Info OFF - SD log closed");
             }
             if(id=="beam_race") {
@@ -1351,7 +1352,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             debug_control.value=settings.get(hud::setting::hud_debug)?1:0;
             debug_control.text=debug_control.value?"ON":"OFF";
             debug_control.choices={{0,"OFF"},{1,"ON"}};
-            debug_control.reason="SD log only; air logs not commanded (air handler no-op).";
+            debug_control.reason="SD log + air log streamed to <log>.air.log sidecar when the air supports it (logstream=1); OFF closes both.";
             auto& phase_target_control=model.backend.controls["phase_target"];
             phase_target_control={}; phase_target_control.known=true;
             // TEAR front-buffer only (run 36): gated/OFF ignore
@@ -1759,13 +1760,19 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         workers.finish();
         printf("ar9311: display presentations=%llu UI presentations=%llu\n",
                (unsigned long long)receiver.screen->presented(), (unsigned long long)display.presentations);
+        // Run110 (SD-vs-DVR audit): the ascent exit path never flushed
+        // the SD log, losing up to a sync tick of pending text; legacy
+        // main flushes. Bounded drain + write + fsync, as flush bounds it.
+        // The air sidecar drains beside it (reason=exit end marker).
+        air_log::flush();
+        sd_log::flush();
         if (receiver.screen->failed()) return display::SessionResult::DisplayFailed;
         return source_failed || worker_failed || receiver.decoder->failed() ? display::SessionResult::Failed
                                                                            : display::SessionResult::Stopped;
     } catch(const display::ScreenError& e) {
-        fprintf(stderr,"screen session: %s\n",e.what()); return display::SessionResult::DisplayFailed;
+        fprintf(stderr,"screen session: %s\n",e.what()); air_log::flush(); sd_log::flush(); return display::SessionResult::DisplayFailed;
     } catch(const std::exception& e) {
-        fprintf(stderr,"receiver session: %s\n",e.what()); return display::SessionResult::Failed;
+        fprintf(stderr,"receiver session: %s\n",e.what()); air_log::flush(); sd_log::flush(); return display::SessionResult::Failed;
     }
 }
 } // namespace

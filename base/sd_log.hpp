@@ -20,6 +20,11 @@
 // and the next tick reopens, and transitions - never every retry - are
 // said loud. Text printed while commanded on but not writing is held in
 // the same capped pending buffer and lands in the log once one opens.
+// Run110 vs the DVR's card logic: an open also requires a pending
+// buffer's worth of free space (the DVR's storage floor, in log terms),
+// so a full card is quietly not-writing instead of cycling stub logs;
+// turning off drains the reader pipe before closing, so the tail lands;
+// held text discarded by turning off before a log opens is counted loud.
 namespace sd_log {
 // How many of `logs` existing logs prune() deletes so the new one is the
 // keep-th: the newest keep-1 stay. Pure; host-pinned (run 49).

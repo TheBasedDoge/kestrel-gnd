@@ -70,6 +70,12 @@ void Ar8030Link::clear_air_info() {
     air_takes_predict_ = air_takes_byte_cap_ = air_takes_hts_poke_ =
     air_takes_binned544_ = air_takes_debug540_ =
     air_takes_retx_cap_ = air_takes_link_fallback_ = false;
+    // Air log stream likewise: capability unknown until the next
+    // info/announce judges it; the gate keeps a disable owed
+    // across the drop (set_capability Unknown, not Incapable).
+    air_takes_log_stream_ = false;
+    air_log_cap_known_ = false;
+    air_log_gate_.set_capability(air_log::Gate::Cap::Unknown);
     model_.update_unit([](air::UnitState &a) {
         a.early_frac = a.ring_cap = a.bitrate_share = a.binning_filter =
         a.codec_clock = a.rdo_skip = a.strip_shape = a.loop_filter =
@@ -525,6 +531,15 @@ void Ar8030Link::sky_ack_done(int status) {
 }
 
 void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
+    // KA_MSG_LOG chunks first, through the reassembling scanner
+    // (base/air_log.hpp): split across control reads they would
+    // be lost to the byte scan below (no carry, no CRC), and
+    // batched frames must each land exactly once.
+    {
+        std::vector<air_log::Chunk> chunks;
+        air_log_scanner_.feed(buf, (size_t)n, &chunks);
+        for (const auto& chunk : chunks) note_air_log_chunk(chunk);
+    }
     for (int i = 0; i + 8 <= n; i++) {
         if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
         unsigned len = ((buf[i + 4] | (buf[i + 5] << 8)) >> 4) + 11;
@@ -539,12 +554,17 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
             uint8_t cmd_byte = buf[i + 6];
             if (!seen_cmd[cmd_byte]) {
                 seen_cmd[cmd_byte] = true;
+                // KA_MSG_LOG is a stream, not a sighting: its proof
+                // is the running line + sidecar, never a hex dump.
+                if (cmd_byte == air_log::kMsgLog) { /* no dump */ }
+                else {
                 const uint8_t *pl = buf + i + 6;
                 size_t pl_len = len - 6 - 5;
                 printf("ar8030: inbound cmd 0x%02x payload=%zu bytes:", cmd_byte, pl_len);
                 for (size_t k = 0; k < pl_len && k < 96; k++) printf(" %02X", pl[k]);
                 if (pl_len > 96) printf(" ...");
                 printf("  (first sighting - sec 40)\n");
+                }
             }
         }
 
@@ -1421,6 +1441,24 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
             if (bc) request_setting(CAM_BYTE_CAP, byte_cap.load());
         }
     }
+    // Air log stream (logstream=1): likewise a bool of its own.
+    // No menu row: Debug Info commands it through the gate
+    // (air_log_housekeeping). An info without it is an old
+    // kestrel-air - incapable, said loud once per run, and the
+    // 0x42 command is never sent to it. Judged on the first
+    // info, not only on change, or old air would stay Unknown.
+    {
+        bool ls = false;
+        for (const auto &e : kv)
+            if (e.first == "logstream" && e.second == "1") ls = true;
+        if (!air_log_cap_known_ || ls != air_takes_log_stream_) {
+            air_log_cap_known_ = true;
+            air_takes_log_stream_ = ls;
+            air_log_gate_.set_capability(
+                ls ? air_log::Gate::Cap::Capable
+                   : air_log::Gate::Cap::Incapable, true);
+        }
+    }
     // Binned 544 (binned544=1): likewise a bool of its own. The saved
     // value (OFF by default) is sent when its info first says it
     // takes it; the menu row is gated on it (UnitState.binned544).
@@ -1503,6 +1541,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
         } else if (it->first == "run") {
             if (!air_run_.empty() && it->second != air_run_) {
                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
+                air_log_gate_.air_run_changed();  // log stream re-enabled, loud flags re-armed
                 model_.update_unit([](air::UnitState &a) { ++a.restart_n; });
                 if (air_info_feat_ & kAirFeatMaxExp) request_setting(CAM_MAX_EXP_US, max_exp_us.load());
                 if (air_takes_early_frac_) request_setting(CAM_EARLY_STRIP_FRAC, early_strip_frac.load());
@@ -1667,6 +1706,11 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
             // Off too: an air unit that kept running since an on is still logging.
         }
     } else {
+        // Stock air has no log stream and no run=: incapable,
+        // said loud once per link while Debug is on, never sent 0x42.
+        air_log_cap_known_ = true;
+        air_takes_log_stream_ = false;
+        air_log_gate_.set_capability(air_log::Gate::Cap::Incapable, false);
         printf("ar8030: the air unit is the stock air app (no kestrel-air announcement in its "
                "version message): latency timed from its packet stamps (whole ms), the "
                "standard radio frame, no Max Bandwidth / Max Bitrate (kestrel-air only)\n");
@@ -1806,6 +1850,94 @@ void Ar8030Link::link_fallback_send_pending() {
         printf("ar8030: link fallback rung %s sent (cmd 0x4c) -> %d\n",
                v == 255 ? "off" : std::to_string(v).c_str(), w);
         last_sent = v;
+    }
+}
+
+// One gate-ordered 0x42 send. A failure is loud once per
+// episode (per value): the gate retries after its backoff, and
+// a dead socket must not print the commanded line every retry;
+// the success that ends the episode prints as usual. Gate
+// state moves exactly as before - only the printing is gated.
+void Ar8030Link::air_log_send(int value, uint64_t t, const char* context) {
+    int w = -1;
+    if (ctrl_sockfd >= 0) {
+        const std::vector<uint8_t> f =
+            sky_proto.build_u8(sky::CMD_KA_LOG_STREAM, (uint8_t)value);
+        w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
+    }
+    if (w > 0) {
+        air_log_send_failed_value_ = -1;
+        printf("ar8030: air log stream %s commanded (cmd 0x42, "
+               "logstream=1, %s) -> %d%s\n",
+               value ? "enable" : "disable", context, w,
+               value ? "; running proof is the first KA_MSG_LOG chunk" : "");
+        return;
+    }
+    if (air_log_send_failed_value_ != value) {
+        air_log_send_failed_value_ = value;
+        printf("ar8030: WARNING air log stream %s commanded (cmd 0x42, "
+               "logstream=1, %s) -> %d - send failed, retrying; "
+               "further failures quiet until a send lands\n",
+               value ? "enable" : "disable", context, w);
+    }
+    air_log_gate_.send_failed(t, value);
+}
+
+// One KA_MSG_LOG chunk, CRC-valid and parsed by the scanner: the
+// first since an enable is the running proof (commanded is not
+// running until the air actually streams), then bounded intake
+// to the sidecar writer - never a wait on the card here.
+void Ar8030Link::note_air_log_chunk(const air_log::Chunk& chunk) {
+    const uint64_t t = now_ms();
+    const auto a = air_log_gate_.on_chunk(t);
+    if (a.running_proof)
+        printf("ar8030: air log stream RUNNING (first KA_MSG_LOG chunk "
+               "run=%08x offset=%llu flags=0x%02x; sidecar beside the "
+               "SD log)\n",
+               chunk.run_id, (unsigned long long)chunk.offset, chunk.flags);
+    if (a.loud_uncommanded)
+        printf("ar8030: WARNING air log stream chunks arriving while "
+               "not commanded (run=%08x offset=%llu; ground restart "
+               "against a still-streaming air, or a disable ignored) "
+               "- sending disable\n",
+               chunk.run_id, (unsigned long long)chunk.offset);
+    if (a.send >= 0) air_log_send(a.send, t, "uncommanded chunks");
+    air_log::submit(chunk);
+}
+
+// Debug Info commands the air log stream as it commands the SD
+// log: sd_log::enabled() is the one commanded state every Debug
+// path (Ascent menu, legacy OSD, startup) already drives, so the
+// gate polls it on the radio thread beside the other fire-and-
+// forget sends. Enable only where the info said logstream=1.
+void Ar8030Link::air_log_housekeeping() {
+    const uint64_t t = now_ms();
+    if (t - air_log_tick_ms_ < 100) return;
+    air_log_tick_ms_ = t;
+    const bool linked = link_state_.load() == 2;
+    const auto a = air_log_gate_.tick(t, sd_log::enabled(), linked);
+    if (a.send >= 0)
+        air_log_send(a.send, t, a.send ? "Debug Info ON" : "Debug Info OFF");
+    if (a.loud_no_capability)
+        printf("ar8030: WARNING air log stream NOT AVAILABLE - this air "
+               "unit does not say logstream=1 (old or stock air); no 0x42 "
+               "sent, SD log unaffected, no air sidecar this run\n");
+    if (a.loud_not_running)
+        printf("ar8030: WARNING air log stream commanded != running - "
+               "enable sent 5 s ago and no KA_MSG_LOG chunk yet "
+               "(linked, logstream=1); check the air side\n");
+    if (a.stats_line) {
+        const air_log::Stats s = air_log::stats();
+        const std::string sidecar = air_log::current_sidecar();
+        printf("ar8030: air log stream session stats bytes=%llu gaps=%llu "
+               "dupes=%llu dropped=%llu chunks=%llu rejected=%llu "
+               "sidecar=%s\n",
+               (unsigned long long)s.bytes, (unsigned long long)s.gaps,
+               (unsigned long long)s.dupe_bytes,
+               (unsigned long long)s.dropped(),
+               (unsigned long long)s.chunks,
+               (unsigned long long)s.rejected,
+               sidecar.empty() ? "(closed/none)" : sidecar.c_str());
     }
 }
 

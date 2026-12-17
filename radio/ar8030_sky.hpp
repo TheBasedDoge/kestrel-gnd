@@ -84,7 +84,12 @@ enum Cmd : uint8_t {
     CMD_SET_CONTRAST      = 0x27,  // u32 contrast
     CMD_KA_MAX_BITRATE    = 0x40,  // u32 kbps, 0 = none - kestrel-air only (stock logs and ignores it)
     CMD_KA_MAX_BW         = 0x41,  // u8 MHz, 20 or 40 (0 = none) - kestrel-air only
-    // 0x42 air-logs: deleted run96 ground (air handler no-op), wire code reserved.
+    CMD_KA_LOG_STREAM     = 0x42,  // u8 enable: stream the air log as
+                                  // KA_MSG_LOG 0x60 chunks (base/air_log.hpp)
+                                  // to the SD sidecar - kestrel-air that
+                                  // says logstream=1 in its info. Sent
+                                  // only with that capability and Debug
+                                  // Info on; never to old/stock air.
     CMD_KA_MAX_EXP        = 0x43,  // u32 us, the auto exposure's longest exposure, 0 = none - kestrel-air
                                    // that says maxexp=1 in its info
     CMD_KA_STRIPS         = 0x44,  // u8: strips a picture is encoded in (1: whole) - kestrel-air that says

@@ -66,10 +66,14 @@ enum CamField { CAM_EV = 1, CAM_SAT, CAM_CONTRAST, CAM_SHARPNESS,
                 // Ours: the cap on the video link's bandwidth, MHz (20
                 // or 40), sky cmd 0x41 - kestrel-air only. 0x30F.
                 CAM_MAX_BW,
-                // Reserved in place: air logs deleted run99.
-                // CamField ordinals are positional, so this slot
-                // stays; sky cmd 0x42 is a reserved wire code.
-                CAM_AIR_LOGS_RESERVED,
+                // Dead slot, kept only for its ordinal: the air log
+                // stream (sky cmd 0x42, logstream=1, commanded by
+                // Debug Info) is sent directly by the air_log gate
+                // (ar8030_link_air.cpp), never through
+                // request_setting/CamField, and nothing references
+                // CAM_AIR_LOG. Deleting it would shift every later
+                // ordinal (see above), so it stays as a placeholder.
+                CAM_AIR_LOG,
                 // Ours, not menu ids either: AUTO in a known country
                 // (region_auto_apply). The air unit's work channel
                 // list, sky cmd 0x29 (region_q_lists_, the value its

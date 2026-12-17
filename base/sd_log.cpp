@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -24,6 +25,13 @@ namespace {
 constexpr size_t kKeep = 30;              // logs kept on the card
 constexpr size_t kMaxPending = 1 << 20;   // text not yet on the card, at most
 constexpr int kSyncMs = 2000;
+// Free space a log open requires (run110, DVR's storage floor in log
+// terms: StreamRecorder refuses under 64 MiB, DvrWriter keeps 300 MiB).
+// Without it a full card cycled open-head-write-fail every sync tick,
+// leaving a stub log and a loud pair of lines per cycle; with it the
+// writer stays quietly not-writing until space is freed. One pending
+// buffer's worth, so what is held can land once a log opens.
+constexpr size_t kMinFree = kMaxPending;
 
 // Everything the reader and writer threads touch. They are detached and run
 // until the process ends, so this is made once and never destroyed: as plain
@@ -91,43 +99,68 @@ unsigned log_number(const std::string& path) {
     return sscanf(head, "sd-log: log #%u", &v) == 1 ? v : 0;
 }
 
-// Oldest first by number (unnumbered ones first, by name); the newest
-// kKeep - 1 stay, the one about to be made is the kKeep-th. Its number.
-unsigned prune(const std::string& dir, size_t* gone_out) {
-    *gone_out = 0;
-    DIR* d = opendir(dir.c_str());
-    if (!d) return 1;
+// The logs in dir, oldest first by number (unnumbered ones first, by name).
+std::vector<std::pair<unsigned, std::string>> existing_logs(const std::string& dir) {
     std::vector<std::pair<unsigned, std::string>> logs;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return logs;
     while (struct dirent* e = readdir(d)) {
         const std::string n = e->d_name;
-        if (n.rfind("fpvOS_", 0) == 0 && n.size() > 4 && n.compare(n.size() - 4, 4, ".log") == 0)
+        // A streamed air sidecar (<log>.air.log) also starts fpvOS_
+        // and ends .log, but it is not a log: its head is an air-log
+        // marker, so it numbered #0, sorted oldest, and rotation
+        // pruned the newest flight's sidecar first while counting
+        // it against retention (run110 verifier). Sidecars leave
+        // only with their own log, in prune() below.
+        const bool sidecar =
+            n.size() > 8 && n.compare(n.size() - 8, 8, ".air.log") == 0;
+        if (!sidecar && n.rfind("fpvOS_", 0) == 0 && n.size() > 4 &&
+            n.compare(n.size() - 4, 4, ".log") == 0)
             logs.emplace_back(log_number(dir + "/" + n), n);
     }
     closedir(d);
     std::sort(logs.begin(), logs.end());
+    return logs;
+}
+
+// The newest kKeep - 1 stay, the one about to be made is the kKeep-th.
+// Its number.
+unsigned prune(const std::string& dir, size_t* gone_out) {
+    *gone_out = 0;
+    const auto logs = existing_logs(dir);
     const unsigned next = logs.empty() ? 1 : logs.back().first + 1;
     // Run 49: rotation was silent - a missing old log read as never written.
     // Said in the new log's head + the enable line (printf here would not
     // reach the card: the pipe is not redirected / file_fd not set yet).
-    *gone_out = prune_count(logs.size(), kKeep);
+    // Run110: counted only where the unlink landed - a failed removal
+    // claimed as deleted is the same lie in the other direction.
     for (size_t i = 0; i < prune_count(logs.size(), kKeep); i++) {
         const std::string& n = logs[i].second;
-        unlink((dir + "/" + n).c_str());
-        // its per-frame radio log with it
+        if (unlink((dir + "/" + n).c_str()) != 0) continue;
+        (*gone_out)++;
+        // Its per-frame radio log and streamed air log with it
+        // (run110: sidecars are ≤16 MiB each and must not outlive
+        // retention) - only once the log itself is gone: companions
+        // of a log whose unlink failed are that log's evidence,
+        // not orphans to sweep.
         unlink((dir + "/" + n.substr(0, n.size() - 4) + ".frames.csv").c_str());
+        unlink((dir + "/" + n + ".air.log").c_str());
     }
     return next;
 }
 
 // Writes chunk (and the dropped-bytes note) and fsyncs. False on any
-// write/fsync failure, with *consumed chunk bytes that did land and *err
-// the errno: the caller says the transition loud, closes, and requeues
-// the rest - a full/removed card must not silently discard forever
-// (run104 L22; before, warn-once and every later chunk was dropped).
+// write/fsync failure, with *consumed chunk bytes that did land, *err
+// the errno and *lost_left dropped bytes whose note did not land: the
+// caller says the transition loud, closes, and requeues the rest and
+// the un-noted loss - a full/removed card must not silently discard
+// forever (run104 L22; before, warn-once and every later chunk was
+// dropped; run110: the note itself was the one loss never requeued).
 bool write_out(int fd, const std::string& chunk, size_t lost,
-               size_t* consumed, int* err) {
+               size_t* consumed, int* err, size_t* lost_left) {
     *consumed = 0;
     *err = 0;
+    *lost_left = lost;
     if (lost) {
         char note[96];
         const int k = snprintf(note, sizeof note, "sd-log: %zu bytes not written, the card was behind\n", lost);
@@ -141,6 +174,7 @@ bool write_out(int fd, const std::string& chunk, size_t lost,
                 }
                 w += (int)r;
             }
+            *lost_left = 0;   // the note landed; only the chunk can fail now
         }
     }
     for (size_t w = 0; w < chunk.size();) {
@@ -166,13 +200,15 @@ bool write_out(int fd, const std::string& chunk, size_t lost,
 // is a new log's, after a reopen): say it, close, clear the path so
 // current_path() stops claiming, requeue what did not land ahead of
 // newer pending text. write_m held, m not held.
-void fail_close(int fd, const std::string& chunk, size_t consumed, int err) {
+void fail_close(int fd, const std::string& chunk, size_t consumed, int err,
+                size_t lost_left = 0) {
     printf("sd-log: WARNING card write failed (%s) - SD LOG NOT WRITING, "
            "closing and retrying on the sync tick, check card space/mount\n",
            strerror(err));
     {
         std::lock_guard<std::mutex> lk(m);
         if (file_fd == fd) { file_fd = -1; path_now.clear(); }
+        dropped += lost_left;
         const std::string rest = chunk.substr(consumed);
         if (rest.size() + pending.size() <= kMaxPending) pending = rest + pending;
         else dropped += rest.size();
@@ -232,10 +268,10 @@ void writer() {
             fd = file_fd;
         }
         if (fd < 0) continue;   // turned off between the checks
-        size_t consumed = 0;
+        size_t consumed = 0, lost_left = 0;
         int err = 0;
-        if (!write_out(fd, chunk, lost, &consumed, &err))
-            fail_close(fd, chunk, consumed, err);
+        if (!write_out(fd, chunk, lost, &consumed, &err, &lost_left))
+            fail_close(fd, chunk, consumed, err, lost_left);
     }
 }
 
@@ -301,7 +337,28 @@ bool try_open(bool loud_fail) {
         // the next rotation delete the newest log as oldest.
         state.last_number = number - 1;
     } else {
-        number = state.last_number + 1;  // reopen: no rotation
+        // Reopen: no rotation (adversarial N1), but rescan the numbers
+        // (run110): the card may have been swapped while not writing,
+        // and last_number+1 on a card whose logs run higher would make
+        // this newest log the oldest by number at the next rotation.
+        number = state.last_number + 1;
+        const auto logs = existing_logs(log_dir);
+        if (!logs.empty()) number = std::max(number, logs.back().first + 1);
+    }
+    // Room first, as REC start purges then checks (run110): a card
+    // without a pending buffer's worth free gets no stub log and no
+    // open/fail loud cycle; the sync tick retries quietly until space
+    // is freed. After prune, so rotation's freed space counts.
+    {
+        struct statvfs space {};
+        const size_t free_bytes = statvfs(log_dir.c_str(), &space) == 0
+            ? (size_t)space.f_bavail * (size_t)space.f_frsize : 0;
+        if (free_bytes < kMinFree) {
+            if (loud_fail)
+                printf("sd-log: WARNING %s has only %zu bytes free - SD LOG NOT WRITING, RAM only, check card space (retrying)\n",
+                       log_dir.c_str(), free_bytes);
+            return false;
+        }
     }
     // Named as the recordings are (DVR::format_timestamped_filename: local
     // time, fpvOS_YYYYMMDD_HHMMSS), so a flight's log sorts with its videos.
@@ -343,6 +400,16 @@ bool try_open(bool loud_fail) {
                            path.c_str(), r < 0 ? strerror(errno) : "short write");
             } else w += (int)r;
         }
+        // And synced before "writing" is claimed (run110): until the
+        // first writer tick the head - the log's number, which rotation
+        // orders by - was page cache only, and a power cut in that
+        // window left an unnumbered log rotation deletes first.
+        if (head_ok && fsync(fd) != 0) {
+            head_ok = false;
+            if (loud_fail)
+                printf("sd-log: WARNING head sync to %s failed (%s) - SD LOG NOT WRITING, RAM only (retrying)\n",
+                       path.c_str(), strerror(errno));
+        }
         if (!head_ok) { close(fd); unlink(path.c_str()); return false; }
     }
     written = 0;
@@ -356,11 +423,21 @@ bool try_open(bool loud_fail) {
            path.c_str(), rotated);
     return true;
 }
+void wait_drained(int fd, int ms);   // below, with flush()
 }  // namespace
 
 void set_enabled(bool on) {
     std::lock_guard<std::mutex> wl(write_m);
     if (!on) {
+        // The reader first (run110): text already printed sits in the
+        // pipe until the reader moves it to pending, and swapping
+        // pending without draining lost the tail - in the host repro
+        // every line printed since enable, the "this log is also in"
+        // line included, 19 rounds in 20. Bounded as flush() bounds
+        // it; commanded stays on while draining so the reader holds
+        // what it moves. (Stdio's own buffer is the caller's: ascent
+        // line-buffers stdout, stderr is unbuffered.)
+        if (commanded && pipe_fd >= 0) wait_drained(pipe_fd, 300);
         // What is pending goes to the card, then the log is closed.
         int fd;
         std::string chunk;
@@ -377,18 +454,21 @@ void set_enabled(bool on) {
         }
         if (!was_commanded && fd < 0) return;
         if (fd < 0) {
-            printf("sd-log: off (HUD > Debug Info), was commanded ON but NOT WRITING - no log was open\n");
+            // Held text is discarded here; say how much (run110: it
+            // was swapped out and dropped without a word).
+            printf("sd-log: off (HUD > Debug Info), was commanded ON but NOT WRITING - no log was open, %zu held bytes and %zu dropped bytes discarded\n",
+                   chunk.size(), lost);
             return;
         }
         char kOff[128];
         snprintf(kOff, sizeof kOff, "sd-log: off (HUD > Debug Info), %zu bytes this log\n",
                  written.load());
         chunk += kOff;
-        size_t consumed = 0;
+        size_t consumed = 0, lost_left = 0;
         int err = 0;
-        if (!write_out(fd, chunk, lost, &consumed, &err))
-            printf("sd-log: WARNING card write failed (%s) on close - log truncated, check card space/mount\n",
-                   strerror(err));
+        if (!write_out(fd, chunk, lost, &consumed, &err, &lost_left))
+            printf("sd-log: WARNING card write failed (%s) on close - log truncated (%zu of %zu bytes landed, %zu dropped bytes un-noted), check card space/mount\n",
+                   strerror(err), consumed, chunk.size(), lost_left);
         close(fd);
         printf("%s", kOff);
         return;
@@ -467,10 +547,10 @@ void flush(bool may_wait) {
         const size_t lost = dropped;
         dropped = 0;
         lk.unlock();
-        size_t consumed = 0;
+        size_t consumed = 0, lost_left = 0;
         int err = 0;
-        if (!write_out(fd, chunk, lost, &consumed, &err)) {
-            fail_close(fd, chunk, consumed, err);
+        if (!write_out(fd, chunk, lost, &consumed, &err, &lost_left)) {
+            fail_close(fd, chunk, consumed, err, lost_left);
             wait_drained(rd, 300);   // loud line reaches the service log before exec/exit
         }
         return;

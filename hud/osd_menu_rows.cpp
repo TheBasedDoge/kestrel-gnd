@@ -1294,7 +1294,7 @@ void OSD::menu_apply_change(int tab, int index, int dir) {
             if (!menu_stepping_) {
                 hud_debug = menu_hud_debug;
                 settings_.set(hud::setting::hud_debug, hud_debug);
-                sd_log::set_enabled(hud_debug);   // SD log only; air logs deleted run99
+                sd_log::set_enabled(hud_debug);   // SD log; the radio gate streams the air log sidecar off this state
             }
         }
     } else if (menu_tab == 3) { // DISPLAY - rows as listed in menu_items(), see disp_row()

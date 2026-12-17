@@ -106,6 +106,15 @@ function(kestrel_gate_tests)
         target_link_libraries(sd_log_test PRIVATE pthread)
         add_test(NAME sd_log_test COMMAND sd_log_test)
     endif()
+    # Run110: the air log stream's pure core + writer, same
+    # explicit-source gate shape as sd_log_test.
+    if(NOT TARGET air_log_test)
+        add_executable(air_log_test base/air_log.cpp base/sd_log.cpp
+            tools/test/air_log_test.cpp)
+        target_include_directories(air_log_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(air_log_test PRIVATE pthread)
+        add_test(NAME air_log_test COMMAND air_log_test)
+    endif()
     kestrel_regen_check()
     add_test(NAME settings_keys COMMAND ${CMAKE_COMMAND}
         -DSRC=${PROJECT_SOURCE_DIR}
@@ -138,7 +147,7 @@ if(NOT DRM_UAPI_INCLUDE_DIR OR NOT AR8030_LIB)
     message(FATAL_ERROR "Native Ascent needs DRM_UAPI_INCLUDE_DIR and AR8030_LIB (ar_libre)")
 endif()
 add_library(kg_base STATIC utils/Queue.cpp utils/Msg.cpp base/settings.cpp base/shell.cpp base/frame_log.cpp base/video_pool.cpp
-    base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/ltrace.cpp base/restart.cpp base/frame_mode.cpp)
+    base/scheduling_helper.cpp base/prof.cpp base/sd_log.cpp base/air_log.cpp base/ltrace.cpp base/restart.cpp base/frame_mode.cpp)
 target_link_libraries(kg_base PUBLIC pthread m)
 add_library(kg_bsp STATIC bsp/board.cpp ${KESTREL_BOARD_SRC})
 add_library(kg_hal STATIC hal/v4l2/vdec_v4l2.cpp hal/source_decoder.cpp hal/wifi_ap.cpp

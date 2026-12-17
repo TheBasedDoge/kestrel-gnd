@@ -32,6 +32,7 @@
 #include "radio/frame_clock.hpp"
 #include "radio/ar8030_sky.hpp"
 #include "radio/link_fallback.hpp"
+#include "base/air_log.hpp"
 #include "radio/predict_mcs.hpp"
 #include "hal/decode_defer.hpp"
 
@@ -291,6 +292,23 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_queue_reorder_{false}; // written by the info, read by apply()
         std::atomic<bool> air_takes_predict_{false};       // written by the info, read by apply()
         std::atomic<bool> air_takes_byte_cap_{false};      // written by the info, read by apply()
+        // Its info said logstream=1: the air log stream (sky cmd
+        // 0x42, KA_MSG_LOG 0x60 chunks to the SD sidecar,
+        // base/air_log.hpp). Commanded by Debug Info through the
+        // gate below, on the radio thread alone.
+        std::atomic<bool> air_takes_log_stream_{false};
+        bool air_log_cap_known_ = false;  // an info/announce judged it
+        air_log::Gate air_log_gate_;
+        air_log::FrameScanner air_log_scanner_;
+        uint64_t air_log_tick_ms_ = 0;
+        // Send-failure episode: the gate retries a failed 0x42
+        // every kSendRetryMs; the commanded line is said on the
+        // first failure of an episode (per value) and on the
+        // success that ends it, never once per retry.
+        int air_log_send_failed_value_ = -1;
+        void air_log_send(int value, uint64_t t, const char* context);
+        void air_log_housekeeping();  // radio thread: gate tick + sends
+        void note_air_log_chunk(const air_log::Chunk& chunk);
         std::atomic<bool> air_takes_hts_poke_{false};     // TEMPORARY, written by the info, read by apply()
         // Its info said binned544=1: likewise a bool of its own.
         std::atomic<bool> air_takes_binned544_{false};      // written by the info, read by apply()
