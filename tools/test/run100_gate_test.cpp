@@ -1,19 +1,17 @@
-// Run100 gate: Late residual independent of lock parking
-// offset (Alex 2026-12-14: "in the late fraction residual,
-// subtract the lock's offset so late is independent from
-// that, lock offset should be avg of the difference between
-// median slack and commanded target over the 10s window").
-//
-// Sign derivation under test: lock parks +delta high =>
-// median slack +delta, worst-strip median M +delta, lock
-// offset L +delta, so priced level M-L and raw are
-// invariant. Opposite sign would move raw by -2delta.
-// Shift only L by +delta (phases fixed) => raw moves by
-// exactly +delta. Closed loop: L is measured against a
-// commanded target that includes the Late offset itself;
-// desired must converge without oscillation or in-flight
-// double-count, and a parking-error step must not move the
-// settled offset.
+// Run100 gate, rewritten run112: the lock-offset residual
+// pricing this gate originally pinned is DELETED. Actuating
+// pricing is the direct pooled strip-phase quantile, so:
+//  - a uniform phase shift (lock parking +delta) moves the
+//    price by exactly -delta: there is no lock-offset term
+//    cancelling it, and no add_lock_offset API at all;
+//  - closed loop, the Late offset absorbs parking error e
+//    (settled offset = -(base quantile) - e), stably, with
+//    slew/in-flight accounting and no oscillation;
+//  - a parking step segments the window (production jump
+//    segmentation), the tail gate holds while it refills,
+//    and the offset re-settles absorbing the new e;
+//  - headers carry no residual/lock-offset/priced-level
+//    pricing surface and LateTarget has no picture input.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -30,21 +28,18 @@ static int fails = 0;
 using display::LateFraction;
 using display::LateTarget;
 
-// Run101: medians shifted -1000 so desired (~-970) sits
-// inside the -1500 tightening authority at base 4ms; the
-// old fixture desired -1970 saturated and masked parking
-// dependence (adversarial blocker).
-static const double kMed[4] = {3500, 3000, 2500, 2000};
+// Medians chosen so the pooled 1% quantile (~+80 us) plus
+// parking e=+-800 keeps the settled offset inside the
+// -1500/+3000 authority both ways (no saturation masking).
+static const double kMed[4] = {2500, 2000, 1500, 1000};
 static double jitter(int i) { return ((i * 37) % 21 - 10) * 100.0; }
 
-// Ten judged seconds of strip population at phase level
-// shift, one lock-offset sample per second.
-static LateFraction feed(double shift, double lock_offset) {
+// Ten judged seconds of strip population at phase level shift.
+static LateFraction feed(double shift) {
     LateFraction lf;
     lf.set_expected_strips(4);
     for (int sec = 0; sec < 10; ++sec) {
         const double t = sec + 0.5;
-        lf.add_lock_offset(t, lock_offset);
         for (int i = 0; i < 60; ++i)
             for (int si = 0; si < 4; ++si)
                 lf.add_strip(t, kMed[si] + shift + jitter(i), true, si);
@@ -65,123 +60,86 @@ static bool contains(const std::string& hay, const char* needle) {
 }
 
 int main() {
-    // --- Invariance / sign ---
-    const auto base = feed(0, 0).window(9.99, 10);
-    std::printf("base raw %.0f priced %.0f L %.0f n %u\n",
-                base.residual_raw_offset_us[0], base.priced_level_us,
-                base.lock_offset_us, base.lock_offset_n);
-    CHECK(base.lock_offset_valid && base.lock_offset_n == 10,
-          "lock offset sample count");
-    CHECK(std::fabs(base.lock_offset_us) < 1, "baseline L zero");
-    CHECK(base.residual_raw_offset_us[0] > -1400 &&
-          base.residual_raw_offset_us[0] < -600,
+    // --- Direct pricing: shift moves price, nothing cancels ---
+    const auto base = feed(0).window(9.99, 10);
+    std::printf("base strip raw %.0f q %.0f tail %.0f frac %.3f\n",
+                base.strip_raw_offset_us[0], base.strip_quantile_us[0],
+                base.strip_tail_n[0], base.strip_late_frac);
+    CHECK(base.strip_raw_valid[0] && !base.strip_unreachable[0],
+          "baseline strip price valid/reachable");
+    CHECK(std::fabs(base.strip_tail_n[0] - 24) < 1,
+          "baseline tail_n 24 at 1%% of 2400");
+    CHECK(base.strip_raw_offset_us[0] > -400 &&
+              base.strip_raw_offset_us[0] < 200,
           "baseline raw inside clamps (test validity)");
 
-    // Lock parks +700 high: phases and L both shift.
-    const auto parked = feed(700, 700).window(9.99, 10);
-    std::printf("parked+700 raw %.0f priced %.0f L %.0f\n",
-                parked.residual_raw_offset_us[0],
-                parked.priced_level_us, parked.lock_offset_us);
-    CHECK(std::fabs(parked.residual_raw_offset_us[0] -
-                    base.residual_raw_offset_us[0]) <= 100,
-          "raw invariant to lock parking shift (bin quantization)");
-    CHECK(std::fabs(parked.priced_level_us - base.priced_level_us) <= 100,
-          "priced level invariant to lock parking shift");
+    // Lock parks +700 high: every strip phase +700, price
+    // tightens by 700. The deleted residual+lock-offset path
+    // cancelled this; direct pricing must not.
+    const auto parked = feed(700).window(9.99, 10);
+    std::printf("parked+700 strip raw %.0f\n",
+                parked.strip_raw_offset_us[0]);
+    CHECK(std::fabs(parked.strip_raw_offset_us[0] -
+                    base.strip_raw_offset_us[0] + 700) <= 100,
+          "raw moves -delta with parking shift (no cancellation)");
+    const auto parked_lo = feed(-700).window(9.99, 10);
+    CHECK(std::fabs(parked_lo.strip_raw_offset_us[0] -
+                    base.strip_raw_offset_us[0] - 700) <= 100,
+          "raw moves +delta with negative parking shift");
 
-    // Shift only L: raw moves by exactly +delta.
-    const auto only_l = feed(0, 700).window(9.99, 10);
-    CHECK(std::fabs(only_l.residual_raw_offset_us[0] -
-                    base.residual_raw_offset_us[0] - 700) < 1,
-          "raw moves +delta when only lock offset shifts");
-
-    // Shift only phases: raw moves by -delta (old behaviour
-    // when the lock offset does not follow).
-    const auto only_m = feed(700, 0).window(9.99, 10);
-    CHECK(std::fabs(only_m.residual_raw_offset_us[0] -
-                    base.residual_raw_offset_us[0] + 700) <= 100,
-          "raw moves -delta when only phases shift");
-
-    // Equal weight per second: a bucket with two samples
-    // counts once in the average.
+    // Segment reset clears the strip population; empty window
+    // is invalid with zero population, never a faked price.
     {
-        LateFraction lf;
-        lf.set_expected_strips(4);
-        for (int sec = 0; sec < 10; ++sec) {
-            lf.add_lock_offset(sec + 0.5, sec == 9 ? 1000 : 0);
-            if (sec == 9) lf.add_lock_offset(sec + 0.6, 1000);
-            for (int i = 0; i < 60; ++i)
-                for (int si = 0; si < 4; ++si)
-                    lf.add_strip(sec + 0.5, kMed[si] + jitter(i),
-                                 true, si);
-        }
-        const auto w = lf.window(9.99, 10);
-        CHECK(w.lock_offset_n == 10 &&
-              std::fabs(w.lock_offset_us - 100) < 1,
-              "lock offset equal weight per second");
-    }
-
-    // Segment reset clears L with the strip population;
-    // empty L is invalid, never a faked zero.
-    {
-        LateFraction lf = feed(0, 500);
+        LateFraction lf = feed(0);
         lf.segment_reset(LateFraction::ResetReason::Jump);
         const auto w = lf.window(9.99, 10);
-        CHECK(!w.lock_offset_valid && w.lock_offset_n == 0 &&
-              w.strip_n == 0,
-              "segment reset clears lock offset with population");
+        CHECK(!w.valid && w.strip_n == 0 && !w.strip_raw_valid[0],
+              "segment reset clears strip population/price");
     }
 
-    // Controller holds loud when the fit has no lock-offset
-    // sample; same input with samples actuates.
+    // Controller tail gate: same fit, tail below gate holds
+    // loud, at gate actuates (bench-tunable kMinStripTailN).
     {
         LateTarget lt; lt.set_mode(1);
         LateTarget::Input in;
         in.now_s = 100; in.tear_racing = true;
-        in.inner_settled = true; in.window_valid = true;
-        in.fill = 1.0; in.late_frac = 0.01; in.total = 3600;
-        in.fit_valid = true; in.fit_raw_offset_us = 1000;
-        in.fit_n = 2400; in.fit_fill = 1.0;
-        in.fit_missing_frac = 0; in.fit_lock_offset_n = 0;
+        in.inner_settled = true; in.strip_window_valid = true;
+        in.strip_fill = 1.0; in.strip_late_frac = 0.01;
+        in.strip_total = 14400;
+        in.strip_fit_valid = true; in.strip_fit_raw_offset_us = 1000;
+        in.strip_fit_n = 2400; in.strip_fit_fill = 1.0;
+        in.strip_fit_missing_frac = 0;
+        in.strip_fit_tail_n = LateTarget::kMinStripTailN - 1;
         auto o = lt.tick(in);
         CHECK(o.state == LateTarget::State::Holding &&
-              std::strcmp(o.hold_reason, "lock-offset-low") == 0 &&
-              o.offset_us == 0,
-              "fit holds loud with no lock-offset sample");
-        // One judged second must not price ten seconds of
-        // strip median (adversarial blocker 1).
-        in.fit_lock_offset_n = 4; in.now_s += 5;
+                  std::strcmp(o.hold_reason, "fit-tail-low") == 0 &&
+                  o.offset_us == 0,
+              "fit holds loud below tail gate");
+        in.strip_fit_tail_n = LateTarget::kMinStripTailN;
+        in.now_s += 5;
         o = lt.tick(in);
-        CHECK(o.state == LateTarget::State::Holding &&
-              o.offset_us == 0,
-              "fit holds below lock-offset floor");
-        in.fit_lock_offset_n = 5; in.now_s += 5;
-        o = lt.tick(in);
-        CHECK(o.offset_us > 0, "fit actuates with lock-offset samples");
+        CHECK(o.offset_us > 0, "fit actuates at tail gate");
     }
 
     // --- Closed loop, production objects ---
-    // Note: a parking step inside the window widens the
-    // pooled residual quantile (two levels), so the offset
-    // may take one slew tick before recovering; priced
-    // level itself is invariant. Production jump
-    // segmentation should catch a step this large.
     // Lock model (test-only): effective phase level lags the
     // commanded Late offset first-order; parking error e is
     // median slack minus commanded target at settle. Strip
-    // phases sit at base + x_eff + e; the L sample is
-    // e + x_eff - x_cmd, exactly what production feeds.
+    // phases sit at base + x_eff + e. Direct pricing settles
+    // x_cmd = -(base 1% quantile) - e: Late absorbs e.
     {
         LateFraction lf;
         lf.set_expected_strips(4);
         LateTarget lt; lt.set_mode(1);
         double x_eff = 0, e = 800;
-        double max_excursion_after_step = 0;
         int delta_sign_flips_after_settle = 0, last_sign = 0;
         double settled_offset = 0;
+        bool tail_held_during_refill = false;
         for (int sec = 0; sec < 300; ++sec) {
-            if (sec == 140) {  // parking-error step
+            if (sec == 140) {  // parking-error step + segment
                 settled_offset = lt.offset_us();
                 e = -600;
+                lf.segment_reset(LateFraction::ResetReason::Jump);
             }
             if (sec == 210) {  // disarm/re-arm: window segments
                 lt.set_mode(1);
@@ -191,29 +149,34 @@ int main() {
             const double x_cmd = lt.offset_us();
             x_eff += 0.35 * (x_cmd - x_eff);
             const double t = sec + 0.5;
-            lf.add_lock_offset(t, e + x_eff - x_cmd);
             for (int i = 0; i < 60; ++i)
                 for (int si = 0; si < 4; ++si)
                     lf.add_strip(t, kMed[si] + x_eff + e + jitter(i),
                                  true, si);
-            if (sec >= 140 && sec < 210)
-                max_excursion_after_step = std::max(
-                    max_excursion_after_step,
-                    std::fabs(lt.offset_us() - settled_offset));
             if ((sec + 1) % 5 != 0 || sec < 9) continue;
             const double now = sec + 0.99;
-            const auto w = lf.window(now, 10);
+            const auto w10 = lf.window(now, 10);
+            const auto w60 = lf.window(now, 60);
             LateTarget::Input in;
             in.now_s = now; in.tear_racing = true;
-            in.inner_settled = true; in.window_valid = true;
-            in.fill = 1.0; in.late_frac = 0.01; in.total = 3600;
-            in.fit_valid = true;
-            in.fit_raw_offset_us = w.residual_raw_offset_us[0];
-            in.fit_quantile_us = w.residual_quantile_us[0];
-            in.fit_n = w.strip_n; in.fit_fill = w.strip_fill;
-            in.fit_missing_frac = w.strip_missing_frac;
-            in.fit_lock_offset_n = w.lock_offset_n;
+            in.inner_settled = true;
+            in.strip_window_valid = w60.valid;
+            in.strip_fill = w60.strip_fill;
+            in.strip_late_frac = w60.strip_late_frac;
+            in.strip_total = w60.strip_total;
+            in.strip_fit_valid = w10.strip_n > 0;
+            in.strip_fit_raw_offset_us = w10.strip_raw_offset_us[0];
+            in.strip_fit_quantile_us = w10.strip_quantile_us[0];
+            in.strip_fit_n = w10.strip_n;
+            in.strip_fit_fill = w10.strip_fill;
+            in.strip_fit_missing_frac = w10.strip_missing_frac;
+            in.strip_fit_unreachable = w10.strip_unreachable[0];
+            in.strip_fit_tail_n = w10.strip_tail_n[0];
             const auto o = lt.tick(in);
+            if (sec >= 140 && sec < 150 &&
+                o.state == LateTarget::State::Holding &&
+                std::strcmp(o.hold_reason, "fit-tail-low") == 0)
+                tail_held_during_refill = true;
             if (sec >= 90 && sec < 140 && o.delta_us != 0) {
                 const int sign = o.delta_us > 0 ? 1 : -1;
                 if (last_sign && sign != last_sign)
@@ -222,52 +185,53 @@ int main() {
             }
             if (sec % 20 == 19)
                 std::printf("loop sec %d offset %.0f desired %.0f "
-                            "raw %.0f L %.0f priced %.0f e %.0f\n",
+                            "raw %.0f tail %.0f strip-frac60 %.3f e %.0f\n",
                             sec, o.offset_us, o.desired_us,
-                            in.fit_raw_offset_us, w.lock_offset_us,
-                            w.priced_level_us, e);
+                            in.strip_fit_raw_offset_us,
+                            in.strip_fit_tail_n, in.strip_late_frac, e);
         }
-        std::printf("loop final offset %.0f settled %.0f excursion "
-                    "%.0f flips %d\n", lt.offset_us(), settled_offset,
-                    max_excursion_after_step,
-                    delta_sign_flips_after_settle);
-        // Desired is -(priced level + quantile) at x=0, about
-        // -970 for this fixture, independent of e and inside
-        // the run101 -1500 tightening authority, so parking
-        // dependence cannot hide behind saturation.
-        CHECK(settled_offset < -700 && settled_offset > -1300,
-              "closed loop settles at priced desired despite e=+800");
+        std::printf("loop final offset %.0f settled %.0f flips %d "
+                    "mode %d\n",
+                    lt.offset_us(), settled_offset,
+                    delta_sign_flips_after_settle, lt.mode_pct());
+        // Base quantile ~+80: settle x ~ -80-800 = -880 at
+        // e=+800, x ~ -80+600 = +520 at e=-600. Absorption,
+        // not invariance, is the direct-pricing contract.
+        CHECK(settled_offset < -600 && settled_offset > -1200,
+              "closed loop settles absorbing e=+800");
         CHECK(delta_sign_flips_after_settle <= 1,
               "no oscillation after settle");
-        CHECK(max_excursion_after_step < 600,
-              "parking-error step does not drag settled offset");
-        CHECK(lt.offset_us() < -700 && lt.offset_us() > -1300 &&
-              std::fabs(lt.offset_us() - settled_offset) < 300,
-              "re-arm reconverges to same desired");
+        CHECK(tail_held_during_refill,
+              "tail gate holds while segmented window refills");
+        CHECK(lt.mode_pct() == 1,
+              "no watchdog disarm through parking step");
+        CHECK(lt.offset_us() > 200 && lt.offset_us() < 800,
+              "re-arm reconverges absorbing e=-600");
     }
 
-    // --- Production wiring assertions (source truth) ---
-    const std::string screen = read_src("display/ar9311_screen.cpp");
-    if (!screen.empty()) {
-        CHECK(contains(screen, "add_lock_offset"),
-              "screen feeds lock offset");
-        CHECK(contains(screen, "median - clock_lock_.target_us()"),
-              "lock offset is median slack minus commanded target");
-        CHECK(contains(screen, "lock-offset %+.0f lock-n %u"),
-              "late fit log carries lock-offset and count");
-        CHECK(!contains(screen, "lock-err"),
-              "misleading lock-err field deleted");
-        CHECK(contains(screen, "fit_lock_offset_n = lw10.lock_offset_n"),
-              "controller input carries lock-offset count");
-        CHECK(contains(screen, "!late_segment_reset_this_second"),
-              "lock offset skipped on segment-reset second");
-        CHECK(!contains(screen, "racing_live() && !transition_q"),
-              "lock offset feeds transition seconds (pairing)");
+    // --- Deleted pricing surface stays deleted (headers) ---
+    const std::string lf_h = read_src("display/late_fraction.hpp");
+    const std::string lt_h = read_src("display/late_target.hpp");
+    if (!lf_h.empty()) {
+        CHECK(!contains(lf_h, "add_lock_offset") &&
+                  !contains(lf_h, "residual_raw") &&
+                  !contains(lf_h, "priced_level") &&
+                  !contains(lf_h, "lock_offset_us"),
+              "no residual/lock-offset pricing surface");
+        CHECK(contains(lf_h, "strip_tail_n") &&
+                  contains(lf_h, "strip_unreachable") &&
+                  contains(lf_h, "pic_late_frac"),
+              "strip tail/unreachable + pic diagnostic present");
     }
-    const std::string model = read_src("hud/lvgl/model.cpp");
-    if (!model.empty())
-        CHECK(contains(model, "independent of lock parking offset"),
-              "menu help states new Late definition");
+    if (!lt_h.empty()) {
+        CHECK(!contains(lt_h, "double pic") &&
+                  !contains(lt_h, "fit_lock_offset"),
+              "LateTarget has no picture/lock-offset input");
+        CHECK(contains(lt_h, "strip_fit_tail_n") &&
+                  contains(lt_h, "kMinStripTailN") &&
+                  contains(lt_h, "BENCH-TUNABLE"),
+              "tail gate present and bench-tunable labelled");
+    }
 
     if (fails) std::printf("run100 gate: %d FAILURES\n", fails);
     else std::printf("run100 gate: all checks pass\n");

@@ -1,14 +1,19 @@
 #pragma once
-// Late-band percentage target actuation (run 90, gated,
-// session-only, default OFF). Adversarial shape: the null
-// integral, exactly one offset state. Slow integral on late-%
-// error (worst-strip phase <0 or never adopted,
-// display/late_fraction.hpp), slew/deadband/clamp, manual
-// Phase 0 mutually exclusive. NOT two-state, NOT quantile
-// seeding: skew/LSQ/tail/jump stay logging/gate/veto, never
-// add to phase. Jumps/config freeze + discard window, hold
-// offset, no stepping. Learned offset never persists; link
-// loss reverts to manual point and requires re-arm.
+// Late-strip percentage target actuation (run 90; run112
+// strip-consistency cutover). The target quantity is late
+// STRIPS everywhere (display/late_fraction.hpp): present strip
+// phase < 0, missing strips count late. Actuating pricing is
+// the direct pooled strip-phase quantile (10 s fit); error,
+// deadband, sign watchdog and the fallback integral all read
+// the same strip late fraction (60 s window, longer window for
+// counting noise, same definition). Picture fractions are
+// diagnostic-only (pic_*) and have no input here at all - the
+// pre-run112 hybrid (residual/worst-level pricing, picture
+// watchdog/fallback) is deleted. Exactly one offset state;
+// slew/deadband/clamp/in-flight unchanged. Manual Phase 0
+// mutually exclusive. Jumps/config freeze + discard window,
+// hold offset, no stepping. Link loss reverts to manual point
+// and requires re-arm.
 //
 // Ownership: CURRENT/SCHED trim owns inner phase/slope;
 // constant 4 ms base (run101; walk tightening deleted run92); this integral owns
@@ -47,11 +52,15 @@ struct LateTarget {
     static constexpr double kGainLowerUsPerPpTick = 200.0;
     static constexpr double kGainRaiseUsPerPpTick = 400.0;
     static constexpr double kMinFill = 0.5;  // 30s evidence, travel in pack
-    // Run100: lock-offset samples must cover at least half
-    // the 10 s fit window (mirrors the fill gate), or one
-    // judged second's L prices ten seconds of strip median
-    // after unjudged-but-feeding seconds.
-    static constexpr unsigned kMinLockOffsetSeconds = 5;
+    // Run112 tail-count gate (BENCH-TUNABLE): the fit holds
+    // loud when the candidate's effective present-late budget
+    // count strip_tail_n = q*strip_total - missing falls below
+    // this - near the missing floor the quantile rests on a
+    // handful of strips and is counting noise, not a price.
+    // 20 at 1% over the 10 s fit (2400 slots) means missing
+    // above ~0.17% already holds; bench may retune the number,
+    // the gate shape (hold loud, offset unchanged) stays.
+    static constexpr double kMinStripTailN = 20.0;
 
     enum class State { Off, Holding, Slewing, Deadband,
                        Clamped, WatchdogDisarm };
@@ -72,30 +81,32 @@ struct LateTarget {
         bool degraded = false;
         bool inner_settled = false;  // SCHED TRACK / std tracking
         int manual_phase_ms = 0;
-        bool window_valid = false;
-        double fill = 0;
-        double late_frac = 0;        // 60 s only actuates
-        unsigned total = 0;
+        // 60 s strip-fraction window (error/deadband/watchdog/
+        // fallback). Same strip definition as the fit, longer
+        // window for counting noise.
+        bool strip_window_valid = false;
+        double strip_fill = 0;       // 60 s strip_fill
+        double strip_late_frac = 0;  // 60 s strip_late_frac
+        unsigned strip_total = 0;    // 60 s strip slots (sigma)
         unsigned severe_win = 0;
         double repeat_pct = 0;
         double pacing_sd_us = 0;
-        // Run95 quantile fit (10s window, update tick 5s):
-        // raw shift needed from current offset, all strips.
-        bool fit_valid = false;
-        double fit_raw_offset_us = 0;
-        double fit_quantile_us = 0;
-        unsigned fit_n = 0;
-        // Run100: judged seconds with a lock-offset sample
-        // in the fit window. Zero means the residual's lock
-        // offset is undefined; the fit holds loud rather
-        // than silently pricing on the pre-run100 definition.
-        unsigned fit_lock_offset_n = 0;
-        double fit_missing_frac = 0;  // missing strips / all slots
-        // Run101: missing-frac >= target % (pp<=0 in
-        // late_fraction): target unreachable at any offset.
-        // Hold loud, offset unchanged, never demand +6 ms.
-        bool fit_unreachable = false;
-        double fit_fill = 0;          // slots / expected slots
+        // Direct pooled strip-quantile fit (10 s window,
+        // update tick 5 s): raw shift needed from current
+        // offset so the strip late fraction reads q.
+        bool strip_fit_valid = false;
+        double strip_fit_raw_offset_us = 0;
+        double strip_fit_quantile_us = 0;
+        unsigned strip_fit_n = 0;  // present strips in fit window
+        double strip_fit_missing_frac = 0;  // missing / all slots
+        // Missing-frac > q (strict; equality reachable):
+        // target unreachable at any offset. Hold loud, offset
+        // unchanged, never demand +6 ms.
+        bool strip_fit_unreachable = false;
+        // Effective present-late budget count for the armed
+        // candidate (Window::strip_tail_n); tail gate below.
+        double strip_fit_tail_n = 0;
+        double strip_fit_fill = 0;  // slots / expected slots
         const char* inner_hold_reason = "inner-not-settled";
     };
     struct Output {
@@ -131,11 +142,11 @@ struct LateTarget {
         Output out; out.offset_us = offset_us_;
         if (mode_pct_ == 0) { out.state = State::Off; return out; }
         const double target = mode_pct_ / 100.0;
-        out.error_pp = (in.late_frac - target) * 100.0;
+        out.error_pp = (in.strip_late_frac - target) * 100.0;
         // Binomial 2-sigma deadband, widened x1.5 burstiness,
         // floor 0.5 pp.
-        const double sigma = in.total
-            ? std::sqrt(target * (1 - target) / in.total) : 0.01;
+        const double sigma = in.strip_total
+            ? std::sqrt(target * (1 - target) / in.strip_total) : 0.01;
         out.deadband_pp = std::max(0.25, 3.0 * sigma * 100.0);
         auto disarm = [&](const char* why) {
             // Run 92: ramp offset to 0 at slew, never step
@@ -151,11 +162,14 @@ struct LateTarget {
             return out;
         };
         if (disarm_ramp_) return disarm("watchdog-ramp");
-        // Watchdog (run96 armed on fit path too): late far
+        // Watchdog (armed on fit path too): strip late far
         // above target while offset went toward less slack =
         // sign/fighting failure, whatever the fit claims.
-        if (in.window_valid && in.fill >= kMinFill &&
-            in.late_frac > target + 0.02 && offset_us_ < 0)
+        // Strip fraction, same definition as pricing - a
+        // picture-fraction excursion with strip fraction on
+        // target (strip3-only tail) must not disarm.
+        if (in.strip_window_valid && in.strip_fill >= kMinFill &&
+            in.strip_late_frac > target + 0.02 && offset_us_ < 0)
             return disarm("late>+2pp-with-negative-offset");
         // Severe/repeat log-only: no target kickback.
         // Run99: the freeze-cycle watchdog is deleted, not
@@ -171,7 +185,7 @@ struct LateTarget {
             if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
                 in_flight_us_ *= std::max(0.0, 1.0 -
                     (in.now_s - last_tick_s_) /
-                        (in.fit_valid ? 10.0 : 60.0));
+                        (in.strip_fit_valid ? 10.0 : 60.0));
             if (in.now_s > 0) last_tick_s_ = in.now_s;
             out.state = State::Holding; out.hold_reason = why;
             out.offset_us = offset_us_;
@@ -183,28 +197,30 @@ struct LateTarget {
         if (in.degraded) return hold("degraded");
         if (!in.inner_settled) return hold(in.inner_hold_reason);
         if (in.manual_phase_ms != 0) return hold("manual-phase");
-        if (in.fit_valid) {
-            // Run101 missing-floor hold, before population
-            // gates: unreachable is the named truth even when
+        if (in.strip_fit_valid) {
+            // Missing-floor hold, before population gates:
+            // unreachable is the named truth even when
             // fill/population also fail. Watchdog above still
-            // runs first (late>+2pp with negative offset disarms
-            // toward more slack, the safe direction).
-            if (in.fit_unreachable)
+            // runs first (strip late>+2pp with negative offset
+            // disarms toward more slack, the safe direction).
+            if (in.strip_fit_unreachable)
                 return hold("fit-unreachable-missing");
-            // Run96 population gates, no forced valid/fill:
-            // slots must cover half the expected population and
+            // Population gates, no forced valid/fill: slots
+            // must cover half the expected population and
             // missing strips stay <=10% or the fit holds loud.
-            if (in.fit_n < 600) return hold("fit-population-low");
-            if (in.fit_fill < 0.5) return hold("fit-fill-low");
-            if (in.fit_missing_frac > 0.10)
+            if (in.strip_fit_n < 600) return hold("fit-population-low");
+            if (in.strip_fit_fill < 0.5) return hold("fit-fill-low");
+            if (in.strip_fit_missing_frac > 0.10)
                 return hold("fit-missing-heavy");
-            if (in.fit_lock_offset_n < kMinLockOffsetSeconds)
-                return hold("lock-offset-low");
+            // Tail-count gate (bench-tunable kMinStripTailN):
+            // too few effective tail strips behind the price.
+            if (in.strip_fit_tail_n < kMinStripTailN)
+                return hold("fit-tail-low");
         } else {
-            if (!in.window_valid) return hold("window-invalid");
-            if (in.fill < kMinFill) return hold("window-filling");
+            if (!in.strip_window_valid) return hold("window-invalid");
+            if (in.strip_fill < kMinFill) return hold("window-filling");
         }
-        if (in.fit_valid) {
+        if (in.strip_fit_valid) {
             // Direct quantile setpoint: desired total offset =
             // current + raw shift - in-flight already applied
             // inside fit window (anti-windup accounting).
@@ -212,17 +228,17 @@ struct LateTarget {
                 in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 10.0);  // fit window length
             last_tick_s_ = in.now_s;
             const double desired_raw =
-                offset_us_ + in.fit_raw_offset_us - in_flight_us_;
+                offset_us_ + in.strip_fit_raw_offset_us - in_flight_us_;
             const double desired = std::clamp(
                 desired_raw, kOffsetClampLoUs, kOffsetClampHiUs);
             const double want_delta = desired - offset_us_;
             out.desired_us = desired;
             out.in_flight_us = in_flight_us_;
             out.want_delta_us = want_delta;
-            // Run99 clamp truth: saturation is CLAMPED, never
-            // masked as deadband. (Run101: missing-frac >=
-            // target now holds fit-unreachable-missing above
-            // instead of pinning desired_raw beyond the clamp.)
+            // Clamp truth: saturation is CLAMPED, never masked
+            // as deadband. (Missing-frac > target holds
+            // fit-unreachable-missing above instead of pinning
+            // desired_raw beyond the clamp.)
             out.clamp_hit = desired_raw < kOffsetClampLoUs ||
                             desired_raw > kOffsetClampHiUs;
             if (std::fabs(want_delta) <= 150.0) {
@@ -255,8 +271,10 @@ struct LateTarget {
             out.state = State::Deadband;
             return out;
         }
-        // Anti-windup: offset applied inside 60s window not yet
-        // fully reflected in late_frac; decay in-flight linearly
+        // Fallback integral on the 60 s strip late fraction
+        // (same definition as the fit). Anti-windup: offset
+        // applied inside 60 s window not yet fully reflected
+        // in strip_late_frac; decay in-flight linearly
         // and scale delta down as it accumulates.
         if (last_tick_s_ > 0 && in.now_s > last_tick_s_)
             in_flight_us_ *= std::max(0.0, 1.0 - (in.now_s - last_tick_s_) / 60.0);

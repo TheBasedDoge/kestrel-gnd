@@ -19,9 +19,11 @@ static ClockLock settled() {
 // One judged second with 60 Hz servo/ramp plant, camera -190.
 static double plant_second(ClockLock& q, int sec, double slack,
                            double* dev_integral = nullptr,
-                           int event = 2) {
+                           int event = 2,
+                           bool suppress_off_target = false) {
     double prev = q.trim_ppm();
-    double trim = q.update(sec, slack, 16667, true, event, false);
+    double trim = q.update(sec, slack, 16667, true, event,
+                           suppress_off_target);
     double dev_int = 0;
     for (int f = 0; f < 60; ++f) {
         double tt = sec + f / 60.0;
@@ -383,7 +385,7 @@ int main() {
         auto q = settled();
         for (int sec = 60; sec < 85; ++sec) {
             if (sec % 5 == 0) q.note_target_step(-200);
-            q.update(sec, 6000, 16667, true, 2, false, false);
+            q.update(sec, 6000, 16667, true, 2, false);
         }
         CHECK(q.level_trigger_count() == 0,
               "Late lowering does not arm level (Late-on)");
@@ -541,6 +543,68 @@ int main() {
         CHECK(q.level_trigger_count() == 1,
               "weak return switch no refire lvl %u",
               q.level_trigger_count());
+    }
+    // Run112: SCHED level recovery fires at all Phase offsets.
+    // suppress_off_target=true is the Phase!=0 watchdog
+    // suppression; it must no longer suppress level, either sign.
+    for (double step : {1000.0, -1000.0}) {
+        auto q = settled(); double slack = 6000 + step;
+        for (int sec = 60; sec < 90 && !q.level_trigger_count(); ++sec)
+            slack = plant_second(q, sec, slack, nullptr, 2, true);
+        std::printf("run112 phase-offset level step %+.0f triggers %u "
+                    "diverged %u\n", step, q.level_trigger_count(),
+                    q.diverged());
+        CHECK(q.level_trigger_count() == 1,
+              "level fires under watchdog suppression step %+.0f", step);
+        CHECK(q.diverged() == 0,
+              "watchdog suppression unchanged step %+.0f", step);
+    }
+    {
+        // Dial-step timeline: Phase dial +2 ms, slack follows
+        // halfway (explained innov, no jump) and err +1 ms
+        // persists. Pending-step block + 10 s inhibit: no fire
+        // through the inhibit; fires after (streak) even though
+        // Phase!=0 keeps suppress_off_target=true throughout.
+        auto q = settled();
+        q.note_target_step(2000);
+        q.set_beam_target_us(8000);
+        for (int sec = 60; sec < 70; ++sec)
+            q.update(sec, 7000, 16667, true, 2, true);
+        CHECK(q.level_trigger_count() == 0 && q.jump_count() == 0,
+              "dial follow no fire during inhibit lvl %u jumps %u",
+              q.level_trigger_count(), q.jump_count());
+        int fire_sec = -1;
+        for (int sec = 70; sec < 80 && !q.level_trigger_count(); ++sec) {
+            q.update(sec, 7000, 16667, true, 2, true);
+            if (q.level_trigger_count()) fire_sec = sec;
+        }
+        std::printf("run112 dial-step fire sec %d lvl %u\n", fire_sec,
+                    q.level_trigger_count());
+        CHECK(q.level_trigger_count() == 1 && fire_sec >= 72,
+              "dial persistent err fires after inhibit sec %d", fire_sec);
+    }
+    {
+        // Late-armed equivalent, small target step: Late lowers
+        // target 200 us (consumed sec 60, inhibit to sec 70),
+        // then sustained excess err -1 ms. No fire during the
+        // inhibit; the small step does not suppress level after.
+        auto q = settled();
+        q.note_target_step(-200);
+        q.set_beam_target_us(5800);
+        q.update(60, 6000, 16667, true, 2, false);
+        for (int sec = 61; sec < 70; ++sec)
+            q.update(sec, 6800, 16667, true, 2, false);
+        CHECK(q.level_trigger_count() == 0,
+              "Late small-step no fire during inhibit");
+        int fire_sec = -1;
+        for (int sec = 70; sec < 80 && !q.level_trigger_count(); ++sec) {
+            q.update(sec, 6800, 16667, true, 2, false);
+            if (q.level_trigger_count()) fire_sec = sec;
+        }
+        std::printf("run112 late-step fire sec %d lvl %u\n", fire_sec,
+                    q.level_trigger_count());
+        CHECK(q.level_trigger_count() == 1 && fire_sec >= 72,
+              "Late persistent err fires after inhibit sec %d", fire_sec);
     }
     std::printf(fails ? "run98 gate FAILED %d\n" : "run98 gate PASS\n", fails);
     return fails ? 1 : 0;

@@ -13,15 +13,16 @@ int main(){
  display::LateTarget lt; lt.set_mode(1);
  CHECK(lt.mode_pct()==1,"late1 controller armed not silent mode0");
  double prev=0; bool moved=false, step_ok=true;
- for(int i=0;i<20;++i){display::LateTarget::Input in;in.now_s=i*5;in.tear_racing=true;in.inner_settled=true;in.window_valid=true;in.fill=0.98;in.late_frac=0.0;in.total=3500;auto o=lt.tick(in);if(o.offset_us<prev)moved=true;if(std::fabs(o.delta_us)>100)step_ok=false;prev=o.offset_us;}
+ for(int i=0;i<20;++i){display::LateTarget::Input in;in.now_s=i*5;in.tear_racing=true;in.inner_settled=true;in.strip_window_valid=true;in.strip_fill=0.98;in.strip_late_frac=0.0;in.strip_total=14400;auto o=lt.tick(in);if(o.offset_us<prev)moved=true;if(std::fabs(o.delta_us)>100)step_ok=false;prev=o.offset_us;}
  CHECK(moved && lt.offset_us()<=-500,"late1 offset moves judged seconds");
  CHECK(step_ok,"late slew bounded");
- // Population invariant adopted+superseded=total-ish
+ // Population invariant: pic diagnostic recon + strip slots
+ // (superseded pictures contribute missing strip slots).
  display::LateFraction lf;
- for(int i=0;i<3600;++i){if(i%50==0)lf.add_superseded(i/60.0);else lf.add_adopted(i/60.0,i%97==0?-100:3000,false);}
- auto w=lf.window(60,60);
- std::printf("pop total %u adopted %u superseded %u fill %.2f valid %d\n",w.total,w.adopted,w.superseded,w.fill,w.valid);
- CHECK(w.adopted>0 && w.fill>0.9,"population adopted/fill");
+ for(int i=0;i<3600;++i){if(i%50==0)lf.add_superseded(i/60.0,4);else{double x=i%97==0?-100:3000;for(int si=0;si<4;++si)lf.add_strip(i/60.0,x,true,si);lf.add_adopted(i/60.0,x,false);}}
+ auto w=lf.window(59.99,60);
+ std::printf("pop pic-total %u adopted %u superseded %u strip-total %u strip-late-frac %.3f valid %d\n",w.pic_total,w.pic_adopted,w.pic_superseded,w.strip_total,w.strip_late_frac,w.valid);
+ CHECK(w.pic_adopted>0 && w.pic_fill>0.9 && w.strip_total==14400 && w.valid,"population pic/strip fill");
  // Base beam target constant 4ms (run101; Slack Floor deleted run98)
  CHECK(display::kBaseBeamTargetUs==4000 &&
        display::effective_beam_target_us()==4000,
@@ -38,9 +39,9 @@ int main(){
    for(int i=0;i<10;++i)m.add_missing(59.5+i/600.0);
    for(int i=0;i<5;++i)m.add_superseded(59.8+i/600.0);
    auto mw=m.window(60,60);
-   CHECK(mw.total==115 && mw.missing==10 && mw.late==15 &&
-         mw.adopted+mw.superseded+mw.missing==mw.total,
-         "run93 late denominator recon missing=late"); }
+   CHECK(mw.pic_total==115 && mw.pic_missing==10 && mw.pic_late==15 &&
+         mw.pic_adopted+mw.pic_superseded+mw.pic_missing==mw.pic_total,
+         "run93 pic denominator recon missing=late (diagnostic)"); }
  // Jump event-switch / unqualified / near-edge segment no pulse
  auto feed=[&](display::ClockLock& cl,double slack,int ev,bool qual,double t){
    return cl.update(t,slack,16667,qual,ev,false); };

@@ -451,10 +451,15 @@ class ClockLock {
     // suppression needs a fresh deadline of bad seconds. The
     // clamp watchdog is never suppressed: base pinned at
     // +-300 is a broken estimate whatever the phase request.
+    // Run112: suppression is watchdog-only. SCHED level
+    // recovery fires at all Phase offsets - err is judged
+    // against the (Phase-shifted) target, so a sustained err
+    // is a genuine offset from the requested phase, not the
+    // requested state. The pending-target-step block and the
+    // 10 s post-step inhibit still guard dial/Late moves.
     double update(double t, double slack_us, double refresh_us,
                   bool qualified = true, int event_racing = -1,
-                  bool suppress_off_target = false,
-                  bool level_pulse_suppress = false) {
+                  bool suppress_off_target = false) {
         // Pin slack equivalent to target+-refresh/2 (+-8.333ms
         // at 60Hz): beyond wraps next frame, never long way.
         slack_us = target_us() + wrap_phase_us(slack_us - target_us(), refresh_us);
@@ -883,10 +888,11 @@ class ClockLock {
                         // and no residual buffer. One sustained-
                         // err channel (Level) remains; innovation
                         // accumulation is gone with it.
-                        // Level: sustained excess slack, excess side
-                        // only, provisional bench constants above.
+                        // Level: sustained err, both signs,
+                        // provisional bench constants above.
+                        // Run112: not suppressed by Phase offset
+                        // (suppress_off_target is watchdog-only).
                         const bool level_ok = estimated_ &&
-                            !level_pulse_suppress && !suppress_off_target &&
                             t >= level_inhibit_until_t_ &&
                             level_armed_ && !pulse_active_ &&
                             jump_correction_us_ == 0 &&

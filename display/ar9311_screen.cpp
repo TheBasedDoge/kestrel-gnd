@@ -472,11 +472,10 @@ class Ar9311Screen final : public PlaneScreen {
     display::ClockSkewLong clock_skew_;
     int skew_event_tag_ = -1;
     display::PeriodConstancy air_period_constancy_;
-    // Late-fraction + two-state shadow (run 87, log-only,
-    // display/late_fraction.hpp): worst-strip phase quantile
-    // candidates 1/2/5/10% over 15/30/60 s, denominator all
-    // source pictures (adopted + never-adopted superseded,
-    // counted late). Run thread only; nothing actuates on it.
+    // Late strips (run112, display/late_fraction.hpp): direct
+    // pooled strip-phase quantile candidates 1/2/5/10%, strip-slot
+    // denominator incl missing/superseded slots counted late.
+    // Picture fraction is diagnostic only (pic_*). Run thread only.
     display::LateFraction late_;
     // Run 90 gated late-% integral (display/late_target.hpp):
     // session-only, default OFF today-exact. Menu thread writes
@@ -533,7 +532,18 @@ class Ar9311Screen final : public PlaneScreen {
     int vtotal_ = 0;  // driven raster lines (ctor); row time = period/vtotal
     double early_boundary_us_ = 0;  // the beam time the gate cleared, for the picture now showing early
     bool early_boundary_valid_ = false;
-    double early_vblank_us_ = 0;  // predicted vblank early_boundary_us_ was derived from (run 86 strip phase); 0 = stale/none (run 35)
+    double early_vblank_us_ = 0;  // assigned vblank early_boundary_us_ was derived from (run112 alias assigner); 0 = stale/none
+    display::RefreshAssigner refresh_assigner_;  // run112 cadence-continuity assigned refresh
+    bool early_ambiguous_ = false;  // assigned refresh ambiguous: censor, count missing loud
+    bool early_boundary_flag_ = false;  // cliff/alias boundary for strip-phase pic
+    unsigned alias_unwrapped_win_ = 0, alias_ambiguous_win_ = 0;
+    uint64_t early_reset_counted_pts_ = 0;  // reset already counted this pic missing; adopt must not recount
+    void reset_assigner_state() {
+        refresh_assigner_.reset();
+        early_ambiguous_ = false;
+        early_boundary_flag_ = false;
+        early_boundary_valid_ = false;
+    }
     uint64_t ui_defer_since_us_ = 0;  // when the current UI-only deferral window started (run thread only)
     std::atomic<uint64_t> early_shown_{0}, early_adopted_{0}, early_late_{0}, early_refused_{0};
     int64_t last_refused_pts_ = -1;  // run thread only: the refused picture, counted once
@@ -710,6 +720,7 @@ class Ar9311Screen final : public PlaneScreen {
         if (late_last_judged_us_ && now > late_last_judged_us_ &&
             now - late_last_judged_us_ > 10000000 &&
             (late_target_.mode_pct() != 0 || phase_target_ms_.load() != 0)) {
+            reset_assigner_state();
             const double delta = late_target_.link_loss();
             late_offset_us_.store(0);
             // Run101: Late % and Phase are persisted operating
@@ -802,9 +813,11 @@ class Ar9311Screen final : public PlaneScreen {
         bool late_segment_reset_this_second = false;
         if (late_segment_pending_.exchange(false)) {
             late_segment_reset_this_second = true;
-            late_.segment_reset(display::LateFraction::ResetReason::Config);
-            if (pending_early_pts_)
+            late_.segment_reset(display::LateFraction::ResetReason::Config); reset_assigner_state();
+            if (pending_early_pts_) {
                 late_.add_missing(double(now) / 1e6, late_.expected_strips());
+                early_reset_counted_pts_ = pending_early_pts_;
+            }
             pending_early_pts_ = 0;
         }
         // Run99: the /tmp beam-race hook is deleted. It silently
@@ -909,9 +922,11 @@ class Ar9311Screen final : public PlaneScreen {
                    kCfgNames[cfg >= 1 && cfg <= 13 ? cfg : 0],
                    (cfgmask & (cfgmask - 1)) ? "+more" : "");
             clock_skew_.reset();  // pipeline delay floor steps; air stamps do not
-            late_.segment_reset(display::LateFraction::ResetReason::Config);
-            if (pending_early_pts_)
+            late_.segment_reset(display::LateFraction::ResetReason::Config); reset_assigner_state();
+            if (pending_early_pts_) {
                 late_.add_missing(double(now) / 1e6, late_.expected_strips());
+                early_reset_counted_pts_ = pending_early_pts_;
+            }
             pending_early_pts_ = 0;
             for (const auto& pr : pairs) air_lsq_.feed(pr.first);
         } else {
@@ -957,27 +972,8 @@ class Ar9311Screen final : public PlaneScreen {
         }
         const double median = display::circular_median_slack_us(
             slacks, P, clock_lock_.target_us());  // target+-P/2, wrap-split safe
-        // Run100 lock-offset sample (Alex): median slack minus
-        // the commanded target live during this judged second
-        // (read before the composition below moves it), fed
-        // only on seconds matching the strip population's
-        // conditions - TEAR racing, not degraded. Transition
-        // seconds feed too: their strip pictures are in the
-        // buckets, and pairing beats qualification here or
-        // the priced level biases one way after every
-        // degraded restore (adversarial review). Skipped only
-        // on segment/config-reset seconds, where the median
-        // describes the pre-reset regime the buckets just
-        // discarded. Timestamped at the judged second's
-        // midpoint so the bucket aligns with the strip
-        // pictures judged in it. The Late residual subtracts
-        // the window average, making Late independent of
-        // lock parking offset.
-        if (beam_tear_.load() && racing_live() &&
-            !config_reset_this_second &&
-            !late_segment_reset_this_second)
-            late_.add_lock_offset(double(now) / 1e6 - 0.5,
-                                  median - clock_lock_.target_us());
+        // Run112: lock-offset/residual pricing deleted; Late prices
+        // the direct pooled strip quantile (late_fraction.hpp).
         // Slack percentiles (p01/p05/p95 in the log line) are
         // margin/distribution logging only (Alex: percentiles
         // for margin, not SCHED) - never fed to the lock.
@@ -1074,15 +1070,12 @@ class Ar9311Screen final : public PlaneScreen {
             // divergence. Clamp watchdog stays armed either way.
             const bool suppress_off_target =
                 phase_target_ms_.load() != 0;
+            // Run112: level recovery fires at all Phase offsets;
+            // suppress_off_target is watchdog-only. Dial steps are
+            // guarded by note_target_step + 10 s level inhibit.
             ppm = clock_lock_.update(double(now) / 1e6, median, P,
                                      qualified_q, event_tag_q,
-                                     suppress_off_target,
-                                     // Level catch-up suppressed only
-                                     // by manual Phase; Late armed at
-                                     // constant target must still
-                                     // catch up (target-step inhibit
-                                     // guards Late lowering).
-                                     phase_target_ms_.load() != 0);
+                                     suppress_off_target);
             if (clock_lock_.segment_id() != seg_logged_) {
                 // Pure offset step: capture history retained,
                 // new intercept segment (run98).
@@ -1135,9 +1128,11 @@ class Ar9311Screen final : public PlaneScreen {
                 clock_lock_.late_segment_count() != late_seg_logged_;
             late_seg_logged_ = clock_lock_.late_segment_count();
             if (late_seg) {
-                late_.segment_reset(display::LateFraction::ResetReason::Jump);
-                if (pending_early_pts_)
+                late_.segment_reset(display::LateFraction::ResetReason::Jump); reset_assigner_state();
+                if (pending_early_pts_) {
                     late_.add_missing(double(now) / 1e6, late_.expected_strips());
+                    early_reset_counted_pts_ = pending_early_pts_;
+                }
                 pending_early_pts_ = 0;
                 if (clock_lock_.jump_count() == jump_logged_)
                     printf("screen lock: t=%.1f late window segmented (fired confirm of latched candidate, no new jump count)\n",
@@ -1409,17 +1404,20 @@ class Ar9311Screen final : public PlaneScreen {
                 const int worst = strip_phase_.worst_strip(&wp);
                 if (worst >= 0)
                     at += std::snprintf(line + at, sizeof(line) - size_t(at),
-                        ", worst s%d p05 %+.0f min %+.0f, pics %u invalid %u bnd %u beam %s",
+                        ", worst s%d p05 %+.0f min %+.0f, pics %u invalid %u bnd %u alias-unwrap %u alias-ambig %u beam %s",
                         worst, wp, strip_phase_.summary(worst).min,
                         strip_phase_.pictures, strip_phase_.invalid,
-                        strip_phase_.boundary_pics, beam_state);
+                        strip_phase_.boundary_pics, alias_unwrapped_win_,
+                        alias_ambiguous_win_, beam_state);
                 else
                     at += std::snprintf(line + at, sizeof(line) - size_t(at),
-                        ", worst na, pics %u invalid %u bnd %u beam %s",
+                        ", worst na, pics %u invalid %u bnd %u alias-unwrap %u alias-ambig %u beam %s",
                         strip_phase_.pictures, strip_phase_.invalid,
-                        strip_phase_.boundary_pics, beam_state);
+                        strip_phase_.boundary_pics, alias_unwrapped_win_,
+                        alias_ambiguous_win_, beam_state);
                 printf("%s\n", line);
                 strip_phase_.clear();
+                alias_unwrapped_win_ = alias_ambiguous_win_ = 0;
             }
             {  // Air-LSQ period (capture-base input) + skew shadow:
                // camera period/jitter from air stamps alone vs
@@ -1542,10 +1540,10 @@ class Ar9311Screen final : public PlaneScreen {
                         !clock_lock_.settle_track() ? "acquire" :
                         "inner-not-settled";
                     lin.manual_phase_ms = phase_target_ms_.load();
-                    lin.window_valid = lw60.valid;
-                    lin.fill = lw60.fill;
-                    lin.late_frac = lw60.late_frac;
-                    lin.total = lw60.total;
+                    lin.strip_window_valid = lw60.valid;
+                    lin.strip_fill = lw60.strip_fill;
+                    lin.strip_late_frac = lw60.strip_late_frac;
+                    lin.strip_total = lw60.strip_total;
                     lin.severe_win = severe_win_;
                     lin.repeat_pct = repeat_pct;
                     lin.pacing_sd_us = pacing.sd_us;
@@ -1565,17 +1563,17 @@ class Ar9311Screen final : public PlaneScreen {
                             lw10.strip_n_by[1] + lw10.strip_n_by[2] +
                             lw10.strip_n_by[3] > 0;
                         if (ci >= 0 && have_fit) {
-                            lin.fit_valid = true;
-                            lin.fit_raw_offset_us =
-                                lw10.residual_raw_offset_us[ci];
-                            lin.fit_quantile_us =
-                                lw10.residual_quantile_us[ci];
-                            lin.fit_n = lw10.strip_n;
-                            lin.fit_lock_offset_n = lw10.lock_offset_n;
-                            lin.fit_missing_frac = lw10.strip_missing_frac;
-                            lin.fit_unreachable =
-                                lw10.residual_unreachable[ci];
-                            lin.fit_fill = lw10.strip_fill;
+                            lin.strip_fit_valid = true;
+                            lin.strip_fit_raw_offset_us =
+                                lw10.strip_raw_offset_us[ci];
+                            lin.strip_fit_quantile_us =
+                                lw10.strip_quantile_us[ci];
+                            lin.strip_fit_n = lw10.strip_n;
+                            lin.strip_fit_missing_frac = lw10.strip_missing_frac;
+                            lin.strip_fit_unreachable =
+                                lw10.strip_unreachable[ci];
+                            lin.strip_fit_tail_n = lw10.strip_tail_n[ci];
+                            lin.strip_fit_fill = lw10.strip_fill;
                         }
                         // Run100: the old lock error field (just
                         // -worst-median, misleading) replaced by
@@ -1584,26 +1582,18 @@ class Ar9311Screen final : public PlaneScreen {
                         // and priced-level = worst-median -
                         // lock-offset. NaN when undefined, never
                         // a faked zero.
-                        printf("late fit: mode %d%% resid-quantile %+.0f us worst-median %+.0f lock-offset %+.0f lock-n %u priced-level %+.0f raw %+.0f us total-quantile %+.0f n %u strips %u missing %u missing-frac %.3f fill %.2f clamped %d unreachable %d update5s fit10s residual fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
+                        printf("late fit: mode %d%% strip-quantile %+.0f us raw %+.0f us tail-n %.1f n %u strips %u late %u strip-frac %.2f%% missing %u missing-frac %.3f fill %.2f clamped %d unreachable %d update5s fit10s direct-strip-quantile fit-valid %d shadow %d n-by %u/%u/%u/%u worst-strip %d strip-medians %+.0f/%+.0f/%+.0f/%+.0f\n",
                                late_target_.mode_pct(),
-                               have_fit ? lw10.residual_quantile_us[shadow_ci] : std::nan(""),
-                               have_fit ? lw10.lock_worst_median_us
-                                        : std::nan(""),
-                               lw10.lock_offset_valid ? lw10.lock_offset_us
-                                                      : std::nan(""),
-                               lw10.lock_offset_n,
-                               have_fit && lw10.lock_offset_valid
-                                   ? lw10.priced_level_us : std::nan(""),
-                               have_fit && lw10.lock_offset_valid
-                                   ? lw10.residual_raw_offset_us[shadow_ci]
-                                   : std::nan(""),
                                have_fit ? lw10.strip_quantile_us[shadow_ci] : std::nan(""),
-                               lw10.strip_n, lw10.strip_total,
+                               have_fit ? lw10.strip_raw_offset_us[shadow_ci] : std::nan(""),
+                               have_fit ? lw10.strip_tail_n[shadow_ci] : std::nan(""),
+                               lw10.strip_n, lw10.strip_total, lw10.strip_late,
+                               lw10.strip_late_frac * 100.0,
                                lw10.strip_missing, lw10.strip_missing_frac,
                                lw10.strip_fill,
                                have_fit && lw10.strip_raw_clamped[shadow_ci] ? 1 : 0,
-                               have_fit && lw10.residual_unreachable[shadow_ci] ? 1 : 0,
-                               lin.fit_valid ? 1 : 0, ci < 0 ? 1 : 0,
+                               have_fit && lw10.strip_unreachable[shadow_ci] ? 1 : 0,
+                               lin.strip_fit_valid ? 1 : 0, ci < 0 ? 1 : 0,
                                lw10.strip_n_by[0], lw10.strip_n_by[1],
                                lw10.strip_n_by[2], lw10.strip_n_by[3],
                                lw10.worst_strip,
@@ -1631,7 +1621,7 @@ class Ar9311Screen final : public PlaneScreen {
                     if (late_unreachable && !late_prev_unreachable_)
                         printf("display: late target fit-unreachable-missing ENTER mode %d%% offset %+.0f us missing-frac %.3f fit-fill %.2f - target unreachable at any offset, holding (run104 L18)\n",
                                late_target_.mode_pct(), lout.offset_us,
-                               lin.fit_missing_frac, lin.fit_fill);
+                               lin.strip_fit_missing_frac, lin.strip_fit_fill);
                     late_prev_unreachable_ = late_unreachable;
                     // Target step noted at composition next judged second (run99 choke point).
                     late_offset_us_.store(late_target_.offset_us());
@@ -1667,13 +1657,13 @@ class Ar9311Screen final : public PlaneScreen {
                             (phase_status_.empty() ? "" : " " + phase_status_);
                     }
                 }
-                if (!lw60.valid && lw60.adopted == 0)
+                if (!lw60.valid && lw60.pic_adopted == 0)
                     printf("late fraction POPULATION EMPTY: mode %d%% state %s offset %+.0f us total %u superseded %u fill %.2f frac na cand na resets %u - adopted feed starved, toggle cannot actuate\n",
                            late_target_.mode_pct(),
                            display::LateTarget::state_name(lout.state),
-                           lout.offset_us, lw60.total, lw60.superseded,
-                           lw60.fill, late_.resets());
-                printf("late fraction %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d frac %.2f%% cand2 %+.2f ms, 15s valid %d frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u strip-clamp-lo/hi %u/%u\n",
+                           lout.offset_us, lw60.pic_total, lw60.pic_superseded,
+                           lw60.strip_fill, late_.resets());
+                printf("late strips %s: mode %d%% state %s%s%s%s offset %+.0f us delta %+.0f err %+.2fpp deadband %.2fpp clamp-hits %u desired %+.0f in-flight %+.0f want-delta %+.0f depth-beside mean %.0f p90 %.0f us, 60s valid %d total %u adopted %u superseded %u missing %u missing-pending %d bnd %u recon %u/%u late %u strip-frac %.2f%% fill %.2f depth mean %.0f p90 %.0f us offset-state median-worst %+.0f us cand raw/applied ms 1%% %+.2f/%+.2f 2%% %+.2f/%+.2f 5%% %+.2f/%+.2f 10%% %+.2f/%+.2f clamp-hits %u/%u/%u/%u deadband2 %.0f us, 30s valid %d strip-frac %.2f%% cand2 %+.2f ms, 15s valid %d strip-frac %.2f%% cand2 %+.2f ms, resets %u repeat %.1f%% pacing-sd %.0f r0-commit %.0f us missing-frac60 %.3f pop-valid %d clamp-lo/hi %u/%u strip-clamp-lo/hi %u/%u\n",
                        late_target_.mode_pct() ? "target" : "shadow",
                        late_target_.mode_pct(),
                        display::LateTarget::state_name(lout.state),
@@ -1688,33 +1678,33 @@ class Ar9311Screen final : public PlaneScreen {
                        lout.deadband_pp, late_target_.clamp_hits(),
                        lout.desired_us, lout.in_flight_us,
                        lout.want_delta_us,
-                       lw60.depth_mean_us, lw60.depth_p90_us,
-                       lw60.valid ? 1 : 0, lw60.total, lw60.adopted,
-                       lw60.superseded, lw60.missing, pending_early_pts_ ? 1 : 0,
-                       lw60.boundary,
-                       lw60.adopted + lw60.superseded + lw60.missing, lw60.total,
-                       lw60.late,
-                       lw60.valid ? lw60.late_frac * 100.0 : -1.0,
-                       lw60.fill,
-                       lw60.depth_mean_us, lw60.depth_p90_us,
-                       lw60.median_worst_us,
-                       lw60.valid ? lw60.raw_offset_us[0] / 1000.0 : 0.0,
+                       lw60.pic_depth_mean_us, lw60.pic_depth_p90_us,
+                       lw60.valid ? 1 : 0, lw60.pic_total, lw60.pic_adopted,
+                       lw60.pic_superseded, lw60.pic_missing, pending_early_pts_ ? 1 : 0,
+                       lw60.pic_boundary,
+                       lw60.pic_adopted + lw60.pic_superseded + lw60.pic_missing, lw60.pic_total,
+                       lw60.strip_late,
+                       lw60.valid ? lw60.strip_late_frac * 100.0 : -1.0,
+                       lw60.strip_fill,
+                       lw60.pic_depth_mean_us, lw60.pic_depth_p90_us,
+                       lw60.pic_median_worst_us,
+                       lw60.valid ? lw60.strip_raw_offset_us[0] / 1000.0 : 0.0,
                        late_.applied_us(0) / 1000.0,
-                       lw60.valid ? lw60.raw_offset_us[1] / 1000.0 : 0.0,
+                       lw60.valid ? lw60.strip_raw_offset_us[1] / 1000.0 : 0.0,
                        late_.applied_us(1) / 1000.0,
-                       lw60.valid ? lw60.raw_offset_us[2] / 1000.0 : 0.0,
+                       lw60.valid ? lw60.strip_raw_offset_us[2] / 1000.0 : 0.0,
                        late_.applied_us(2) / 1000.0,
-                       lw60.valid ? lw60.raw_offset_us[3] / 1000.0 : 0.0,
+                       lw60.valid ? lw60.strip_raw_offset_us[3] / 1000.0 : 0.0,
                        late_.applied_us(3) / 1000.0,
                        late_.clamp_hits(0), late_.clamp_hits(1),
                        late_.clamp_hits(2), late_.clamp_hits(3),
                        late_.deadband_us(1),
                        lw30.valid ? 1 : 0,
-                       lw30.valid ? lw30.late_frac * 100.0 : -1.0,
-                       lw30.valid ? lw30.raw_offset_us[1] / 1000.0 : 0.0,
+                       lw30.valid ? lw30.strip_late_frac * 100.0 : -1.0,
+                       lw30.valid ? lw30.strip_raw_offset_us[1] / 1000.0 : 0.0,
                        lw15.valid ? 1 : 0,
-                       lw15.valid ? lw15.late_frac * 100.0 : -1.0,
-                       lw15.valid ? lw15.raw_offset_us[1] / 1000.0 : 0.0,
+                       lw15.valid ? lw15.strip_late_frac * 100.0 : -1.0,
+                       lw15.valid ? lw15.strip_raw_offset_us[1] / 1000.0 : 0.0,
                        late_.resets(), repeat_pct, pacing.sd_us,
                        r0_commit_mean,
                        lw60.strip_total
@@ -2624,6 +2614,9 @@ class Ar9311Screen final : public PlaneScreen {
                         ++early_adopted_;
                         if (pending_early_pts_ == frame->pts)
                             pending_early_pts_ = 0;
+                        const bool reset_counted =
+                            early_reset_counted_pts_ == frame->pts;
+                        if (reset_counted) early_reset_counted_pts_ = 0;
                         // No fresh boundary (vblank stale >1 s in
                         // front mode, run 35): margin/tearing are
                         // unjudged, never read off a fossil boundary.
@@ -2636,19 +2629,22 @@ class Ar9311Screen final : public PlaneScreen {
                         // or severe vanishes at the worst phase.
                         const double period_now =
                             panel_period_now(frame->dec_end_ts);
-                        if (beam_tear_.load() && early_vblank_us_ &&
+                        // TEAR: early_vblank_us_ is the assigned refresh
+                        // (run112), margin already alias-unwrapped.
+                        // Gated: cliff-roll unwrap as before.
+                        if (!beam_tear_.load() && early_vblank_us_ &&
                             frame->slices && frame->slices->s[0].done_us.load() &&
                             early_vblank_us_ -
                                     double(frame->slices->s[0].done_us.load()) >
                                 period_now)
                             margin_us -= period_now;
-                        if (early_boundary_valid_)
+                        if (early_boundary_valid_ && !early_ambiguous_ && !reset_counted)
                             pic_margin_us_.push_back(margin_us);
                         // Run 86 per-strip phase, same picture and
                         // vblank as the margin above. Whole picture
                         // in hand, so every strip's done stamp is
                         // final; missing ones count as missing.
-                        if (early_boundary_valid_ && !frame->slices &&
+                        if (!reset_counted && early_boundary_valid_ && !frame->slices &&
                             beam_tear_.load() && racing_live()) {
                             // Population guard: never superseded-
                             // only denominator. Margin = last-
@@ -2661,7 +2657,15 @@ class Ar9311Screen final : public PlaneScreen {
                                 double(frame->dec_end_ts) / 1e6,
                                 late_.expected_strips());
                         }
-                        if (early_boundary_valid_ && early_vblank_us_ &&
+                        if (!reset_counted && early_ambiguous_ && beam_tear_.load() &&
+                            racing_live()) {
+                            // Ambiguous assigned refresh: missing loud,
+                            // never counted early (run112 alias censor).
+                            late_.add_missing(
+                                double(frame->dec_end_ts) / 1e6,
+                                late_.expected_strips());
+                        }
+                        if (!reset_counted && early_boundary_valid_ && early_vblank_us_ &&
                             frame->slices) {
                             uint32_t rows[4] = {};
                             uint64_t done[4] = {};
@@ -2675,7 +2679,8 @@ class Ar9311Screen final : public PlaneScreen {
                                 early_vblank_us_, rows, done, exp,
                                 frame->height, uint32_t(height_),
                                 row_time_us(), period_now,
-                                beam_tear_.load() && racing_live());
+                                beam_tear_.load() && racing_live(),
+                                early_boundary_flag_);
                             // Late-fraction shadow feed (run 87):
                             // TEAR front only, worst-strip phase,
                             // boundary included. Vblank age >2 s
@@ -2717,7 +2722,8 @@ class Ar9311Screen final : public PlaneScreen {
                                     ++aged_pics_win_;
                             }
                         }
-                        if (beam_tear_.load() && racing_live() &&
+                        if (!reset_counted && beam_tear_.load() && racing_live() &&
+                            !early_ambiguous_ &&
                             !(early_boundary_valid_ && frame->slices)) {
                             // Boundary-invalid/unjudged whole adopt:
                             // denominator missing+late, never vanish.
@@ -2725,7 +2731,7 @@ class Ar9311Screen final : public PlaneScreen {
                                 late_.add_missing(double(frame->dec_end_ts) / 1e6,
                                                   late_.expected_strips());
                         }
-                        if (early_boundary_valid_ && margin_us < 0) {
+                        if (!reset_counted && early_boundary_valid_ && !early_ambiguous_ && margin_us < 0) {
                             ++early_late_;
                             ++degrade_torn_all_;
                             ++torn_all_win_;
@@ -2775,17 +2781,31 @@ class Ar9311Screen final : public PlaneScreen {
                                     ? double(frame->dec_end_ts -
                                              last_vblank_us_) / 1e6
                                     : 0);
-                        early_boundary_valid_ = v != 0;
-                        early_vblank_us_ = v;
-                        if (v) {
-                            early_boundary_us_ = v;
+                        // Run112 assigned refresh: cadence continuity
+                        // disambiguates post-vblank slip (alias) from
+                        // genuine Early-high; ambiguous censors loud.
+                        const auto assigned = v
+                            ? refresh_assigner_.assign(
+                                  v, frame->dec_end_ts,
+                                  panel_period_now(frame->dec_end_ts),
+                                  expected_margin_us_.load())
+                            : display::RefreshAssigner::Assignment{};
+                        early_ambiguous_ = v && assigned.ambiguous;
+                        early_boundary_flag_ =
+                            assigned.boundary || assigned.alias_unwrapped;
+                        if (assigned.alias_unwrapped) ++alias_unwrapped_win_;
+                        if (early_ambiguous_) ++alias_ambiguous_win_;
+                        early_boundary_valid_ = v != 0 && !early_ambiguous_;
+                        early_vblank_us_ = assigned.vblank_us;
+                        if (v && !early_ambiguous_) {
+                            early_boundary_us_ = assigned.vblank_us;
                             if (frame->slices && frame->slices->expected >= 2 &&
                                 frame->slices->expected <= 4) {
                                 const uint32_t last_row =
                                     frame->slices->s[frame->slices->expected - 1].row;
                                 const double reach = display::beam_reach_us_d(
-                                    v, last_row, frame->height, uint32_t(height_),
-                                    row_time_us());
+                                    assigned.vblank_us, last_row, frame->height,
+                                    uint32_t(height_), row_time_us());
                                 if (reach) early_boundary_us_ = reach;
                             }
                         }
@@ -2932,21 +2952,35 @@ class Ar9311Screen final : public PlaneScreen {
                     // hid that by counting only ~1/50 of them. The two
                     // fixes ship together or degraded trips constantly.
                     if (beam_tear_) {
-                        const double v = vblank_for(clock_us());
-                        early_boundary_valid_ = v != 0;
-                        early_vblank_us_ = v;
-                        if (v) {
-                            early_boundary_us_ = v;
+                        const double v = vblank_for(frame->dec_end_ts);
+                        const auto assigned = v
+                            ? refresh_assigner_.assign(
+                                  v, frame->dec_end_ts,
+                                  panel_period_now(frame->dec_end_ts),
+                                  expected_margin_us_.load())
+                            : display::RefreshAssigner::Assignment{};
+                        early_ambiguous_ = v && assigned.ambiguous;
+                        early_boundary_flag_ =
+                            assigned.boundary || assigned.alias_unwrapped;
+                        if (assigned.alias_unwrapped) ++alias_unwrapped_win_;
+                        if (early_ambiguous_) ++alias_ambiguous_win_;
+                        early_boundary_valid_ = v != 0 && !early_ambiguous_;
+                        early_vblank_us_ = assigned.vblank_us;
+                        if (v && !early_ambiguous_) {
+                            early_boundary_us_ = assigned.vblank_us;
                             if (frame->slices && frame->slices->expected >= 2 &&
                                 frame->slices->expected <= 4) {
                                 const uint32_t last_row =
                                     frame->slices->s[frame->slices->expected - 1].row;
                                 const double reach = display::beam_reach_us_d(
-                                    v, last_row, frame->height, uint32_t(height_),
-                                    row_time_us());
+                                    assigned.vblank_us, last_row, frame->height,
+                                    uint32_t(height_), row_time_us());
                                 if (reach) early_boundary_us_ = reach;
                             }
                         }
+                    } else {
+                        early_ambiguous_ = false;
+                        early_boundary_flag_ = false;
                     }
                 }
                 // (Adopt lives above the deadline wait now - see there.)

@@ -90,15 +90,14 @@ int main() {
           classify_tear(0) == TearClass::Clean,
           "tear classification unchanged");
 
-    // --- Missing-floor hold (run101 scope addition) ---
+    // --- Missing-floor hold (run101; run112 strict >) ---
     // Window truth: missing 2% of strip slots => 1% candidate
-    // unreachable (pp<=0), 5% reachable; boundary missing==q
-    // unreachable, just below prices.
+    // unreachable (missing_frac > q), 5% reachable; equality
+    // missing_frac == q is reachable (tail gate holds there).
     {
         auto mk = [](unsigned missing) {
             LateFraction lf; lf.set_expected_strips(4);
             for (int sec = 0; sec < 10; ++sec) {
-                lf.add_lock_offset(sec + 0.5, 0);
                 for (int i = 0; i < 240; ++i)
                     lf.add_strip(sec + 0.5, 6000, true, i % 4);
             }
@@ -107,18 +106,28 @@ int main() {
         };
         // strip_total = 2400 + missing; missing 49 => 2.0%
         auto w2 = mk(49);
-        CHECK(w2.residual_unreachable[0],
+        CHECK(w2.strip_unreachable[0],
               "missing 2% => 1% candidate unreachable");
-        CHECK(!w2.residual_unreachable[2],
+        CHECK(!w2.strip_unreachable[2],
               "missing 2% => 5% candidate reachable");
         // missing 24 => 0.99% < 1% prices; 25 => 1.03% holds.
-        CHECK(!mk(24).residual_unreachable[0],
+        CHECK(!mk(24).strip_unreachable[0],
               "missing just below 1% prices normally");
-        CHECK(mk(25).residual_unreachable[0],
+        CHECK(mk(25).strip_unreachable[0],
               "missing just above 1% unreachable");
-        // Exact boundary: missing/(2400+missing)=1% has no
-        // integer solution; pp<=0 is the equality rule in
-        // code (q*total - missing <= 0), pinned by 24/25.
+        // Exact equality: 2376 present + 24 missing = 2400
+        // slots, missing_frac == 1% == q: reachable, tail 0.
+        {
+            LateFraction lf; lf.set_expected_strips(4);
+            for (int i = 0; i < 594; ++i)
+                for (int si = 0; si < 4; ++si)
+                    lf.add_strip(i / 60.0, 6000, true, si);
+            lf.add_missing_strips(9.5, 24);
+            const auto eq = lf.window(9.99, 10);
+            CHECK(!eq.strip_unreachable[0] &&
+                      std::fabs(eq.strip_tail_n[0]) < 1e-6,
+                  "missing==q equality reachable, tail 0");
+        }
     }
     // Controller: unreachable holds loud, offset unchanged,
     // no slew toward clamp; recovery resumes without step;
@@ -127,12 +136,12 @@ int main() {
         auto good = [](double now) {
             LateTarget::Input in;
             in.now_s = now; in.tear_racing = true;
-            in.inner_settled = true; in.window_valid = true;
-            in.fill = 1.0; in.late_frac = 0.01; in.total = 3600;
-            in.fit_valid = true; in.fit_n = 2400;
-            in.fit_fill = 1.0; in.fit_missing_frac = 0.005;
-            in.fit_lock_offset_n = 10;
-            in.fit_raw_offset_us = 1000;  // reachable demand
+            in.inner_settled = true; in.strip_window_valid = true;
+            in.strip_fill = 1.0; in.strip_late_frac = 0.01; in.strip_total = 14400;
+            in.strip_fit_valid = true; in.strip_fit_n = 2400;
+            in.strip_fit_fill = 1.0; in.strip_fit_missing_frac = 0.0;
+            in.strip_fit_tail_n = 24;  // q=1% of 2400, no missing
+            in.strip_fit_raw_offset_us = 1000;  // reachable demand
             return in;
         };
         LateTarget lt; lt.set_mode(1);
@@ -143,9 +152,9 @@ int main() {
         const double held_inflight = o.in_flight_us;
         for (int i = 1; i <= 4; ++i) {
             auto in = good(i * 5);
-            in.fit_unreachable = true;
-            in.fit_missing_frac = 0.016;  // Phase-2 log median
-            in.fit_raw_offset_us = 6000;  // old +6ms demand
+            in.strip_fit_unreachable = true;
+            in.strip_fit_missing_frac = 0.016;  // Phase-2 log median
+            in.strip_fit_raw_offset_us = 6000;  // old +6ms demand
             o = lt.tick(in);
             CHECK(o.state == LateTarget::State::Holding &&
                   std::string(o.hold_reason) == "fit-unreachable-missing" &&
@@ -164,19 +173,20 @@ int main() {
         // (screen passes unreachable per candidate; here the
         // flag is simply false for the 2% candidate).
         LateTarget lt2; lt2.set_mode(2);
-        auto in2 = good(0); in2.fit_missing_frac = 0.016;
-        in2.fit_unreachable = false;
+        auto in2 = good(0); in2.strip_fit_missing_frac = 0.016;
+        in2.strip_fit_unreachable = false;
+        in2.strip_fit_tail_n = 38;  // 2% budget net of 1.6% missing
         o = lt2.tick(in2);
         CHECK(o.state != LateTarget::State::Holding && o.delta_us > 0,
               "2% candidate prices at 1.6% missing");
-        // Watchdog interaction: late far above target with
+        // Watchdog interaction: strip late far above target with
         // negative offset disarms even while unreachable
         // (safe direction: ramp toward more slack).
         LateTarget lt3; lt3.set_mode(1);
-        auto in3 = good(0); in3.fit_raw_offset_us = -1000;
+        auto in3 = good(0); in3.strip_fit_raw_offset_us = -1000;
         lt3.tick(in3);  // offset negative
-        in3 = good(5); in3.fit_unreachable = true;
-        in3.late_frac = 0.05;  // > target + 2pp
+        in3 = good(5); in3.strip_fit_unreachable = true;
+        in3.strip_late_frac = 0.05;  // > target + 2pp
         o = lt3.tick(in3);
         CHECK(o.state == LateTarget::State::WatchdogDisarm,
               "watchdog still first while unreachable");

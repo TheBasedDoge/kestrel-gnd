@@ -37,16 +37,16 @@ static LateTarget::Input settled_fit(double raw_us) {
     in.now_s = 100.0;
     in.tear_racing = true;
     in.inner_settled = true;
-    in.window_valid = true;
-    in.fill = 1.0;
-    in.late_frac = 0.01;
-    in.total = 3600;
-    in.fit_valid = true;
-    in.fit_raw_offset_us = raw_us;
-    in.fit_n = 14400;
-    in.fit_lock_offset_n = 10;  // run100
-    in.fit_missing_frac = 0.0;
-    in.fit_fill = 1.0;
+    in.strip_window_valid = true;
+    in.strip_fill = 1.0;
+    in.strip_late_frac = 0.01;
+    in.strip_total = 14400;
+    in.strip_fit_valid = true;
+    in.strip_fit_raw_offset_us = raw_us;
+    in.strip_fit_n = 14400;
+    in.strip_fit_tail_n = 144;  // 1% of 14400 slots
+    in.strip_fit_missing_frac = 0.0;
+    in.strip_fit_fill = 1.0;
     return in;
 }
 
@@ -204,7 +204,8 @@ int main() {
         display::LateFraction lf;
         const auto w = lf.window(1000.0, 60);
         CHECK(!w.valid, "empty window invalid");
-        CHECK(w.total == 0 && w.adopted == 0 && w.strip_n == 0,
+        CHECK(w.pic_total == 0 && w.pic_adopted == 0 && w.strip_n == 0 &&
+                  w.strip_total == 0 && w.strip_late_frac == 0,
               "empty population is zero, not faked");
         CHECK(w.worst_strip == -1, "no worst strip without population");
     }
