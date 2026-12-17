@@ -1860,17 +1860,32 @@ void Ar8030Link::link_fallback_send_pending() {
 // state moves exactly as before - only the printing is gated.
 void Ar8030Link::air_log_send(int value, uint64_t t, const char* context) {
     int w = -1;
+    // Wire contract v2: enable carries the ground cursor when
+    // known (air resumes there, no catch-up replay); legacy
+    // exact {0x42,1} when unknown; disable exact {0x42,0}.
+    uint32_t cursor_run = 0;
+    uint64_t cursor_expected = 0;
+    const bool cursor_known =
+        value && air_log::cursor(&cursor_run, &cursor_expected);
     if (ctrl_sockfd >= 0) {
-        const std::vector<uint8_t> f =
-            sky_proto.build_u8(sky::CMD_KA_LOG_STREAM, (uint8_t)value);
+        const std::vector<uint8_t> payload =
+            value ? air_log::enable_payload(cursor_known, cursor_run,
+                                            cursor_expected)
+                  : air_log::disable_payload();
+        const std::vector<uint8_t> f = sky_proto.build(
+            sky::CMD_KA_LOG_STREAM, payload.data() + 1, payload.size() - 1);
         w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
     }
     if (w > 0) {
         air_log_send_failed_value_ = -1;
         printf("ar8030: air log stream %s commanded (cmd 0x42, "
-               "logstream=1, %s) -> %d%s\n",
-               value ? "enable" : "disable", context, w,
-               value ? "; running proof is the first KA_MSG_LOG chunk" : "");
+               "logstream=1, %s%s) -> %d%s\n",
+               value ? "enable" : "disable", context,
+               cursor_known ? ", cursor resume" : "",
+               w,
+               value ? "; running proof is the first accepted "
+                       "text chunk"
+                     : "");
         return;
     }
     if (air_log_send_failed_value_ != value) {
@@ -1883,18 +1898,24 @@ void Ar8030Link::air_log_send(int value, uint64_t t, const char* context) {
     air_log_gate_.send_failed(t, value);
 }
 
-// One KA_MSG_LOG chunk, CRC-valid and parsed by the scanner: the
-// first since an enable is the running proof (commanded is not
-// running until the air actually streams), then bounded intake
-// to the sidecar writer - never a wait on the card here.
+// One KA_MSG_LOG chunk, CRC-valid and parsed by the scanner.
+// Arrival is capability/uncommanded evidence only (B7): text
+// presence on the wire is not proof the reassembler accepts
+// it (absurd offset, duplicate, stale proof), so RUNNING and
+// liveness move only on writer accepted-feedback polled in
+// housekeeping below. Bounded intake to the sidecar writer -
+// never a wait on the card here.
 void Ar8030Link::note_air_log_chunk(const air_log::Chunk& chunk) {
     const uint64_t t = now_ms();
-    const auto a = air_log_gate_.on_chunk(t);
-    if (a.running_proof)
-        printf("ar8030: air log stream RUNNING (first KA_MSG_LOG chunk "
-               "run=%08x offset=%llu flags=0x%02x; sidecar beside the "
-               "SD log)\n",
-               chunk.run_id, (unsigned long long)chunk.offset, chunk.flags);
+    // Chunk evidence updates capability (run111 C17).
+    if (!air_takes_log_stream_.load()) {
+        air_takes_log_stream_ = true;
+        air_log_cap_known_ = true;
+    }
+    const bool sidecar_ok =
+        sd_log::writing() && !air_log::faulted();
+    const auto a =
+        air_log::note_arrival(air_log_gate_, chunk, t, sidecar_ok);
     if (a.loud_uncommanded)
         printf("ar8030: WARNING air log stream chunks arriving while "
                "not commanded (run=%08x offset=%llu; ground restart "
@@ -1902,41 +1923,105 @@ void Ar8030Link::note_air_log_chunk(const air_log::Chunk& chunk) {
                "- sending disable\n",
                chunk.run_id, (unsigned long long)chunk.offset);
     if (a.send >= 0) air_log_send(a.send, t, "uncommanded chunks");
-    air_log::submit(chunk);
 }
 
 // Debug Info commands the air log stream as it commands the SD
 // log: sd_log::enabled() is the one commanded state every Debug
 // path (Ascent menu, legacy OSD, startup) already drives, so the
 // gate polls it on the radio thread beside the other fire-and-
-// forget sends. Enable only where the info said logstream=1.
+// forget sends. Enable only where logstream=1 was said or chunk
+// evidence proved it, and only while the sidecar can write
+// (run111 C11: no card / capped / faulted disables the stream
+// loud instead of streaming into the void).
 void Ar8030Link::air_log_housekeeping() {
     const uint64_t t = now_ms();
     if (t - air_log_tick_ms_ < 100) return;
     air_log_tick_ms_ = t;
+    // Drain scanner work deferred by the per-feed bound (C15).
+    {
+        std::vector<air_log::Chunk> chunks;
+        air_log_scanner_.feed(nullptr, 0, &chunks);
+        for (const auto& chunk : chunks) note_air_log_chunk(chunk);
+    }
+    // Rejected-streak resync request from the writer (C14).
+    {
+        uint32_t run;
+        uint64_t expected;
+        if (air_log::take_resync_request(&run, &expected)) {
+            printf("ar8030: air log stream resync requested "
+                   "(run=%08x cursor=%llu); re-enabling with cursor\n",
+                   run, (unsigned long long)expected);
+            air_log_gate_.request_resync();
+        }
+    }
     const bool linked = link_state_.load() == 2;
-    const auto a = air_log_gate_.tick(t, sd_log::enabled(), linked);
+    const bool sidecar_ok = sd_log::writing() && !air_log::faulted();
+    // Accepted-evidence feedback (B7): the reassembler's
+    // verdict, published by the writer before its card
+    // write/fsync, is the only RUNNING/liveness input.
+    // Polled before the gate tick so fresh evidence beats a
+    // due silence loud on the same tick.
+    {
+        air_log::AcceptedEvidence ev;
+        air_log::Gate::Actions pa;
+        while (air_log::poll_accepted(air_log_gate_, t, sidecar_ok,
+                                      &ev, &pa)) {
+            if (pa.running_proof)
+                printf("ar8030: air log stream RUNNING (first "
+                       "accepted text chunk run=%08x offset=%llu "
+                       "flags=0x%02x; sidecar beside the SD log)\n",
+                       ev.run_id, (unsigned long long)ev.offset,
+                       ev.flags);
+        }
+    }
+    const auto a =
+        air_log_gate_.tick(t, sd_log::enabled(), linked, sidecar_ok);
     if (a.send >= 0)
         air_log_send(a.send, t, a.send ? "Debug Info ON" : "Debug Info OFF");
     if (a.loud_no_capability)
         printf("ar8030: WARNING air log stream NOT AVAILABLE - this air "
                "unit does not say logstream=1 (old or stock air); no 0x42 "
                "sent, SD log unaffected, no air sidecar this run\n");
+    if (a.loud_sidecar)
+        printf("ar8030: WARNING air log stream commanded != writing - "
+               "sidecar not writing (no card, capped, or faulted); "
+               "stream not commanded / disabled until writing "
+               "resumes, check card space/mount\n");
+    if (a.running_expired)
+        printf("ar8030: WARNING air log stream RUNNING expired - "
+               "silence past the liveness bound while commanded\n");
     if (a.loud_not_running)
         printf("ar8030: WARNING air log stream commanded != running - "
-               "enable sent 5 s ago and no KA_MSG_LOG chunk yet "
-               "(linked, logstream=1); check the air side\n");
+               "no text/heartbeat liveness for 2.5 s accumulated "
+               "commanded+linked (flaps do not reset it); enable "
+               "retries at a bounded rate, check the air side\n");
     if (a.stats_line) {
         const air_log::Stats s = air_log::stats();
+        const auto sc = air_log_scanner_.stats();
         const std::string sidecar = air_log::current_sidecar();
         printf("ar8030: air log stream session stats bytes=%llu gaps=%llu "
-               "dupes=%llu dropped=%llu chunks=%llu rejected=%llu "
-               "sidecar=%s\n",
+               "gap_bytes=%llu dupes=%llu queue_dropped=%llu/%llu "
+               "chunks=%llu rejected=%llu proof=%llu heartbeat=%llu "
+               "scan_frames=%llu scan_log=%llu scan_bad_crc=%llu "
+               "scan_bad_chunk=%llu scan_resync=%llu scan_overflow=%llu "
+               "scan_deferred=%llu scan_resets=%llu sidecar=%s\n",
                (unsigned long long)s.bytes, (unsigned long long)s.gaps,
+               (unsigned long long)s.gap_bytes,
                (unsigned long long)s.dupe_bytes,
-               (unsigned long long)s.dropped(),
+               (unsigned long long)s.queue_dropped_chunks,
+               (unsigned long long)s.queue_dropped_bytes,
                (unsigned long long)s.chunks,
                (unsigned long long)s.rejected,
+               (unsigned long long)s.proof_chunks,
+               (unsigned long long)s.heartbeat_chunks,
+               (unsigned long long)sc.frames,
+               (unsigned long long)sc.log_frames,
+               (unsigned long long)sc.bad_crc,
+               (unsigned long long)sc.bad_chunk,
+               (unsigned long long)sc.resync_bytes,
+               (unsigned long long)sc.overflow_drops,
+               (unsigned long long)sc.deferred,
+               (unsigned long long)sc.resets,
                sidecar.empty() ? "(closed/none)" : sidecar.c_str());
     }
 }

@@ -1350,9 +1350,19 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             auto& debug_control=model.backend.controls["debug"];
             debug_control={}; debug_control.known=true; debug_control.enabled=true;
             debug_control.value=settings.get(hud::setting::hud_debug)?1:0;
-            debug_control.text=debug_control.value?"ON":"OFF";
+            // Persistent HUD fault (run111 C22): commanded ON but
+            // SD log / air sidecar not writing stays visible in
+            // the row value until writing resumes.
+            { const bool sd_fault=debug_control.value&&!sd_log::writing();
+              const bool air_fault=debug_control.value&&!sd_fault&&air_log::faulted();
+              debug_control.text=!debug_control.value?"OFF":
+                  sd_fault?"ON FAULT SD":air_fault?"ON FAULT AIR LOG":"ON";
+              debug_control.reason=sd_fault?
+                  "FAULT: SD log commanded ON but NOT WRITING (retrying; check card mount/space). Air stream not commanded until writing resumes.":
+                  air_fault?
+                  "FAULT: air log sidecar commanded but NOT WRITING (capped/faulted; stream disabled until writing resumes).":
+                  "SD log + air log streamed to <log>.air.log sidecar when the air supports it (logstream=1) and the sidecar can write; OFF closes both."; }
             debug_control.choices={{0,"OFF"},{1,"ON"}};
-            debug_control.reason="SD log + air log streamed to <log>.air.log sidecar when the air supports it (logstream=1); OFF closes both.";
             auto& phase_target_control=model.backend.controls["phase_target"];
             phase_target_control={}; phase_target_control.known=true;
             // TEAR front-buffer only (run 36): gated/OFF ignore
@@ -1755,8 +1765,13 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         const bool source_failed = source_exited.load();
         player.stop();
         exporter.reset();
-        // Any recording finalizes on its own thread; the
-        // destructor joins it.
+        // Recorder finalize before the exit flush (run111 C23):
+        // stop it and wait out finishing (bounded) so its tail
+        // prints land before air_log/sd_log flush, not after.
+        recorder.stop();
+        for(int i=0;i<500&&recorder.state().finishing;i++) usleep(10000);
+        if(recorder.state().finishing)
+            printf("exit: recorder still finishing after 5 s - flushing logs anyway loud\n");
         workers.finish();
         printf("ar9311: display presentations=%llu UI presentations=%llu\n",
                (unsigned long long)receiver.screen->presented(), (unsigned long long)display.presentations);
@@ -1813,6 +1828,11 @@ int main(int argc, char **argv) {
         for(;;) {
             mode.restart=false;
             const auto result=run_session(o,settings,mode);
+            // Second flush after session locals destructed
+            // (run111 C23): destructor prints land in the SD
+            // log; the air sidecar already closed reason=exit
+            // inside the session, so this is a no-op for it.
+            air_log::flush(); sd_log::flush();
             const int status=result==display::SessionResult::Stopped?0:1;
             if(interrupted)return status;
             if(mode.recover(result))

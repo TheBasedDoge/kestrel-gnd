@@ -326,7 +326,20 @@ std::vector<MenuRow> Model::rows(uint64_t now) const {
             "The canopy's headline voltage: PER CELL reads the same on any pack size; PACK is the whole pack. Needs the Betaflight battery element (see Betaflight OSD)."));
         result.push_back(choice("clock", "Clock", clock, {"OFF","IDLE ONLY 12H","IDLE ONLY 24H","ON 12H","ON 24H"}, "When the time is shown at the top of the screen, and how it is written: OFF, IDLE ONLY (no video) or ON, each 12H or 24H. The clock itself is SYSTEM > Area's zone over the battery clock."));
         result.push_back(choice("dynamic", "Dynamic HUD", dynamic, {"OFF","SMALL","MEDIUM","EXTREME"}, "Move the panels horizontally and vertically with the aircraft's camera IMU or flight-controller attitude, while keeping them level. OFF by default here. Needs motion data: no camera IMU and no Betaflight pitch/roll elements means no movement. The camera tilt is learned each time it arms."));
-        result.push_back(choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel. Also starts the SD log (fpvOS_*.log on the recordings card, newest 30 kept) and streams the air log to its <log>.air.log sidecar when the air supports it; OFF closes both. No card mounted: RAM only."));
+        {
+            // Persistent HUD fault (run111 C22): Debug commanded
+            // ON but SD/sidecar not writing shows FAULT in the
+            // row value itself, not only in help or the log.
+            auto row = choice("debug", "Debug Info", debug, {"OFF","ON"}, "Show the radio's current frame and bandwidth under the right panel. Also starts the SD log (fpvOS_*.log on the recordings card, newest 30 kept) and streams the air log to its <log>.air.log sidecar when the air supports it and the sidecar can write; OFF closes both. No card / capped / faulted: NOT WRITING fault shown here, stream not commanded, retries until writing resumes.");
+            const auto found = backend.controls.find("debug");
+            if (debug && found != backend.controls.end() &&
+                found->second.text.find("FAULT") != std::string::npos) {
+                row.value = found->second.text;
+                if (!found->second.reason.empty())
+                    row.help += " " + found->second.reason;
+            }
+            result.push_back(row);
+        }
         result.push_back(choice("link_edge_warning", "Link Edge Warning", link_edge_warning, {"OFF","ON"}, "Screen-edge glow only; the canopy VIDEO track keeps its colours either way. Amber at 5-7 of 12 range blocks left, red at 4 or fewer, or no new picture for 400 ms on a link that was delivering."));
         result.push_back(choice("fps_counter", "FPS Counter", fps_counter, {"OFF","ON"}, "Show the screen's frame rate and its slowest frame of the last second in the top right corner, menu open or not."));
         return result;

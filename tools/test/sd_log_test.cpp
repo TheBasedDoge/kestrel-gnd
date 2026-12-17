@@ -36,7 +36,13 @@
 #include "base/sd_log.hpp"
 
 static int fails;
-#define CHECK(c) do { if (!(c)) { fails++; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+static int checks;
+static int skips;
+#define CHECK(c) do { checks++; if (!(c)) { fails++; std::printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+// Run111 C23: a skipped case is a hole in the gate's population, not a
+// pass. Skips print, count, appear in the suite summary, and fail the
+// suite unless SD_LOG_TEST_ALLOW_SKIP=1 was set explicitly.
+#define SKIP(...) do { skips++; std::printf("SKIP: "); std::printf(__VA_ARGS__); std::printf("\n"); } while (0)
 
 // A directory that is the root of its own mount, as sd_log requires.
 static std::string mounted_dir() {
@@ -411,8 +417,8 @@ static void test_full_card_no_stub(const std::string &dir) {
             return 8;
         return 0;
     });
-    if (r == 77) printf("sd_log_test: user namespace refused - full-card case skipped\n");
-    CHECK(r == 0 || r == 77);
+    if (r == 77) SKIP("user namespace refused - full-card case not run");
+    else CHECK(r == 0);
     if (r != 0 && r != 77) printf("  full-card child exit %d\n", r);
     rmdir(mountpoint.c_str());
 }
@@ -427,6 +433,9 @@ static void test_reopen_number_rescans(const std::string &dir) {
     const std::string planted = dir + "/fpvOS_20990101_000000.log";
     const int r = in_child_rc([&]() -> int {
         silence_stdout();
+        // Run111 C18 backoff would (correctly) slow these cycles;
+        // scale it down so this case still exercises reopen cycles.
+        sd_log::testing::set_backoff_ms(100, 400);
         signal(SIGXFSZ, SIG_IGN);
         struct rlimit rl;
         if (getrlimit(RLIMIT_FSIZE, &rl) != 0) return 2;
@@ -471,8 +480,7 @@ static void test_reopen_number_rescans(const std::string &dir) {
 // deleted, not 1.
 static void test_prune_counts_only_deleted(const std::string &dir) {
     if (!logs_in(dir).empty()) {
-        printf("sd_log_test: logs already in %s - prune-count case skipped\n",
-               dir.c_str());
+        SKIP("logs already in %s - prune-count case not run", dir.c_str());
         return;
     }
     std::vector<std::string> planted;
@@ -584,8 +592,7 @@ static void test_lost_note_requeued(const std::string &dir) {
 // only when their log's unlink landed.
 static void test_sidecar_not_a_log(const std::string &dir) {
     if (!logs_in(dir).empty()) {
-        printf("sd_log_test: logs already in %s - sidecar case skipped\n",
-               dir.c_str());
+        SKIP("logs already in %s - sidecar case not run", dir.c_str());
         return;
     }
     auto plant = [&](int i, bool log_is_dir) {
@@ -668,11 +675,534 @@ static void test_sidecar_not_a_log(const std::string &dir) {
     }
 }
 
+
+// ---- Run111 timelines (C18-C23/C26) ----
+
+static size_t count_occurrences(const std::string &text, const std::string &needle) {
+    size_t n = 0;
+    for (size_t at = 0; (at = text.find(needle, at)) != std::string::npos; at++)
+        n++;
+    return n;
+}
+
+static unsigned head_number(const std::string &text) {
+    unsigned v = 0;
+    return sscanf(text.c_str(), "sd-log: log #%u", &v) == 1 ? v : 0;
+}
+
+// Fsync fault-injection seam state (child processes copy it).
+static int g_fail_file_fsyncs;
+static int g_dir_syncs;
+static int g_file_syncs;
+static int fsync_hook(int, bool is_dir) {
+    if (is_dir) { g_dir_syncs++; return 0; }
+    g_file_syncs++;
+    if (g_fail_file_fsyncs > 0) {
+        g_fail_file_fsyncs--;
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
+// Run111 C23/C20, head fsync had zero coverage: the head sync fails,
+// the open must fail loud, leave no stub file, claim not-writing, and
+// the writer's retry (hook cleared by the failure itself) opens the
+// log with the warning inside it.
+static void test_head_fsync_failure_no_stub_recovers(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const int r = in_child_rc([&]() -> int {
+        silence_stdout();
+        sd_log::testing::set_sync_ms(200);
+        sd_log::testing::set_fsync_hook(&fsync_hook);
+        g_fail_file_fsyncs = 1;          // the head sync
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (sd_log::writing()) return 2; // claimed writing on a failed head
+        for (const std::string &n : logs_in(dir))
+            if (!before.count(n)) return 3;   // stub left behind
+        if (!wait_for([] { return sd_log::writing(); })) return 4;
+        printf("sd_log_test after head fsync recovery\n");
+        fflush(stdout);
+        sd_log::flush();
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  head-fsync child exit %d\n", r);
+    std::set<std::string> made;
+    for (const std::string &n : logs_in(dir)) if (!before.count(n)) made.insert(n);
+    CHECK(made.size() == 1);
+    for (const std::string &n : made) {
+        const std::string text = read_file(dir + "/" + n);
+        CHECK(text.find("head sync") != std::string::npos);
+        CHECK(text.find("SD LOG NOT WRITING") != std::string::npos);
+        CHECK(text.find("sd_log_test after head fsync recovery\n") != std::string::npos);
+        unlink((dir + "/" + n).c_str());
+    }
+}
+
+// Run111 C21, directory fsync coalescing: once at create, never per
+// chunk sync (on exFAT each flush may cost whole-device writeback).
+static void test_dir_fsync_once_per_create_not_per_chunk(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const int r = in_child_rc([&]() -> int {
+        silence_stdout();
+        sd_log::testing::set_fsync_hook(&fsync_hook);
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (!sd_log::writing()) return 2;
+        if (g_dir_syncs < 1) return 3;        // create did not sync the dir
+        const int at_create = g_dir_syncs;
+        for (int i = 0; i < 3; i++) {
+            printf("sd_log_test chunk %d\n", i);
+            fflush(stdout);
+            sd_log::flush();
+        }
+        if (g_dir_syncs != at_create) return 4;   // per-chunk dir sync
+        if (g_file_syncs < 3) return 5;           // chunks did sync
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  dir-fsync child exit %d\n", r);
+    for (const std::string &n : logs_in(dir))
+        if (!before.count(n)) unlink((dir + "/" + n).c_str());
+}
+
+// Run111 C20, fsync-failure chunk accounted landed: the chunk writes
+// whole, fsync fails, and the old code consumed it - gone if the
+// cache was. Now it requeues whole into the reopened log, loud, and
+// the recovered log (not only the failed one) holds the line.
+static void test_chunk_fsync_failure_requeued_not_landed(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const int r = in_child_rc([&]() -> int {
+        silence_stdout();
+        sd_log::testing::set_sync_ms(200);
+        sd_log::testing::set_fsync_hook(&fsync_hook);
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (!sd_log::writing()) return 2;
+        printf("sd_log_test before fsync failure\n");
+        fflush(stdout);
+        sd_log::flush();
+        g_fail_file_fsyncs = 1;          // the next chunk's fsync
+        printf("sd_log_test fsync-fail chunk line\n");
+        fflush(stdout);
+        sd_log::flush();                 // write lands, fsync fails
+        if (sd_log::writing()) return 3; // still claiming the failed log
+        if (!wait_for([] { return sd_log::writing(); })) return 4;
+        usleep(600 * 1000);              // writer lands the requeue
+        printf("sd_log_test after fsync recovery\n");
+        fflush(stdout);
+        sd_log::flush();
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  chunk-fsync child exit %d\n", r);
+    std::string all, newest;
+    unsigned best = 0;
+    size_t made = 0;
+    for (const std::string &n : logs_in(dir)) if (!before.count(n)) {
+        made++;
+        const std::string text = read_file(dir + "/" + n);
+        all += text;
+        if (head_number(text) >= best) { best = head_number(text); newest = text; }
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(made >= 2);
+    CHECK(all.find("WARNING card fsync failed") != std::string::npos);
+    CHECK(newest.find("sd_log_test fsync-fail chunk line\n") != std::string::npos);
+    CHECK(newest.find("sd_log_test after fsync recovery\n") != std::string::npos);
+}
+
+// Run111 C18, reopen stub cycle: space plentiful, every chunk fails
+// (RLIMIT stands in for fsync/write EIO on a corrupting card). The
+// old code made a stub every tick forever, pruning never re-ran, and
+// a loud pair per cycle. Now: backoff + cycle cap bound the stubs,
+// the family prunes to 30 at the bound, loud is transitions only,
+// and lifting the failure recovers through the probe.
+static void test_stub_cycle_backoff_cap_bounds_logs_and_loud(const std::string &dir) {
+    if (!logs_in(dir).empty()) {
+        SKIP("logs already in %s - stub-cycle case not run", dir.c_str());
+        return;
+    }
+    std::vector<std::string> planted;
+    for (int i = 1; i <= 25; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "fpvOS_20991231_%06d.log", i);
+        planted.push_back(name);
+        if (FILE *f = fopen((dir + "/" + name).c_str(), "w")) {
+            fprintf(f, "sd-log: log #%d on this card\nold log\n", i);
+            fclose(f);
+        }
+    }
+    const std::string capture = dir + "/sdlog_capture_stub_" + std::to_string(getpid());
+    const int r = in_child_rc([&]() -> int {
+        const int cfd = open(capture.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (cfd >= 0) { dup2(cfd, STDOUT_FILENO); dup2(cfd, STDERR_FILENO); close(cfd); }
+        sd_log::testing::set_sync_ms(200);
+        sd_log::testing::set_backoff_ms(400, 3000);
+        signal(SIGXFSZ, SIG_IGN);
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_FSIZE, &rl) != 0) return 2;
+        const rlim_t hard = rl.rlim_max;
+        rl.rlim_cur = 200;               // head fits, chunk does not
+        if (setrlimit(RLIMIT_FSIZE, &rl) != 0) return 2;
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        for (int i = 0; i < 300; i++)
+            printf("sd_log_test stub fill line %d padding padding\n", i);
+        fflush(stdout);
+        usleep(7500 * 1000);             // unbounded: ~30 stubs + 30 loud pairs
+        rl.rlim_cur = hard;
+        if (setrlimit(RLIMIT_FSIZE, &rl) != 0) return 3;
+        if (!wait_for([] { return sd_log::writing(); })) return 4;
+        printf("sd_log_test recovered after stub cap\n");
+        fflush(stdout);
+        usleep(600 * 1000);
+        sd_log::set_enabled(false);
+        usleep(300 * 1000);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  stub-cycle child exit %d\n", r);
+    const std::set<std::string> now = logs_in(dir);
+    CHECK(now.size() <= 30);             // family bounded at the cap prune
+    CHECK(!now.count(planted[0]));       // prune at the bound ate the oldest
+    size_t stubs = 0;
+    std::string all;
+    for (const std::string &n : now) {
+        if (n.rfind("fpvOS_2099", 0) != 0) stubs++;
+        all += read_file(dir + "/" + n);
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(stubs <= 8);                   // backoff+cap, not one per tick
+    const std::string cap = read_file(capture);
+    CHECK(count_occurrences(cap, "WARNING card write failed") == 1);
+    CHECK(cap.find("consecutive stub logs") != std::string::npos);
+    CHECK(count_occurrences(cap, "WARNING") <= 4);
+    CHECK(all.find("sd_log_test recovered after stub cap\n") != std::string::npos);
+    unlink(capture.c_str());
+}
+
+// Run111 C19, unbounded log: at the roll size (scaled) a new numbered
+// log starts, prune-to-30 runs at each roll, the family stays 30,
+// each log is bounded by roll + one chunk, and the pruned log's
+// companions (frames segment included) go with it.
+static void test_rollover_bounded_family_prunes(const std::string &dir) {
+    if (!logs_in(dir).empty()) {
+        SKIP("logs already in %s - rollover case not run", dir.c_str());
+        return;
+    }
+    std::vector<std::string> planted;
+    for (int i = 1; i <= 30; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "fpvOS_20991231_%06d.log", i);
+        planted.push_back(name);
+        if (FILE *f = fopen((dir + "/" + name).c_str(), "w")) {
+            fprintf(f, "sd-log: log #%d on this card\nold log\n", i);
+            fclose(f);
+        }
+    }
+    const std::string base1 = planted[0].substr(0, planted[0].size() - 4);
+    for (const std::string &c : {base1 + ".frames.csv", base1 + ".1.frames.csv",
+                                 planted[0] + ".air.log"})
+        if (FILE *f = fopen((dir + "/" + c).c_str(), "w")) { fprintf(f, "x\n"); fclose(f); }
+    const int r = in_child_rc([&]() -> int {
+        silence_stdout();
+        sd_log::testing::set_sync_ms(200);
+        sd_log::testing::set_roll_bytes(8192);
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (!sd_log::writing()) return 2;
+        for (int batch = 0; batch < 24; batch++) {
+            for (int i = 0; i < 30; i++)
+                printf("sd_log_test roll batch %d line %d padding\n", batch, i);
+            fflush(stdout);
+            usleep(220 * 1000);
+        }
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  rollover child exit %d\n", r);
+    const std::set<std::string> now = logs_in(dir);
+    CHECK(now.size() == 30);
+    CHECK(!now.count(planted[0]) && !now.count(planted[1]) && !now.count(planted[2]));
+    struct stat st;
+    CHECK(stat((dir + "/" + base1 + ".frames.csv").c_str(), &st) != 0);
+    CHECK(stat((dir + "/" + base1 + ".1.frames.csv").c_str(), &st) != 0);
+    CHECK(stat((dir + "/" + planted[0] + ".air.log").c_str(), &st) != 0);
+    unsigned best = 0;
+    bool saw_roll_note = false;
+    for (const std::string &n : now) {
+        const std::string text = read_file(dir + "/" + n);
+        best = std::max(best, head_number(text));
+        if (text.find("rolling to a new log") != std::string::npos)
+            saw_roll_note = true;
+        if (n.rfind("fpvOS_2099", 0) != 0 &&
+            stat((dir + "/" + n).c_str(), &st) == 0)
+            CHECK(st.st_size <= 8192 + 4096);
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(best >= 34);                   // #31 at enable, rolls after
+    CHECK(saw_roll_note);
+}
+
+// Run111 C22, mount identity: the card under the log dir changes
+// (seam stands in for a swap/remount); the next open says so loud
+// once, adopts, and does not repeat it on the open after.
+static void test_mount_identity_change_loud_adopted_once(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const int r = in_child_rc([&]() -> int {
+        silence_stdout();
+        sd_log::testing::set_sync_ms(200);
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (!sd_log::writing()) return 2;
+        sd_log::set_enabled(false);
+        sd_log::testing::set_mount_identity_override(true, 999999, 0x1234);
+        sd_log::set_enabled(true);       // reopen on the "other card"
+        if (!sd_log::writing()) return 3;
+        printf("sd_log_test on swapped card\n");
+        fflush(stdout);
+        sd_log::flush();
+        sd_log::set_enabled(false);
+        sd_log::set_enabled(true);       // adopted: no second warning
+        if (!sd_log::writing()) return 4;
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  mount-identity child exit %d\n", r);
+    std::string all;
+    for (const std::string &n : logs_in(dir)) if (!before.count(n)) {
+        all += read_file(dir + "/" + n);
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(count_occurrences(all, "mount identity changed") == 1);
+    CHECK(all.find("sd_log_test on swapped card\n") != std::string::npos);
+}
+
+// Run111 C26, rotation count lost across the floor check: prune
+// deletes, the free-space floor refuses the open, and the log that
+// finally opens must still say what rotation deleted.
+static void test_rotation_count_survives_floor_fail(const std::string &dir) {
+    if (!logs_in(dir).empty()) {
+        SKIP("logs already in %s - rotation-count case not run", dir.c_str());
+        return;
+    }
+    std::vector<std::string> planted;
+    for (int i = 1; i <= 30; i++) {
+        char name[64];
+        snprintf(name, sizeof name, "fpvOS_20991231_%06d.log", i);
+        planted.push_back(name);
+        if (FILE *f = fopen((dir + "/" + name).c_str(), "w")) {
+            fprintf(f, "sd-log: log #%d on this card\nold log\n", i);
+            fclose(f);
+        }
+    }
+    const int r = in_child_rc([&]() -> int {
+        silence_stdout();
+        sd_log::testing::set_sync_ms(200);
+        sd_log::testing::set_min_free(1u << 30);   // floor refuses
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (sd_log::writing()) return 2;
+        if (logs_in(dir).size() != 29) return 3;    // prune already ran
+        sd_log::testing::set_min_free(0);          // space freed
+        if (!wait_for([] { return sd_log::writing(); })) return 4;
+        sd_log::set_enabled(false);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  rotation-count child exit %d\n", r);
+    bool head_says_one = false;
+    for (const std::string &n : logs_in(dir)) {
+        if (n.rfind("fpvOS_2099", 0) != 0 &&
+            read_file(dir + "/" + n).find("rotation deleted 1 old") !=
+                std::string::npos)
+            head_says_one = true;
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(head_says_one);
+    CHECK(!logs_in(dir).count(planted[0]));
+}
+
+// Run111 C26, orphan companions leak: companions whose log is gone
+// are swept at prune (frames segments included); a retained log's
+// companions are its evidence and stay.
+static void test_orphan_companions_swept_retained_kept(const std::string &dir) {
+    if (!logs_in(dir).empty()) {
+        SKIP("logs already in %s - orphan case not run", dir.c_str());
+        return;
+    }
+    auto plant = [&](const std::string &n) {
+        if (FILE *f = fopen((dir + "/" + n).c_str(), "w")) {
+            fprintf(f, "x\n");
+            fclose(f);
+        }
+    };
+    const std::string kept = "fpvOS_20991231_000005.log";
+    if (FILE *f = fopen((dir + "/" + kept).c_str(), "w")) {
+        fprintf(f, "sd-log: log #5 on this card\nkept\n");
+        fclose(f);
+    }
+    plant("fpvOS_20991231_000005.frames.csv");
+    plant("fpvOS_20991231_000005.1.frames.csv");
+    plant(kept + ".air.log");
+    plant("fpvOS_20991231_000009.frames.csv");      // orphans: no #9 log
+    plant("fpvOS_20991231_000009.2.frames.csv");
+    plant("fpvOS_20991231_000009.log.air.log");
+    const int r = in_child([&] {
+        silence_stdout();
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        sd_log::set_enabled(false);
+        _exit(0);
+    });
+    CHECK(r == 0);
+    auto exists = [&](const std::string &n) {
+        struct stat st;
+        return stat((dir + "/" + n).c_str(), &st) == 0;
+    };
+    CHECK(exists(kept));
+    CHECK(exists("fpvOS_20991231_000005.frames.csv"));
+    CHECK(exists("fpvOS_20991231_000005.1.frames.csv"));
+    CHECK(exists(kept + ".air.log"));
+    CHECK(!exists("fpvOS_20991231_000009.frames.csv"));
+    CHECK(!exists("fpvOS_20991231_000009.2.frames.csv"));
+    CHECK(!exists("fpvOS_20991231_000009.log.air.log"));
+    bool head_says_swept = false;
+    for (const std::string &n : logs_in(dir)) {
+        if (n != kept &&
+            read_file(dir + "/" + n).find("swept 3 orphan") != std::string::npos)
+            head_says_swept = true;
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(head_says_swept);
+    for (const char *n : {"fpvOS_20991231_000005.frames.csv",
+                          "fpvOS_20991231_000005.1.frames.csv"})
+        unlink((dir + "/" + n).c_str());
+    unlink((dir + "/" + kept + ".air.log").c_str());
+}
+
+// Run111 C23, toggle drain timeout silent: the reader stalls (seam),
+// turning off cannot drain the pipe in 300 ms, and the tail loss is
+// counted and loud instead of vanishing.
+static void test_toggle_drain_timeout_counted_loud(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const std::string capture = dir + "/sdlog_capture_drain_" + std::to_string(getpid());
+    const int r = in_child_rc([&]() -> int {
+        const int cfd = open(capture.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (cfd >= 0) { dup2(cfd, STDOUT_FILENO); dup2(cfd, STDERR_FILENO); close(cfd); }
+        sd_log::testing::set_reader_stall_ms(900);
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        for (int i = 0; i < 50; i++) printf("sd_log_test drain line %d\n", i);
+        fflush(stdout);
+        usleep(100 * 1000);              // reader has it, stalled
+        sd_log::set_enabled(false);      // drain times out at 300 ms
+        if (sd_log::testing::drain_timeouts() < 1) return 2;
+        usleep(1500 * 1000);             // reader passes the loud line on
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  drain-timeout child exit %d\n", r);
+    const std::string cap = read_file(capture);
+    CHECK(cap.find("drain timed out") != std::string::npos);
+    unlink(capture.c_str());
+    for (const std::string &n : logs_in(dir))
+        if (!before.count(n)) unlink((dir + "/" + n).c_str());
+}
+
+// Run111 C23, redirect partial failure: stdout dup2 lands, stderr
+// fails (seam) - the old code left stdout on a readerless pipe,
+// eating all output. Both originals are restored, loud, and a later
+// enable redirects cleanly.
+static void test_redirect_partial_failure_restores_output(const std::string &dir) {
+    const std::set<std::string> before = logs_in(dir);
+    const std::string capture = dir + "/sdlog_capture_redir_" + std::to_string(getpid());
+    const int r = in_child_rc([&]() -> int {
+        const int cfd = open(capture.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (cfd >= 0) { dup2(cfd, STDOUT_FILENO); dup2(cfd, STDERR_FILENO); close(cfd); }
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+        sd_log::testing::set_redirect_fail_step(3);   // stderr dup2
+        sd_log::init(dir);
+        sd_log::set_enabled(true);
+        if (sd_log::writing()) return 2;
+        printf("sd_log_test stdout still works after redirect failure\n");
+        fflush(stdout);
+        sd_log::testing::set_redirect_fail_step(0);
+        sd_log::set_enabled(true);       // retry: redirects cleanly
+        if (!sd_log::writing()) return 3;
+        printf("sd_log_test after redirect recovery\n");
+        fflush(stdout);
+        sd_log::flush();
+        sd_log::set_enabled(false);
+        usleep(300 * 1000);
+        return 0;
+    });
+    CHECK(r == 0);
+    if (r != 0) printf("  redirect child exit %d\n", r);
+    const std::string cap = read_file(capture);
+    CHECK(cap.find("cannot redirect") != std::string::npos);
+    CHECK(cap.find("sd_log_test stdout still works after redirect failure\n") !=
+          std::string::npos);
+    std::string all;
+    for (const std::string &n : logs_in(dir)) if (!before.count(n)) {
+        all += read_file(dir + "/" + n);
+        unlink((dir + "/" + n).c_str());
+    }
+    CHECK(all.find("sd_log_test after redirect recovery\n") != std::string::npos);
+    unlink(capture.c_str());
+}
+
 int main() {
     // Run 57: an idle frame-log pass must not fsync the card.
     CHECK(!frame_log::should_sync(0, 0));
     CHECK(frame_log::should_sync(1, 0));
     CHECK(frame_log::should_sync(0, 1));
+    // Run111 C19/C20 frames companion, pure halves (frame_log.cpp is
+    // not in this target's link; the thread uses exactly these):
+    // segment naming, roll cap, fsync-failure accounting.
+    CHECK(frame_log::segment_path("/c/fpvOS_x.frames.csv", 0) ==
+          "/c/fpvOS_x.frames.csv");
+    CHECK(frame_log::segment_path("/c/fpvOS_x.frames.csv", 1) ==
+          "/c/fpvOS_x.1.frames.csv");
+    CHECK(frame_log::segment_path("/c/fpvOS_x.frames.csv", 12) ==
+          "/c/fpvOS_x.12.frames.csv");
+    CHECK(!frame_log::should_roll(63u << 20, 64u << 20));
+    CHECK(frame_log::should_roll(64u << 20, 64u << 20));
+    CHECK(frame_log::account_chunk(100, 100, true).landed == 100);
+    CHECK(frame_log::account_chunk(100, 100, true).dropped == 0);
+    CHECK(frame_log::account_chunk(40, 100, true).dropped == 60);
+    // fsync failed: nothing landed, whole chunk dropped-and-noted.
+    CHECK(frame_log::account_chunk(100, 100, false).landed == 0);
+    CHECK(frame_log::account_chunk(100, 100, false).dropped == 100);
+    CHECK(frame_log::segment_to_prune(29, 30) == -1);
+    CHECK(frame_log::segment_to_prune(30, 30) == 0);
+    CHECK(frame_log::segment_to_prune(45, 30) == 15);
+    // Run111 C18 backoff ladder, pure: first retry immediate, then
+    // doubling, cap streak holds for the cooldown.
+    CHECK(sd_log::reopen_delay_ms(1, 4000, 60000, 5) == 0);
+    CHECK(sd_log::reopen_delay_ms(2, 4000, 60000, 5) == 4000);
+    CHECK(sd_log::reopen_delay_ms(3, 4000, 60000, 5) == 8000);
+    CHECK(sd_log::reopen_delay_ms(4, 4000, 60000, 5) == 16000);
+    CHECK(sd_log::reopen_delay_ms(5, 4000, 60000, 5) == 60000);
+    CHECK(sd_log::reopen_delay_ms(9, 4000, 60000, 5) == 60000);
+    // Run111 C20/C26 partial-note accounting, pure: only a whole,
+    // fsynced note clears the count; partial or unsynced re-notes
+    // the full count once, never double, never silent.
+    CHECK(sd_log::note_lost_left(500, 40, 40, true) == 0);
+    CHECK(sd_log::note_lost_left(500, 40, 40, false) == 500);
+    CHECK(sd_log::note_lost_left(500, 17, 40, true) == 500);
+    CHECK(sd_log::note_lost_left(500, 0, 40, false) == 500);
+    // Run111 C19 roll due, pure.
+    CHECK(!sd_log::should_roll((64u << 20) - 1, 64u << 20));
+    CHECK(sd_log::should_roll(64u << 20, 64u << 20));
 
     // One at a time on this machine: the logs of two runs (two build trees'
     // ctest) in the same folder would be pruned and counted by each other.
@@ -680,8 +1210,10 @@ int main() {
     if (lock >= 0) flock(lock, LOCK_EX);
     const std::string dir = mounted_dir();
     if (dir.empty()) {
-        printf("sd_log_test: no tmpfs mount to stand in for the card - skipped\n");
-        return 0;
+        SKIP("no tmpfs mount to stand in for the card - suite not run");
+        printf("sd_log_test: %d checks, %d failed, %d skipped\n",
+               checks, fails, skips);
+        return getenv("SD_LOG_TEST_ALLOW_SKIP") ? 0 : 1;
     }
     // Run 49: rotation arithmetic (newest keep-1 stay, new log is keep-th).
     CHECK(sd_log::prune_count(0, 30) == 0);
@@ -700,8 +1232,27 @@ int main() {
     test_prune_counts_only_deleted(dir);
     test_sidecar_not_a_log(dir);
     test_lost_note_requeued(dir);
+    // Run111 timelines; the family cases need an empty card dir and
+    // skip loud (counted, suite-failing) if earlier cases leaked.
+    test_head_fsync_failure_no_stub_recovers(dir);
+    test_dir_fsync_once_per_create_not_per_chunk(dir);
+    test_chunk_fsync_failure_requeued_not_landed(dir);
+    test_mount_identity_change_loud_adopted_once(dir);
+    test_toggle_drain_timeout_counted_loud(dir);
+    test_redirect_partial_failure_restores_output(dir);
+    test_stub_cycle_backoff_cap_bounds_logs_and_loud(dir);
+    test_rollover_bounded_family_prunes(dir);
+    test_rotation_count_survives_floor_fail(dir);
+    test_orphan_companions_swept_retained_kept(dir);
     test_clean_exit_with_writer_running(dir);
     test_prune_by_number(dir);
-    printf(fails ? "sd_log_test: %d FAILED\n" : "sd_log_test: all passed\n", fails);
-    return fails ? 1 : 0;
+    printf("sd_log_test: %d checks, %d failed, %d skipped%s\n",
+           checks, fails, skips,
+           skips && !getenv("SD_LOG_TEST_ALLOW_SKIP")
+               ? " - SKIPS FAIL THE GATE (SD_LOG_TEST_ALLOW_SKIP=1 to allow)"
+               : "");
+    if (fails) return 1;
+    if (skips && !getenv("SD_LOG_TEST_ALLOW_SKIP")) return 1;
+    printf("sd_log_test: all passed\n");
+    return 0;
 }

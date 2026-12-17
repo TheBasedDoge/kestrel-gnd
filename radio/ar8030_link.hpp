@@ -292,10 +292,12 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         std::atomic<bool> air_takes_queue_reorder_{false}; // written by the info, read by apply()
         std::atomic<bool> air_takes_predict_{false};       // written by the info, read by apply()
         std::atomic<bool> air_takes_byte_cap_{false};      // written by the info, read by apply()
-        // Its info said logstream=1: the air log stream (sky cmd
-        // 0x42, KA_MSG_LOG 0x60 chunks to the SD sidecar,
+        // Its info said logstream=1 (or a chunk proved it): the
+        // air log stream (sky cmd 0x42 with cursor resume,
+        // KA_MSG_LOG 0x60 v1/v2 chunks to the SD sidecar,
         // base/air_log.hpp). Commanded by Debug Info through the
-        // gate below, on the radio thread alone.
+        // gate below, on the radio thread alone, only while the
+        // sidecar can write.
         std::atomic<bool> air_takes_log_stream_{false};
         bool air_log_cap_known_ = false;  // an info/announce judged it
         air_log::Gate air_log_gate_;

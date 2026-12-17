@@ -1,6 +1,7 @@
 // The menu's rows: what each tab lists, what each row shows and its help,
 // the values a row walks through, and what a change to it does.
 #include "hud/osd_detail.hpp"
+#include "base/air_log.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -719,8 +720,11 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                               "movement; the camera tilt is learned each time it arms."},
             {"Debug Info", 1, "A line of radio details under the right panel, for field "
                               "tests: the radio's frame, and the mode it means. Also starts the "
-                              "SD log (fpvOS_*.log on the recordings card, newest 30 kept); "
-                              "OFF closes it. No card mounted: RAM only."}
+                              "SD log (fpvOS_*.log on the recordings card, newest 30 kept) and "
+                              "streams the air log to its <log>.air.log sidecar when the air "
+                              "supports it and the sidecar can write; OFF closes both. No card, "
+                              "capped or faulted: ON FAULT here, not writing, stream not "
+                              "commanded, retries until writing resumes."}
         };
         // Only the canopy has a headline voltage to set; the rows after it close up (hud_row()).
         if (menu_hud_style != kHudCanopy) items.erase(items.begin() + kHudRowVoltage);
@@ -1580,7 +1584,12 @@ void OSD::menu_value_text(int tab, int i, char* val_buf, size_t cap) {
                 int r = (menu_hud_reactivity >= 0 && menu_hud_reactivity < 4) ? menu_hud_reactivity : 2;
                 snprintf(val_buf, cap, "< %s >", react_labels[r]);
             } else if (hud_row(i) == kHudRowDebug) {
-                snprintf(val_buf, cap, "< %s >", menu_hud_debug ? "ON" : "OFF");
+                // Persistent fault (run111 C22): commanded ON but
+                // SD log / air sidecar not writing.
+                const bool fault = menu_hud_debug &&
+                    (!sd_log::writing() || air_log::faulted());
+                snprintf(val_buf, cap, "< %s >",
+                         fault ? "ON FAULT" : menu_hud_debug ? "ON" : "OFF");
             }
         } else if (menu_tab == 3) { // DISPLAY Tab - see menu_items() and disp_row()
             const int row = disp_row(i);
