@@ -77,9 +77,16 @@ static void ar_event_log_cb(void *arg, void *user) {
 // safety net, and drops an answer that an event overtook.
 void Ar8030Link::on_link_event(const uint8_t* p) {
     if (p[0] != (uint8_t)slot || p[1] > 2) return;
-    link_events_.fetch_add(1);
-    link_state_.store(p[1]);
-    frame_clock_.set_linked(p[1] == 2);
+    {
+        // With the stats poll's check that no event came (stats_run): both
+        // under one lock, or an event landing between that check and the
+        // poll's store was overwritten by the older reading - up to the
+        // poll's 5 s on ar_libre.
+        std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+        link_events_.fetch_add(1);
+        link_state_.store(p[1]);
+        frame_clock_.set_linked(p[1] == 2);
+    }
     if (p[1] == 2) frame_mode_due_ms_.store(now_ms() + 1000);   // see set_frame_mode()
     // A link starts on the config's 5 MHz (gear 2) and widens from there, each
     // step an event 12. A drop that a bandwidth change caused re-forms the same
@@ -207,29 +214,26 @@ void Ar8030Link::configure_link() {
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
 
-    bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
-    int n = peer() ? 1 : native_sdio_ ? 0 : ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
-    if (peer()) memcpy(macs[0].addr, peer()->data(), 4);
-    if (n > 0 && !native_sdio_) {
-        for (int i = 0; i < n; i++)
-            printf("ar8030: candidate[%d] = %02X:%02X:%02X:%02X\n", i,
-                   macs[i].addr[0], macs[i].addr[1], macs[i].addr[2], macs[i].addr[3]);
-        bb_set_candidate_t cand;
-        memset(&cand, 0, sizeof(cand));
-        cand.slot = BB_SLOT_0;
-        cand.mac_num = (uint8_t)n;
-        memcpy(cand.mac_tab, macs, sizeof(bb_mac_t) * n);
-        printf("ar8030: BB_SET_CANDIDATES -> %d\n", ar_ioctl(dev, BB_SET_CANDIDATES, &cand, NULL));
-    } else if (!n) {
+    // The paired units, the same way on every target (radio/native_pairing.hpp):
+    // the first named, all of them candidates. The VRX Pro's list is stock's,
+    // read at every connect - its bind writes it there; a native receiver's is
+    // its own (the constructor's, kept up by identify_peer() and the bind).
+    if (!native_sdio_ && !session_peer_)
+        load_stock_peers((unsigned)settings_.get(radio::setting::ar8030_last_peer), ap_index);
+    if (peers_.empty()) {
         // Empty on a goggle never paired under stock (fpvOS merges stock's
         // list off the NAND at boot) and never bound here: not a fault, just
         // nothing to link with yet.
         printf("ar8030: no paired air units - bind one from the menu\n");
+    } else {
+        for (size_t i = 0; i < peers_.size(); i++)
+            printf("ar8030: paired[%zu] = %02X:%02X:%02X:%02X%s\n", i, peers_[i][0], peers_[i][1],
+                   peers_[i][2], peers_[i][3], i == peer_idx_ % peers_.size() ? " (named)" : "");
     }
 
     // Which side are we? The VRX runs as BB_ROLE_DEV (stock logs "rold=DEV"),
-    // and a DEV associates by being told the AP's MAC - BB_SET_CANDIDATES is
-    // the AP-side command and does nothing for us on its own.
+    // and a DEV associates with the AP it is told (BB_SET_AP_MAC) or any of
+    // its candidates (push_candidates, below).
     bb_get_status_in_t sin;
     memset(&sin, 0, sizeof(sin));
     sin.user_bmp = 0x03FF;
@@ -239,32 +243,25 @@ void Ar8030Link::configure_link() {
         printf("ar8030: role=%u (%s) mode=%u cfg_sbmp=0x%02x rt_sbmp=0x%02x\n",
                sout.role, sout.role == BB_ROLE_AP ? "AP" : "DEV", sout.mode,
                sout.cfg_sbmp, sout.rt_sbmp);
-        if (sout.role == BB_ROLE_DEV && n > 0) {
-            // Which of the paired units to name before the link: the one last
-            // linked (identify_peer() saves it), not simply the oldest entry
-            // of stock's pairing ring - that named an air unit that was not
-            // there and kept every per-air setting under its key. The link
-            // itself goes by the whole candidate list; identify_peer() fixes
-            // the choice once the radio says who answered.
-            int idx = (ap_index >= 0 && ap_index < n) ? ap_index : 0;
-            if (ap_index == 0) {
-                const unsigned last = (unsigned)settings_.get(radio::setting::ar8030_last_peer);
-                for (int i = 0; i < n; i++) {
-                    const unsigned m = ((unsigned)macs[i].addr[0] << 24) | ((unsigned)macs[i].addr[1] << 16) |
-                                       ((unsigned)macs[i].addr[2] << 8) | macs[i].addr[3];
-                    if (last && m == last) { idx = i; break; }
-                }
-            }
-            set_sky_key_from_mac(macs[idx].addr);   // per-VTX settings namespace
-            load_sky_link();                        // its TX power
+        if (sout.role == BB_ROLE_DEV && peer()) {
+            // The one named: the one last linked (identify_peer() saves it),
+            // not simply the oldest of the pairing list - that named an air
+            // unit that was not there and kept every per-air setting under its
+            // key. The link itself goes by the whole candidate list;
+            // identify_peer() fixes the choice once the radio says who answered.
+            const radio::Peer& p = *peer();
+            set_sky_key_from_mac(p.data());   // per-VTX settings namespace
+            load_sky_link();                  // its TX power
             bb_set_ap_mac_t ap;
             memset(&ap, 0, sizeof(ap));
-            ap.mac = macs[idx];
-            printf("ar8030: BB_SET_AP_MAC(%02X:%02X:%02X:%02X) -> %d\n",
-                   ap.mac.addr[0], ap.mac.addr[1], ap.mac.addr[2], ap.mac.addr[3],
+            memcpy(ap.mac.addr, p.data(), BB_MAC_LEN);
+            printf("ar8030: BB_SET_AP_MAC(%02X:%02X:%02X:%02X) -> %d\n", p[0], p[1], p[2], p[3],
                    ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+            ap_named_ms_ = now_ms();
         }
     }
+    cand_rc_ = 1;
+    push_candidates("connect");
 
     // Pin the transmit power before anything keys the PA: left alone it sits
     // at the config default of up to 28 dBm, which browns the board out as
@@ -636,6 +633,39 @@ bool Ar8030Link::connect_bb() {
     memset(&sopt, 0, sizeof(sopt));
     sopt.tx_buf_size = 0x0800;
     sopt.rx_buf_size = (video_port == 3) ? 0xDC00 : 0x0800;
+    // Nothing known of this connection's link until its first event or poll.
+    // Kept, the previous connection's 2 stayed through this one's handshake
+    // (the stats thread is stopped, and the link-down that disconnect_bb()
+    // causes comes after the link let go of its events), and the handshake
+    // took its frames as gone over a link that had not formed yet. Only an
+    // event from here on can say 2 before start_stats().
+    link_state_.store(-1);
+    frame_clock_.set_linked(false);
+    // And the run loop's own reading of it: left at 2 by a reopen while linked
+    // (the 200-read rule), the link-up that follows was no change of state -
+    // no resend of the frames that went before it, no reading of which unit
+    // answered, connect_hs_on_link_ left armed for a later one.
+    last_link_state = -1;
+    // The search's clock starts with this connection: kept from before a
+    // reopen it was already past its window, and the first pass turned
+    // away from the unit configure_link() names (a radio refusing the list).
+    peer_try_ms_ = 0;
+    peer_step_ = 0;
+    // Which air unit this is, and what it runs, is this connection's to
+    // learn: a link-up taken as served by the connect's handshake (the usual
+    // one after a reopen) keeps what was learnt during it, and before this
+    // it kept the unit before's too - a stock air unit after kestrel-air's
+    // got the short frame mode, kestrel-air's power levels and settings, and
+    // the same unit coming back skipped note_air_announce()'s refit. A
+    // pending clear from the last link's loss is this one.
+    air_info_clear_.store(false);
+    clear_air_info();
+    air_ver_seen_   = false;
+    air_hdr_tag_    = false;
+    air_kestrel_    = false;
+    air_feat_       = 0;
+    air_stock_hdrs_ = 0;
+    model_.update_unit([](air::UnitState &a) { a.stock = false; });
     subscribe_events();
 
     sockfd = bb_socket_open(hdev, (bb_slot_e)slot, (uint32_t)video_port,
@@ -696,8 +726,45 @@ bool Ar8030Link::connect_bb() {
     // kestrel-air's caps (Max Bitrate, Max Bandwidth) go when it announces
     // itself (note_air_announce): the stock air app does not know them.
 
+    connect_hs_on_link_ = false;
     if (skip_handshake) printf("ar8030: handshake SKIPPED (--debug-no-handshake)\n");
-    else send_air_handshake(true);
+    else {
+        // The video read in its pauses here too: with the air unit already on
+        // the link comes up between its first frames, and the pictures sent
+        // over the rest of it (~2.3 s) otherwise waited in the radio's buffer,
+        // which holds a fraction of a second, until the run loop's first read.
+        // The gate armed above still decides what is shown.
+        hs_pump_ = true;
+        send_air_handshake(true);
+        hs_pump_ = false;
+        // Usually the link is not up yet and the run loop sends the handshake
+        // again when it comes up. When it came up before the third frame,
+        // every frame from the work channel list's resend on - both video
+        // configs, the second power - went over it: the run loop takes this
+        // link-up as served (unless another link event came in between).
+        // Only with the radio's link-state events (ar_libre): the state is
+        // reset before the subscription, and the stats thread, whose poll
+        // would also set it, starts only after the handshake.
+        connect_hs_events_ = link_events_.load();
+        // From a later frame the run loop sends just the ones before it.
+        connect_hs_from_ = hs_linked_from_;
+        // And stayed up to its last frame: a drop and re-form during it (stock
+        // firmware drops the link as the video config goes; a bandwidth step
+        // re-forms it) left frames on no link, and only the first linked one
+        // was counted - the link-up after it was taken as served.
+        const bool stayed = hs_linked_from_ >= 0 && connect_hs_events_ == hs_linked_events_;
+        connect_hs_on_link_ = connect_hs_events_ > 0 && stayed;
+        if (connect_hs_on_link_)
+            printf("ar8030: handshake went over a live link (linked from frame %d)\n",
+                   hs_linked_from_);
+        else if (hs_linked_from_ >= 0)
+            printf("ar8030: handshake went over a link that went down during it "
+                   "(linked from frame %d, %u link events after) - sent again at link-up\n",
+                   hs_linked_from_, connect_hs_events_ - hs_linked_events_);
+        else
+            printf("ar8030: handshake went out before the link was up (link events %u, linked from %d)\n",
+                   connect_hs_events_, hs_linked_from_);
+    }
 
     // Bandwidth, again. The call in configure_link() answers -7 because the
     // link is not up yet; post-handshake every gear 0-5 is accepted (verified

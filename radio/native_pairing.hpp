@@ -1,8 +1,18 @@
 #pragma once
-// Native receivers keep their paired air units outside the vendor factory
+// The paired air units, and how a receiver looks for them.
+//
+// Native receivers (the AR9311s) keep the list outside the vendor factory
 // store: one "AA:BB:CC:DD" a line, the one last linked first (a file from
-// before holds the one line it always had). The receiver looks for each in
-// turn until one links (radio/ar8030_link.cpp).
+// before holds the one line it always had). The VRX Pro keeps stock's own,
+// /factory/user_cfg.json (stock's bind writes it, and stock runs on it again
+// after a flash back), read in the order stock_peer_order() gives.
+//
+// Every target looks for them the same way (radio/ar8030_link.cpp): the
+// first named (BB_SET_AP_MAC), all of them candidates (BB_SET_CANDIDATES).
+// The radio admits the named unit or any candidate - Open8030's DEV
+// (src/dev.c ar_dev_idle_evaluate) as stock's - so whichever is on links,
+// and identify_peer() reads which. Only a radio that refuses the list is
+// pointed at one at a time, in turns (search_peer, search_window_ms).
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -27,21 +37,26 @@ inline std::optional<Peer> parse_peer(const char* text) {
     Peer p{uint8_t(a),uint8_t(b),uint8_t(c),uint8_t(d)};
     return valid_peer(p) ? std::optional<Peer>(p) : std::nullopt;
 }
-// The search for a paired unit with no link, one at a time (the radio looks
-// for one AP at a time). The one last linked, first in the list, goes first
-// and for long enough to boot: an Ascent Lite+ takes about 13 s from power to
-// its radio, and 8 s for it alone made it miss its turn and wait while the
-// others had theirs (33 s with four paired). Then it comes back every other
-// turn, the others in order between: a unit that returns waits at most one
-// other's turn.
-inline constexpr uint64_t kSearchFirstMs = 20000, kSearchTryMs = 8000;
+// Turns: the search for a paired unit with no link, one at a time, on a radio
+// that refused the candidate list. The one last linked, first in the list, goes first
+// and comes back every other turn, the others in order between. A unit that
+// is on links 0-2 s after it is named, and radio::kApRenameMs names it again
+// within its turn, so turns need not outlast a boot (an Ascent Lite+ takes
+// about 13 s from power to its radio): the last linked one, back from a
+// battery swap, waits at most one other's 4 s turn once its radio is up,
+// and another unit switched on in its place is reached within 8 s, not 20
+// (33 s to a picture measured with the last one first for 20 s).
+inline constexpr uint64_t kSearchFirstMs = 8000, kSearchTryMs = 8000, kSearchOtherMs = 4000;
 // Which of n to look for on the search's step (0 from the link's loss).
 inline size_t search_peer(size_t step, size_t n) {
     if (n < 2 || step % 2 == 0) return 0;
     return 1 + (step / 2) % (n - 1);
 }
 // How long the step's unit is looked for.
-inline uint64_t search_window_ms(size_t step) { return step == 0 ? kSearchFirstMs : kSearchTryMs; }
+inline uint64_t search_window_ms(size_t step) { return step == 0 ? kSearchFirstMs : step % 2 ? kSearchOtherMs : kSearchTryMs; }
+// Whether the search takes turns: only with more than one unit and the list
+// refused (cand_rc: the last BB_SET_CANDIDATES's answer, 0 taken).
+inline bool search_by_turns(size_t paired, int cand_rc) { return paired >= 2 && cand_rc != 0; }
 // p first, then the others in their order, at most kMaxPeers.
 inline Peers with_first(const Peers& list, const Peer& p) {
     Peers out{p};
@@ -93,6 +108,30 @@ inline bool save_native_peers(const std::string& path, const Peers& peers) {
     const int dir=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(dir<0)return false;
     ok=fsync(dir)==0; close(dir); return ok;
+}
+// Stock's list (the VRX Pro's), in the order named and pushed: the entry a
+// --ap-index asked for, else the one last linked (last, as ar8030_last_peer
+// holds it: 0xAABBCCDD), first; the others in stock's order. A --ap-index
+// (any but 0) leaves the last linked out of it. Invalid entries and repeats
+// go; stock keeps up to 100 (bb_mac_addr_0..99), and all of them stay
+// candidates, as they always were here - not cut to kMaxPeers.
+inline Peers stock_peer_order(const Peers& stock, unsigned last, int ap_index) {
+    Peers list;
+    for (const auto& q : stock)
+        if (valid_peer(q) && std::find(list.begin(), list.end(), q) == list.end()) list.push_back(q);
+    if (list.empty()) return list;
+    std::optional<Peer> first;
+    if (ap_index != 0) {
+        // Its index in stock's list as given, repeats and all (bb_mac_addr_N);
+        // one out of range (or negative) leaves stock's first, as before.
+        if (ap_index > 0 && (size_t)ap_index < stock.size() && valid_peer(stock[(size_t)ap_index]))
+            first = stock[(size_t)ap_index];
+    } else if (last) {
+        for (const auto& q : list)
+            if ((((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) | ((unsigned)q[2] << 8) | q[3]) == last) first = q;
+    }
+    if (first) std::stable_partition(list.begin(), list.end(), [&](const Peer& q) { return q == *first; });
+    return list;
 }
 // The one last linked.
 inline std::optional<Peer> load_native_peer(const std::string& path) {

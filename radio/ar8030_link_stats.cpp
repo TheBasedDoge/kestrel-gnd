@@ -401,11 +401,16 @@ void Ar8030Link::stats_run() {
             // IDLE_2 is meant to show: the last reading, held.
             const unsigned events_before = link_events_.load();
             int ls = current_link_state();
-            if (ls >= 0 && link_events_.load() == events_before) {   // not overtaken
-                link_state_.store(ls);
-                frame_clock_.set_linked(ls == 2);
-                report_link_state(ls);
+            bool taken = false;
+            {
+                std::lock_guard<bus::PiMutex> g(link_state_mtx_);   // see on_link_event()
+                if (ls >= 0 && link_events_.load() == events_before) {   // not overtaken
+                    link_state_.store(ls);
+                    frame_clock_.set_linked(ls == 2);
+                    taken = true;
+                }
             }
+            if (taken) report_link_state(ls);
         }
         // Every stats_period, or sooner - at most every 250 ms - after an MCS change.
         if (t >= next_stats || (stats_soon_.load() && t - last_stats >= 250)) {

@@ -2,6 +2,7 @@
 // (its key for its own settings).
 #include "radio/ar8030_link_detail.hpp"
 #include "radio/native_pairing.hpp"
+#include "radio/link_recovery.hpp"
 #include <algorithm>
 
 #include <fcntl.h>
@@ -57,6 +58,18 @@ int ar_load_candidate_macs(bb_mac_t *out, int max) {
     return count;
 }
 
+
+// The VRX Pro's paired units: stock's list, first the one asked for
+// (radio::stock_peer_order: the --ap-index entry, else `first`), the named one.
+void Ar8030Link::load_stock_peers(unsigned first, int index) {
+    bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
+    const int n = ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
+    radio::Peers stock;
+    for (int i = 0; i < n; i++)
+        stock.push_back({macs[i].addr[0], macs[i].addr[1], macs[i].addr[2], macs[i].addr[3]});
+    peers_ = radio::stock_peer_order(stock, first, index);
+    peer_idx_ = 0;
+}
 
 // ---- binding ---------------------------------------------------------------
 //
@@ -209,10 +222,29 @@ void Ar8030Link::bind_finish(bool ok, const uint8_t peer[4], bool cancelled) {
             }
         }
 
-        if (save_paired_mac(peer))
+        const bool saved = save_paired_mac(peer);
+        if (saved)
             printf("ar8030: bound peer saved\n");
         else
             printf("ar8030: WARNING could not save the bind - it will be lost on reboot\n");
+        // The unit just bound joins the list the radio admits, first: named
+        // alone above, it was no candidate, and once another unit had linked
+        // (identify_peer names that one) it could not link until the next
+        // connect - up to the 40 s lost-link reopen. A native receiver's list
+        // has it first already (save_paired_mac); the VRX Pro's is stock's
+        // file, just written, read again with it first (a ring without it -
+        // not saved - keeps the old list, and the bound unit is named first
+        // for the session all the same).
+        if (bind_role_ != BB_ROLE_AP && !session_peer_) {
+            if (!native_sdio_) {
+                const unsigned b = ((unsigned)peer[0] << 24) | ((unsigned)peer[1] << 16) |
+                                   ((unsigned)peer[2] << 8) | (unsigned)peer[3];
+                load_stock_peers(b, 0);
+                const radio::Peer bp{peer[0], peer[1], peer[2], peer[3]};
+                if (std::find(peers_.begin(), peers_.end(), bp) == peers_.end()) peers_.insert(peers_.begin(), bp);
+            }
+            push_candidates("bind");
+        }
     } else {
         bind_peer.store(0);
         bind_state.store(gnd::BIND_FAILED);
@@ -470,22 +502,11 @@ void Ar8030Link::remember_peer(const uint8_t mac[4]) {
     peer_idx_ = 0;
 }
 
-// The radio looks for one AP at a time. With more than one unit paired and
-// none linked, they are looked for in radio::search_peer()'s order: a unit
-// that is on links within a few seconds of being named (a lost link came back
-// in 2.7-9.2 s, a reopen in ~3 s), and the one that links goes to the front
-// (identify_peer()).
-void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
-    bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
-    if (!native_sdio_ || session_peer_ || peers_.size() < 2 || !dev || link_state == 2 || bind_busy()) return;
-    if (!peer_try_ms_) { peer_try_ms_ = now; peer_step_ = 0; return; }
-    const uint64_t window = radio::search_window_ms(peer_step_);
-    if (now - peer_try_ms_ < window) return;
-    peer_try_ms_ = now;
-    const radio::Peer from = *peer();
-    peer_idx_ = radio::search_peer(++peer_step_, peers_.size());
-    const radio::Peer& to = *peer();
-    // A power still parked for the last unit is not this one's.
+// A power still parked for the last unit is not the next one's: held while
+// there is no link (and queued, or sent and awaiting its ack, which would go
+// out again), it went to whichever unit linked next and overrode the power
+// fitted for that one.
+void Ar8030Link::drop_unit_power() {
     auto not_power = [](const std::pair<int,int>& s) { return s.first != CAM_PWR; };
     {
         std::lock_guard<std::mutex> lk(pending_mtx);
@@ -493,6 +514,47 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
                                pending_settings.end());
     }
     settings_q_.erase(std::stable_partition(settings_q_.begin(), settings_q_.end(), not_power), settings_q_.end());
+    if (sky_ack_.field == CAM_PWR) sky_ack_ = SkyAckWait();
+}
+
+// Turns, on a radio that refused the candidate list (push_candidates): it then
+// looks for one AP at a time, so with more than one unit paired and none
+// linked they are named in radio::search_peer()'s order. A unit that is on
+// links within a few seconds of being named (a lost link came back in
+// 2.7-9.2 s, a reopen in ~3 s), and the one that links goes to the front
+// (identify_peer()). With the list taken there are no turns: whichever unit
+// is on links (radio/native_pairing.hpp). The same on every target.
+void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
+    bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
+    if (session_peer_ || peers_.empty() || !dev || link_state == 2 || bind_busy()) return;
+    if (!peer_try_ms_) { peer_try_ms_ = now; peer_step_ = 0; return; }
+    // The list taken: nothing to turn between, nor to name again.
+    if (cand_rc_ == 0) return;
+    if (ap_named_ms_ < peer_try_ms_) ap_named_ms_ = peer_try_ms_;
+    const uint64_t window = radio::search_by_turns(peers_.size(), cand_rc_) ? radio::search_window_ms(peer_step_) : UINT64_MAX;
+    if (now - peer_try_ms_ < window) {
+        // The same unit, named again (radio::kApRenameMs). Not while the
+        // link is forming (state 1). Also with no reading yet (-1): after a
+        // reopen the state stays unknown until the link comes, and the unit
+        // waited up to 3 s unnamed.
+        if (link_state != 1 && now - ap_named_ms_ >= radio::kApRenameMs) {
+            ap_named_ms_ = now;
+            const radio::Peer& p = *peer();
+            bb_set_ap_mac_t ap;
+            memset(&ap, 0, sizeof(ap));
+            memcpy(ap.mac.addr, p.data(), BB_MAC_LEN);
+            printf("ar8030: no link with %02X:%02X:%02X:%02X for %llu ms - naming it again: BB_SET_AP_MAC -> %d\n",
+                   p[0], p[1], p[2], p[3], (unsigned long long)(now - peer_try_ms_),
+                   ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+        }
+        return;
+    }
+    peer_try_ms_ = now;
+    ap_named_ms_ = now;
+    const radio::Peer from = *peer();
+    peer_idx_ = radio::search_peer(++peer_step_, peers_.size());
+    const radio::Peer& to = *peer();
+    drop_unit_power();
     set_sky_key_from_mac(to.data());
     load_sky_link();
     apply_tx_power(tx_power_mw);
@@ -502,6 +564,7 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
     printf("ar8030: no link with %02X:%02X:%02X:%02X in %llu s - looking for %02X:%02X:%02X:%02X: BB_SET_AP_MAC -> %d\n",
            from[0], from[1], from[2], from[3], (unsigned long long)(window / 1000), to[0], to[1], to[2], to[3],
            ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+    push_candidates("turn");   // not taken at connect (radio not ready): again, each turn
 }
 
 // The per-air settings key and the AP MAC follow the unit that answered, read
@@ -547,6 +610,9 @@ void Ar8030Link::identify_peer() {
     // link-up has started a session already).
     if (!sky_cfg_key.empty()) fc_out_.new_session();
     printf("ar8030: settings key %s -> %s\n", sky_cfg_key.c_str(), key);
+    // The unit before's power, as at a turn: with the candidate list taken
+    // there are no turns, and another unit is first seen here.
+    drop_unit_power();
     sky_cfg_key = key;
     load_sky_link();
     apply_tx_power(tx_power_mw);

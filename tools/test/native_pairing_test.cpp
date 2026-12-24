@@ -1,4 +1,5 @@
 #include "radio/native_pairing.hpp"
+#include "radio/link_recovery.hpp"
 #include "base/settings.hpp"
 #include <filesystem>
 #include <stdexcept>
@@ -26,8 +27,30 @@ int main() {
         check((four==std::vector<size_t>{0,1,0,2,0,3,0,1,0}));
         check((two==std::vector<size_t>{0,1,0,1,0,1,0,1,0}));
         check((one==std::vector<size_t>(9,0)));
-        check(radio::search_window_ms(0)==20000 && radio::search_window_ms(1)==8000 && radio::search_window_ms(2)==8000);
+        check(radio::search_window_ms(0)==8000 && radio::search_window_ms(1)==4000 && radio::search_window_ms(2)==8000 && radio::search_window_ms(3)==4000);
+        // Turns only with the list refused, and more than one unit to turn between.
+        check(!radio::search_by_turns(5,0) && radio::search_by_turns(5,-11) && radio::search_by_turns(2,1));
+        check(!radio::search_by_turns(1,-11) && !radio::search_by_turns(0,1));
     }
+    // Stock's list (the VRX Pro): the last linked first, or the --ap-index one;
+    // invalid entries and repeats dropped.
+    {
+        const radio::Peer a{0xE5,0xD1,0xC7,0x8E}, b{0xE6,0xA4,0x73,0x9A}, c{0x01,0x02,0x03,0x04}, ff{255,255,255,255};
+        const radio::Peers stock{a, ff, b, a, c};
+        check((radio::stock_peer_order(stock, 0, 0)==radio::Peers{a,b,c}));
+        check((radio::stock_peer_order(stock, 0xE6A4739Au, 0)==radio::Peers{b,a,c}));
+        check((radio::stock_peer_order(stock, 0x0A0B0C0Du, 0)==radio::Peers{a,b,c}));
+        check((radio::stock_peer_order(stock, 0xE6A4739Au, 4)==radio::Peers{c,a,b}));
+        check((radio::stock_peer_order(stock, 0, 1)==radio::Peers{a,b,c}));   // index 1 is invalid
+        check((radio::stock_peer_order(stock, 0, 9)==radio::Peers{a,b,c}));
+        check((radio::stock_peer_order(stock, 0xE6A4739Au, -1)==radio::Peers{a,b,c}));
+        check(radio::stock_peer_order({ff}, 0, 0).empty());
+        radio::Peers many;   // stock keeps up to 100: none cut
+        for (uint8_t i=1;i<=20;i++) many.push_back({0x20,0,0,i});
+        const auto m=radio::stock_peer_order(many, 0x20000011u, 0);
+        check(m.size()==20 && m[0]==(radio::Peer{0x20,0,0,0x11}) && m[1]==(radio::Peer{0x20,0,0,1}));
+    }
+    check(radio::lost_reopen_ms(true)==40000 && radio::lost_reopen_ms(false)==12000);
     check(radio::load_native_peer(path)==(radio::Peer{0x10,0,0,10}));
     { FILE* f=fopen(path.c_str(),"w"); check(f); fputs("E5:D1:C7:8E\nnot a mac\nE6:A4:73:9A\nE5:D1:C7:8E\n",f); fclose(f); }
     check((radio::load_native_peers(path)==radio::Peers{{0xE5,0xD1,0xC7,0x8E},{0xE6,0xA4,0x73,0x9A}}));
