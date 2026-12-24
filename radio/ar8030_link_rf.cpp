@@ -129,7 +129,9 @@ void Ar8030Link::replay_stock_rf_setup() {
 // Frame STANDARD asks for mode 0 instead, here and in the startup setup,
 // for testing it in the field.
 void Ar8030Link::set_frame_mode() {
-    if (!replay_stock_rf) return;
+    // Asked by every receiver, whether or not it replays stock's setup: tied
+    // to that replay, the AR9311's (which replays none) stayed on the
+    // standard frame on every link (4233.60 us at 40 MHz, not 3250.56).
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
     uint8_t buf[16] = { (uint8_t)frame_mode };
