@@ -78,6 +78,7 @@ static void ar_event_log_cb(void *arg, void *user) {
 void Ar8030Link::on_link_event(const uint8_t* p) {
     if (p[0] != (uint8_t)slot || p[1] > 2) return;
     link_events_.fetch_add(1);
+    frame_asked_.store(-1);                  // every link starts on the standard frame: not asked yet
     link_state_.store(p[1]);
     frame_clock_.set_linked(p[1] == 2);
     if (p[1] == 2) frame_mode_due_ms_.store(now_ms() + 1000);   // see set_frame_mode()
@@ -636,6 +637,10 @@ bool Ar8030Link::connect_bb() {
     memset(&sopt, 0, sizeof(sopt));
     sopt.tx_buf_size = 0x0800;
     sopt.rx_buf_size = (video_port == 3) ? 0xDC00 : 0x0800;
+    // Which unit answers this time is this connection's to learn.
+    air_info_clear_.store(false);
+    forget_air_unit();
+    frame_asked_.store(-1);
     subscribe_events();
 
     sockfd = bb_socket_open(hdev, (bb_slot_e)slot, (uint32_t)video_port,

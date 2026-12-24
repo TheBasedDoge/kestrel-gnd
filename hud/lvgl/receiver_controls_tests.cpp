@@ -552,6 +552,11 @@ int main() {
         bool bad_profile=false;
         try {controls.apply("link_profile",3,now);} catch(const std::invalid_argument&) {bad_profile=true;}
         check(bad_profile,"Reject an unknown link profile");
+        // Radio Frame: the pilot can take the short one back.
+        check(has_row("radio_frame") && state.controls.at("radio_frame").choices.size()==2 &&
+              state.controls.at("radio_frame").value==(ground.value.frame_mode==0?0:2),"Native radio menu offers Radio Frame, as the radio is asked for it");
+        controls.apply("radio_frame",0,now); check(ground.last==0,"STANDARD sends frame mode 0");
+        controls.apply("radio_frame",2,now); check(ground.last==2,"SHORT sends frame mode 2");
         // Auto Bandwidth: OFF by default (manual to the cap), AUTO sent live.
         check(has_row("bw_auto") && state.controls.at("bw_auto").choices.size()==2 &&
               state.controls.at("bw_auto").value==0,"Native radio menu offers Auto Bandwidth, OFF by default");
