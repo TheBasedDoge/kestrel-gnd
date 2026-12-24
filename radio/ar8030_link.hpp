@@ -564,6 +564,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // of the air unit's packet, when its header says where that is.
         std::vector<uint8_t> accum;
         uint64_t accum_base_ = 0;        // stream offset of accum[0]
+        uint64_t open_nal_ = 0, open_scanned_ = 0;   // the NAL the last read left open, and how far it was looked through
         uint64_t pkt_end_pos_ = 0;       // stream offset just past the open packet's trailer, 0 = unknown
         // The slice checksum kestrel-air puts in each packet's extras (06 02
         // <XOR32>): checked once the payload is all here (check_slice_xor).
