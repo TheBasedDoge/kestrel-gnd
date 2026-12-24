@@ -51,6 +51,7 @@
 #include "render/software/frame_cadence.hpp"
 #include <condition_variable>
 #include <csignal>
+#include <malloc.h>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -1793,6 +1794,15 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
 } // namespace
 
 int main(int argc, char **argv) {
+#ifdef M_MMAP_THRESHOLD
+    // A large block goes back to the system when it is freed. glibc raises this
+    // threshold to the largest block freed so far, so after one full-screen
+    // image (8.3 MB at 1080p) the next ones came from the heap, and stayed.
+    // The receiver has 137 MB and no swap: with REC on at 1080p gehee's
+    // SteadyDigital had 5 MB left, and read this program's own code again from
+    // flash ~15 times a second (12-18) - in whichever thread ran into it.
+    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+#endif
     try {
         const uint64_t boot_start_us = kestrel_ui::monotonic_us();
         setvbuf(stdout, nullptr, _IOLBF, 0);

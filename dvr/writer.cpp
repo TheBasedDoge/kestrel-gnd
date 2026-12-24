@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -64,6 +65,15 @@ constexpr uint64_t kMinFreeBytes    = kDvrMinFreeBytes;
 constexpr uint64_t kHeadroomUs      = 60000000;
 constexpr uint64_t kSpaceCheckBytes = 32ull << 20;
 constexpr uint64_t kSpaceCheckUs    = 5000000;
+// The muxer's writes are mostly small: a fragment per sample, each its moof
+// (~100 B), mdat header (8 B) and data - ~130 fragments a second while
+// recording with the overlay, meta and gyro tracks, ~390 writes. Queued one by
+// one, each was a vector of its own, a wake of the writer and a pwrite. Writes
+// that carry on where the last one ended now join it, and the writer wakes
+// for a batch's worth, or every kWakeUs: ~10 pwrites a second.
+constexpr size_t   kJoinBytes = 1u << 20;     // a chunk grows to this
+constexpr size_t   kWakeBytes = 256u << 10;   // the writer is woken from this much queued
+constexpr auto     kWakeUs    = std::chrono::milliseconds(100);
 
 DvrWriter::DvrWriter(int fd, std::string dir, std::string name, std::function<void(const char*)> on_fail, size_t max_queued)
 	: fd_(fd), max_queued_(max_queued), dir_(std::move(dir)), name_(std::move(name)), on_fail_(std::move(on_fail)) {
@@ -99,8 +109,19 @@ int DvrWriter::write(int64_t offset, const void* buf, size_t size) {
 		std::unique_lock<std::mutex> lk(m_);
 		room_.wait(lk, [this] { return queued_ < max_queued_ || failed_ || done_; });
 		if (failed_ || done_) return 1;
-		q_.push_back({offset, std::vector<uint8_t>(p, p + size)});
+		Chunk* last = q_.empty() ? nullptr : &q_.back();
+		if (last && last->offset + (int64_t)last->data.size() == offset && last->data.size() + size <= kJoinBytes) {
+			last->data.insert(last->data.end(), p, p + size);
+		} else {
+			std::vector<uint8_t> data;
+			// Room for a batch and the picture that ends it: grown by doubling
+			// from less, what was queued was copied again two or three times.
+			data.reserve(std::max(size, kWakeBytes + size_t(64u << 10)));
+			data.insert(data.end(), p, p + size);
+			q_.push_back({offset, std::move(data)});
+		}
 		queued_ += size;
+		if (queued_ < std::min(kWakeBytes, max_queued_ / 2)) return failed_ ? 1 : 0;   // the writer looks every kWakeUs anyway
 	}
 	work_.notify_one();
 	return failed_ ? 1 : 0;
@@ -114,7 +135,7 @@ void DvrWriter::run() {
 		bool done;
 		{
 			std::unique_lock<std::mutex> lk(m_);
-			work_.wait_for(lk, std::chrono::milliseconds(250), [this] { return !q_.empty() || done_; });
+			work_.wait_for(lk, kWakeUs, [this] { return queued_ >= std::min(kWakeBytes, max_queued_ / 2) || done_; });
 			batch.swap(q_);
 			queued_ = 0;
 			done = done_;
@@ -125,7 +146,11 @@ void DvrWriter::run() {
 			int room_tries = 0;
 			while (off < c.data.size() && !failed_) {
 				ssize_t n = pwrite(fd_, c.data.data() + off, c.data.size() - off, (off_t)(c.offset + off));
-				if (n > 0) { off += (size_t)n; written_ += (uint64_t)n; continue; }
+				if (n > 0) {
+					off += (size_t)n; written_ += (uint64_t)n;
+					end_ = std::max(end_, (int64_t)(c.offset + off));
+					continue;
+				}
 				const int err = n < 0 ? errno : 0;
 				if (err == EINTR) continue;
 				// The card full: the oldest finished recordings make way and the
@@ -159,9 +184,20 @@ void DvrWriter::run() {
 		// fragmented MP4 this bounds the loss to about the last second.
 		if (done || now - last_sync_us >= 1000000) {
 			last_sync_us = now;
-			if (fsync(fd_) && !failed_.exchange(true)) {
-				room_.notify_all();
-				if (on_fail_) on_fail_("CARD ERROR");
+			if (fsync(fd_)) {
+				if (!failed_.exchange(true)) {
+					room_.notify_all();
+					if (on_fail_) on_fail_("CARD ERROR");
+				}
+			} else if (end_ > dropped_to_) {
+				// What is on the card now leaves the page cache: nothing reads it
+				// back while recording, and left there it filled the memory of a
+				// 137 MB receiver at ~2.5 MB/s until the kernel had to reclaim -
+				// often in the thread asking for a page, the radio's included
+				// (12-18 Nano: 1340 stalls, slices 90 ms late after REC start).
+				const int64_t page = 4096, to = end_ / page * page;
+				if (to > dropped_to_ && posix_fadvise(fd_, (off_t)dropped_to_, (off_t)(to - dropped_to_), POSIX_FADV_DONTNEED) == 0)
+					dropped_to_ = to;
 			}
 		}
 		if (done) {
