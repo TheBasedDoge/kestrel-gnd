@@ -104,7 +104,8 @@ void SourceDecoder::run_frame() {
                  auto& p=live_parameters_[i];if(!p.empty()) next->feed_packet_to_decoder(p.data(),int(p.size()),0,0,uint8_t(32+i),0,0);
              }}
             next->run_frame();
-            {std::lock_guard<std::mutex> lock(mutex_);
+            {bus::AfterUnlock say(stderr);
+             std::lock_guard<std::mutex> lock(mutex_);
              // A live decoder that showed pictures gives the retry back, however
              // it ended: one that ran and made way for a playback too, or a
              // failure at boot used it up for the whole session.
@@ -115,19 +116,19 @@ void SourceDecoder::run_frame() {
                      // RF, the recorder, UI or HDMI. Bound failures that never
                      // produce a frame; device-open failures remain terminal.
                      if(!quit_ && !*stop_ && live_retries++==0)
-                         fprintf(stderr,"decoder source: restarting failed live decoder "
+                         say("decoder source: restarting failed live decoder "
                                         "(one restart; a decoder that shows pictures earns it back)\n");
                      else {
                          // Run 54: terminal was silent - failed_ set, the
                          // worker broke out, and the log's last word was
                          // the decoder's own error with no verdict.
-                         fprintf(stderr,"decoder source: live decoder failed again with no "
+                         say("decoder source: live decoder failed again with no "
                                         "picture shown - no more restarts, restart the receiver\n");
                          failed_=true;
                      }
                  }
                  else {
-                     fprintf(stderr,"decoder source: playback decoder failed - playback stopped, live video unaffected\n");
+                     say("decoder source: playback decoder failed - playback stopped, live video unaffected\n");
                      playback_failed_=true;wanted_=false;++generation_;
                  }
              }

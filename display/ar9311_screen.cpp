@@ -928,12 +928,13 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<unsigned> held_dropped_{0};
     void set_in_order(bool on) {
         if (on == in_order_) return;
+        bus::AfterUnlock say;
         std::lock_guard<std::mutex> lock(mutex_);
         in_order_ = on;
         for (const auto& h : held_)
             if (h) queue_late_overwritten_locked(h->pts);
         held_.clear();
-        printf("screen lock: %s\n", on ? "pictures near the deadline - shown in order, one a refresh"
+        say("screen lock: %s\n", on ? "pictures near the deadline - shown in order, one a refresh"
                                        : "pictures clear of the deadline - newest first again");
     }
     std::vector<uint64_t> ready_us_;  // under mutex_
@@ -1093,6 +1094,7 @@ class Ar9311Screen final : public PlaneScreen {
     // commanded!=running >2 judged-seconds fault counts those,
     // not menu-thread synchronous consumes or bad seconds.
     void apply_late_pending(uint64_t now, bool judged = false) {
+        bus::AfterUnlock say;
         std::lock_guard<std::mutex> lock(late_mu_);
         // Run113: link-loss gap segments the Late population
         // whether or not Late/Phase is armed (shadow
@@ -1113,21 +1115,21 @@ class Ar9311Screen final : public PlaneScreen {
             const int commanded = late_pending_.commanded.load();
             late_pending_.note_link_loss();
             if (commanded != 0) late_pending_.force_command(commanded);
-            printf("display: late target link-loss gap - offset step %+.0f us reverted, re-arming commanded %d%%, manual Phase %+d ms persisted retained (target step noted at composition)\n",
+            say("display: late target link-loss gap - offset step %+.0f us reverted, re-arming commanded %d%%, manual Phase %+d ms persisted retained (target step noted at composition)\n",
                    delta, commanded, phase_target_ms_.load());
         }
         double delta = 0;
         if (const int lp = late_pending_.consume(late_target_, &delta); lp >= 0) {
             late_offset_us_.store(late_target_.offset_us());
             queue_late_close(display::LateSegReason::LateSegment);
-            printf("display: late target %s RUNNING (controller mode %d%%, persisted, offset step %+.0f us noted at composition, window discard pending tick)\n",
+            say("display: late target %s RUNNING (controller mode %d%%, persisted, offset step %+.0f us noted at composition, window discard pending tick)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
                    late_target_.mode_pct(), delta);
         }
         const bool judged_fault = judged &&
             late_pending_.note_judged_second(late_target_);
         if (judged_fault || late_pending_.wiring_fault(late_target_))
-            printf("display: late target COMMANDED %d%% != RUNNING %d%% controller %d%% mismatch %u judged s - WIRING FAULT delivery-blocking\n",
+            say("display: late target COMMANDED %d%% != RUNNING %d%% controller %d%% mismatch %u judged s - WIRING FAULT delivery-blocking\n",
                    late_mode_pct_.load(), late_pending_.running.load(),
                    late_target_.mode_pct(), late_pending_.mismatch_s());
     }
@@ -2000,10 +2002,11 @@ class Ar9311Screen final : public PlaneScreen {
                     // Target step noted at composition next judged second (run99 choke point).
                     late_offset_us_.store(late_target_.offset_us());
                     if (lout.disarm) {
+                        bus::AfterUnlock say;
                         std::lock_guard<std::mutex> lk(late_mu_);
                         if (late_pending_.pending.load() < 0)
                             late_pending_.note_watchdog_disarm();
-                        printf("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
+                        say("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
                                lout.hold_reason);
                     } else if (lout.clamp_hit &&
                                late_prev_state != int(display::LateTarget::State::Clamped)) {
