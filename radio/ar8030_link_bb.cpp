@@ -729,7 +729,14 @@ bool Ar8030Link::connect_bb() {
     connect_hs_on_link_ = false;
     if (skip_handshake) printf("ar8030: handshake SKIPPED (--debug-no-handshake)\n");
     else {
+        // The video read in its pauses here too: with the air unit already on
+        // the link comes up between its first frames, and the pictures sent
+        // over the rest of it (~2.3 s) otherwise waited in the radio's buffer,
+        // which holds a fraction of a second, until the run loop's first read.
+        // The gate armed above still decides what is shown.
+        hs_pump_ = true;
         send_air_handshake(true);
+        hs_pump_ = false;
         // Usually the link is not up yet and the run loop sends the handshake
         // again when it comes up. When it came up before the third frame,
         // every frame from the work channel list's resend on - both video
