@@ -18,6 +18,9 @@ inline void ar8030_load_policy(Ar8030Config& cfg, Settings& settings, int defaul
     // (out of range: BALANCED).
     const int profile = settings.get(radio::setting::ar8030_link_profile);
     cfg.link_profile = profile >= 0 && profile <= 2 ? profile : 1;
+    // RADIO > Radio Frame, the TDD frame asked at link-up: 0 standard, else
+    // 2 short. Here for every receiver, not in one box's options.
+    cfg.frame_mode = settings.get(radio::setting::ar8030_frame_mode) == 0 ? 0 : 2;
 }
 
 namespace radio {
