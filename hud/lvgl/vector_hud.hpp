@@ -13,6 +13,7 @@ public:
     void render(const HudData& data, HudBuffer& buffer, uint32_t slot) override;
     size_t cache_bytes() const override { return text_.cached_bytes(); }
     uint64_t rasters() const override { return text_.rasterizations(); }
+    uint32_t reused_regions() const override { return reused_; }
 private:
     int width_, height_;
     float u_;
@@ -24,6 +25,7 @@ private:
     std::vector<std::vector<uint8_t>> signatures_;
     const HudBuffer* last_buffer_ = nullptr;
     int previous_slot_ = -1;
+    uint32_t reused_ = 0;
     static void draw_event(lv_event_t* event);
     void draw(lv_layer_t* layer, size_t region);
     void line(lv_layer_t* layer, float x1, float y1, float x2, float y2, float alpha = 0.65f, float width = 1);

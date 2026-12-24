@@ -41,6 +41,17 @@ int main(int argc, char** argv) {
         check(encode(decode_data(encode(metrics))) == encode(metrics), "Display-ready metric round trip");
         metrics.metrics.push_back(metrics.metrics.front());
         rejects([&] { encode(metrics); }, "Duplicate metric IDs rejected");
+        {
+            // Damage: the bounds of the pixels that changed, nothing when none did.
+            std::vector<uint8_t> x(40 * 30 * 4, 0), y = x;
+            check(changed_area(x.data(), y.data(), 40, 30).empty(), "No change, no damage");
+            y[(5 * 40 + 7) * 4 + 3] = 255; y[(12 * 40 + 30) * 4] = 1;
+            check(changed_area(x.data(), y.data(), 40, 30) == Rect{7, 5, 24, 8}, "Damage bounds every changed pixel");
+            check(unite(Rect{7, 5, 24, 8}, Rect{0, 0, 2, 2}) == Rect{0, 0, 31, 13} && unite(Rect{}, Rect{1, 1, 1, 1}) == Rect{1, 1, 1, 1},
+                  "Damage unites");
+            Frame f; f.slot = 1; f.changed_regions = 1; f.damage[0] = {7, 5, 24, 8};
+            check(decode_frame(encode(f)).damage[0] == f.damage[0], "Damage round trip");
+        }
         Layout layout{1920, 1080, {{0, 720, 960, 360, Role::LeftWing}}};
         check(decode_layout(encode(layout)) == layout, "Surface layout round trip");
         auto bad_layout = layout; bad_layout.regions[0].width = 2000;
@@ -105,6 +116,28 @@ int main(int argc, char** argv) {
                 const uint32_t rc_damage = vector ? (1u << 2) | (1u << 4) : 1u << 1;
                 check(worker.changed_regions() == rc_damage && reference.changed_regions() == rc_damage,
                       "RSSI updates damage only RC instrument regions");
+                {
+                    const auto d = worker.damage(vector ? 2 : 1);
+                    check(!d.empty() && d == reference.damage(vector ? 2 : 1), "Worker damage matches the pixels");
+                }
+                if (!vector) {
+                    // A voltage: its digits on the left blade, nothing else.
+                    f.pack_v = 11.76f; compare(controller.hud_data(now));
+                    const auto& left = worker.layout().regions[0]; const auto d = worker.damage(0);
+                    check(worker.changed_regions() == 1u << 0 && uint64_t(d.width) * d.height < uint64_t(left.width) * left.height / 8,
+                          "A voltage draws its digits again, not the blade");
+                    // Readings the canopy does not show are no new frame: the
+                    // altitude, and a cell voltage that lights the same blocks.
+                    model.per_cell = false; f.have_cell_v = true; f.cell_v = 3.92f; controller.tick(now); compare(controller.hud_data(now));
+                    const auto seen = worker.frames();
+                    f.have_alt = true;
+                    for (int i = 0; i < 20; ++i) {
+                        f.alt_m = float(i); f.cell_v = 3.92f + .0002f * float(i % 5);
+                        worker.update(controller.hud_data(now), monotonic_us()); usleep(2000);
+                    }
+                    check(worker.frames() == seen, "Readings the canopy does not show draw nothing");
+                    f.have_cell_v = f.have_alt = false; compare(controller.hud_data(now));
+                }
                 controller.set_scene(SceneMode::GalleryBrowse); compare(controller.hud_data(now));
                 for (size_t i = 0; i < worker.layout().regions.size(); ++i) {
                     const auto* image = worker.image(i);

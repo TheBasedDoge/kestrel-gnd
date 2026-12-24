@@ -1000,8 +1000,15 @@ void View::update(uint64_t now) {
     if (appearance || (menu && next == 0)) {
         for (auto* object : hud_objects_) lv_obj_invalidate(object);
     } else {
+        // Only the pixels the renderer changed, within each region it changed.
         if (hud_changed) for (size_t i = 0; i < hud_objects_.size(); ++i)
-            if (hud_->changed_regions() & (1u << i)) lv_obj_invalidate(hud_objects_[i]);
+            if (hud_->changed_regions() & (1u << i)) {
+                const auto d = hud_->damage(i);
+                lv_area_t area; lv_obj_get_coords(hud_objects_[i], &area);
+                const lv_area_t part{area.x1 + int32_t(d.x), area.y1 + int32_t(d.y),
+                                     area.x1 + int32_t(d.x + d.width) - 1, area.y1 + int32_t(d.y + d.height) - 1};
+                lv_obj_invalidate_area(hud_objects_[i], &part);
+            }
         if (wing_visibility_changed) {
             for (size_t i = 0; i < hud_objects_.size(); ++i)
                 if ((hud_layout_.regions[i].role == hud_ipc::Role::LeftWing && active_menu_side_ == 0) ||

@@ -109,6 +109,25 @@ int main(int argc, char** argv) {
                 }
                 // Link-loss animation may still be running independently.
             }
+            // In flight, the menu closed: a reading repaints its own pixels and
+            // no others, and the screen is what a complete redraw makes it -
+            // the HUD still, and moved by the camera.
+            for (int dynamic : {0, 1}) {
+                model.menu_open = false; model.stage = kestrel_ui::MenuStage::Pick; model.dynamic = dynamic;
+                for (int i = 0; i < 48; ++i) {
+                    now += 20000;
+                    auto& t = model.backend.vrx; auto& flight = model.backend.flight;
+                    t.stamp_us = flight.stamp_us = now; ++model.backend.flight_version;
+                    if (i % 3 == 0) { flight.cell_v = 4.1f - i * .013f; flight.amps = float(i * 7 % 90); }
+                    if (i % 5 == 0) flight.speed_kmh = float(i * 11 % 140);
+                    if (i % 7 == 0) flight.timer_s = i;
+                    if (i % 11 == 0) t.cpu_temperature_x100 = 5000 + i * 100;
+                    model.backend.hud_dx = dynamic * .002f * float(i % 9); model.backend.hud_dy = dynamic * .001f * float(i % 7);
+                    controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                    check_incremental();
+                }
+            }
+            model.dynamic = 0; model.backend.hud_dx = model.backend.hud_dy = 0;
             // A high-rate MSP feed must not rebuild a large SERIAL snapshot at
             // every packet. Passive values are sampled; keys remain immediate.
             model.menu_open = true; model.side = 1; model.tab = 7; model.stage = kestrel_ui::MenuStage::Browse;

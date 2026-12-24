@@ -46,11 +46,13 @@ void VectorHud::render(const HudData& data, HudBuffer& buffer, uint32_t slot) {
         previous_slot_ = -1; last_buffer_ = &buffer;
         for (auto& cached : signatures_) cached.clear();
     }
+    reused_ = 0;
     for (size_t i = 0; i < objects_.size(); ++i) {
         auto key = signature(i);
         if (previous_slot_ >= 0 && key == signatures_[i]) {
             if (uint32_t(previous_slot_) != slot)
                 std::memcpy(buffer.region(slot, i), buffer.region(uint32_t(previous_slot_), i), layout_.regions[i].bytes());
+            reused_ |= 1u << i;
             continue;
         }
         const auto& r = layout_.regions[i]; lv_draw_buf_t draw{};
