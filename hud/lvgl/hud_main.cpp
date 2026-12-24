@@ -73,9 +73,13 @@ int main(int argc, char** argv) {
                         const uint64_t started = kestrel_ui::monotonic_us();
                         view.render(*latest, *buffer, uint32_t(slot));
                         Frame f{uint32_t(slot), kestrel_ui::monotonic_us() - started, view.cache_bytes(), view.rasters()};
-                        for (size_t i = 0; i < view.layout().regions.size(); ++i)
-                            if (last_slot < 0 || std::memcmp(buffer->region(uint32_t(last_slot), i), buffer->region(uint32_t(slot), i), view.layout().regions[i].bytes()))
-                                f.changed_regions |= 1u << i;
+                        for (size_t i = 0; i < view.layout().regions.size(); ++i) {
+                            const auto& r = view.layout().regions[i];
+                            f.damage[i] = last_slot < 0 ? Rect{0, 0, r.width, r.height}
+                                : (view.reused_regions() >> i & 1u) ? Rect{}
+                                : changed_area(buffer->region(uint32_t(last_slot), i), buffer->region(uint32_t(slot), i), r.width, r.height);
+                            if (!f.damage[i].empty()) f.changed_regions |= 1u << i;
+                        }
                         while (!stopped && !send(ipc, Type::Frame, latest_seq, encode(f))) { pollfd p{ipc, POLLOUT, 0}; ::poll(&p, 1, 100); }
                         leases[slot] = latest_seq; rendered_seq = latest_seq; last_slot = slot;
                     }

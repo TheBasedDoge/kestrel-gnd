@@ -1,4 +1,5 @@
 #include "hud_protocol.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstring>
@@ -140,16 +141,40 @@ HudData decode_data(const std::vector<uint8_t>& bytes) {
     }
     r.end(); return data;
 }
+Rect unite(const Rect& a, const Rect& b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    const uint32_t x = std::min(a.x, b.x), y = std::min(a.y, b.y);
+    return {x, y, std::max(a.x + a.width, b.x + b.width) - x, std::max(a.y + a.height, b.y + b.height) - y};
+}
+Rect changed_area(const uint8_t* a, const uint8_t* b, uint32_t width, uint32_t height) {
+    const size_t stride = size_t(width) * 4;
+    uint32_t top = height, bottom = 0, left = width, right = 0;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* p = a + y * stride; const uint8_t* q = b + y * stride;
+        if (!std::memcmp(p, q, stride)) continue;
+        top = std::min(top, y); bottom = y;
+        uint32_t x0 = 0, x1 = width - 1;
+        while (x0 < left && !std::memcmp(p + x0 * 4, q + x0 * 4, 4)) ++x0;
+        while (x1 > right && x1 > x0 && !std::memcmp(p + x1 * 4, q + x1 * 4, 4)) --x1;
+        left = std::min(left, x0); right = std::max(right, x1);
+    }
+    if (top == height) return {};
+    return {left, top, right - left + 1, bottom - top + 1};
+}
 std::vector<uint8_t> encode(const Frame& frame) {
     if (frame.slot > 1) throw std::runtime_error("Invalid HUD frame slot");
-    Writer w; w.u(frame.slot, 4); w.u(frame.render_us, 8); w.u(frame.cache_bytes, 8); w.u(frame.rasters, 8); w.u(frame.changed_regions, 4); return w.out;
+    Writer w; w.u(frame.slot, 4); w.u(frame.render_us, 8); w.u(frame.cache_bytes, 8); w.u(frame.rasters, 8); w.u(frame.changed_regions, 4);
+    for (const auto& d : frame.damage) { w.u(d.x, 4); w.u(d.y, 4); w.u(d.width, 4); w.u(d.height, 4); }
+    return w.out;
 }
 Frame decode_frame(const std::vector<uint8_t>& bytes) {
     Reader r{bytes}; Frame f; f.slot = uint32_t(r.u(4)); f.render_us = r.u(8); f.cache_bytes = r.u(8); f.rasters = r.u(8); f.changed_regions = uint32_t(r.u(4));
+    for (auto& d : f.damage) { d.x = uint32_t(r.u(4)); d.y = uint32_t(r.u(4)); d.width = uint32_t(r.u(4)); d.height = uint32_t(r.u(4)); }
     r.end(); if (f.slot > 1) throw std::runtime_error("Invalid HUD frame slot"); return f;
 }
 bool send(int socket, Type type, uint64_t sequence, const std::vector<uint8_t>& payload, int fd) {
-    Writer w; w.u(magic, 4); w.u(5, 2); w.u(uint16_t(type), 2); w.u(sequence, 8);
+    Writer w; w.u(magic, 4); w.u(6, 2); w.u(uint16_t(type), 2); w.u(sequence, 8);
     w.out.insert(w.out.end(), payload.begin(), payload.end());
     if (w.out.size() > max_packet) throw std::runtime_error("Oversized HUD packet");
     iovec io{w.out.data(), w.out.size()}; msghdr msg{}; msg.msg_iov = &io; msg.msg_iovlen = 1;
@@ -184,7 +209,7 @@ bool receive(int socket, Packet& packet) {
     }
     if (!fds.empty()) packet.fd = fds[0];
     packet.payload.assign(buffer, buffer + n); Reader r{packet.payload};
-    if (r.u(4) != magic || r.u(2) != 5) throw std::runtime_error("Unsupported HUD protocol");
+    if (r.u(4) != magic || r.u(2) != 6) throw std::runtime_error("Unsupported HUD protocol");
     const auto type = r.u(2); if (type < 1 || type > 5) throw std::runtime_error("Invalid HUD message type");
     packet.type = Type(type); packet.sequence = r.u(8);
     packet.payload.erase(packet.payload.begin(), packet.payload.begin() + r.at); return true;

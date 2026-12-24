@@ -30,6 +30,7 @@ public:
     const lv_image_dsc_t* image(size_t) const override { return nullptr; }
     uint64_t revision() const override { return 0; }
     uint32_t changed_regions() const override { return 0; }
+    kestrel_ui::hud_ipc::Rect damage(size_t) const override { return {}; }
     size_t cache_bytes() const override { return 0; }
     uint64_t rasters() const override { return 0; }
 private:

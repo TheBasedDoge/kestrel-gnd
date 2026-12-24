@@ -15,6 +15,11 @@ public:
     void render(const HudData& data, HudBuffer& buffer, uint32_t slot) override;
     size_t cache_bytes() const override { return text_.cached_bytes(); }
     uint64_t rasters() const override { return text_.rasterizations(); }
+    uint32_t reused_regions() const override { return reused_; }
+    // data as this View draws it: what it leaves out (the metrics are the
+    // Vector HUD's alone) cleared, each track's level as its blocks show it.
+    // Two that come out the same are the same picture.
+    static HudData drawn(HudData data);
 private:
     struct Asset {
         std::vector<uint8_t> pixels;
@@ -26,6 +31,15 @@ private:
     hud_ipc::Layout layout_;
     PerspectiveText text_;
     HudData data_;
+    // As VectorHud: a region whose inputs are those of the frame before is
+    // copied from it, not drawn again.
+    std::array<std::vector<uint8_t>, 3> signatures_;
+    const HudBuffer* last_buffer_ = nullptr;
+    int previous_slot_ = -1;
+    uint32_t reused_ = 0;
+    std::vector<uint8_t> signature(size_t region) const;
+    static constexpr int kUpperBlocks = 20;
+    static constexpr int lower_blocks(bool left) { return left ? 20 : 7; }
     lv_obj_t* screen_ = nullptr;
     std::array<lv_obj_t*, 3> objects_{};
     static void draw_event(lv_event_t* event);

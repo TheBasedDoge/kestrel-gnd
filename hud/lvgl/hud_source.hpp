@@ -16,6 +16,8 @@ public:
     virtual const lv_image_dsc_t* image(size_t region) const = 0;
     virtual uint64_t revision() const = 0;
     virtual uint32_t changed_regions() const = 0;
+    // The changed pixels' bounds within a changed region, since the last update().
+    virtual hud_ipc::Rect damage(size_t region) const = 0;
     virtual size_t cache_bytes() const = 0;
     virtual uint64_t rasters() const = 0;
 };
@@ -30,6 +32,7 @@ public:
     const lv_image_dsc_t* image(size_t region) const override;
     uint64_t revision() const override;
     uint32_t changed_regions() const override;
+    hud_ipc::Rect damage(size_t region) const override;
     size_t cache_bytes() const override;
     uint64_t rasters() const override;
 private:
@@ -44,6 +47,7 @@ public:
     const lv_image_dsc_t* image(size_t region) const override;
     uint64_t revision() const override;
     uint32_t changed_regions() const override;
+    hud_ipc::Rect damage(size_t region) const override;
     size_t cache_bytes() const override;
     uint64_t rasters() const override;
     int pid() const;

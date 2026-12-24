@@ -1,5 +1,6 @@
 #pragma once
 #include "hud_data.hpp"
+#include <array>
 #include <vector>
 #include <cstddef>
 
@@ -31,10 +32,23 @@ struct Packet {
     Packet(const Packet&) = delete;
     Packet& operator=(const Packet&) = delete;
 };
+// A rectangle within a region, its pixels.
+struct Rect {
+    uint32_t x = 0, y = 0, width = 0, height = 0;
+    bool empty() const { return !width || !height; }
+    bool operator==(const Rect& b) const { return x == b.x && y == b.y && width == b.width && height == b.height; }
+};
+Rect unite(const Rect& a, const Rect& b);
+// Where two width x height ARGB8888 images differ: the bounds of every pixel
+// that does (empty: none).
+Rect changed_area(const uint8_t* a, const uint8_t* b, uint32_t width, uint32_t height);
 struct Frame {
     uint32_t slot = 0;
     uint64_t render_us = 0, cache_bytes = 0, rasters = 0;
     uint32_t changed_regions = 0;
+    // Each changed region's changed pixels, against the frame before: only
+    // they need drawing again.
+    std::array<Rect, max_regions> damage{};
 };
 std::vector<uint8_t> encode(const Layout& layout);
 Layout decode_layout(const std::vector<uint8_t>& bytes);

@@ -1,6 +1,7 @@
 #include "hud_source.hpp"
 #include "hud_view.hpp"
 #include "clock.hpp"
+#include <array>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
@@ -35,31 +36,39 @@ struct InlineHud::Impl {
     uint64_t revision = 0;
     uint32_t slot = 0;
     uint32_t changed = 0;
+    std::array<hud_ipc::Rect, hud_ipc::max_regions> damage{};
     Impl(int w, int h, const std::string& assets, HudStyle style) : view(make_hud_renderer(style, w, h, assets)), buffer(view->layout()) {}
     ~Impl() { drop_images(images); }
 };
 InlineHud::InlineHud(int w, int h, const std::string& assets, HudStyle style) : impl_(std::make_unique<Impl>(w, h, assets, style)) {}
 InlineHud::~InlineHud() = default;
 void InlineHud::update(const HudData& data, uint64_t) {
-    impl_->changed = 0;
+    impl_->changed = 0; impl_->damage = {};
     auto wire = hud_ipc::encode(data); if (wire == impl_->previous) return;
     const uint32_t old_slot = impl_->slot;
     drop_images(impl_->images); impl_->slot = 1 - impl_->slot;
     impl_->view->render(data, impl_->buffer, impl_->slot); images_for(impl_->images, impl_->buffer, impl_->slot);
-    for (size_t i = 0; i < impl_->view->layout().regions.size(); ++i)
-        if (impl_->previous.empty() || std::memcmp(impl_->buffer.region(old_slot, i), impl_->buffer.region(impl_->slot, i), impl_->view->layout().regions[i].bytes()))
-            impl_->changed |= 1u << i;
+    for (size_t i = 0; i < impl_->view->layout().regions.size(); ++i) {
+        const auto& r = impl_->view->layout().regions[i];
+        auto& d = impl_->damage[i];
+        d = impl_->previous.empty() ? hud_ipc::Rect{0, 0, r.width, r.height}
+            : hud_ipc::changed_area(impl_->buffer.region(old_slot, i), impl_->buffer.region(impl_->slot, i), r.width, r.height);
+        if (!d.empty()) impl_->changed |= 1u << i;
+    }
     impl_->previous = std::move(wire); ++impl_->revision;
 }
 const hud_ipc::Layout& InlineHud::layout() const { return impl_->view->layout(); }
 const lv_image_dsc_t* InlineHud::image(size_t i) const { return i < impl_->images.size() ? &impl_->images[i] : nullptr; }
 uint64_t InlineHud::revision() const { return impl_->revision; }
 uint32_t InlineHud::changed_regions() const { return impl_->changed; }
+hud_ipc::Rect InlineHud::damage(size_t i) const { return i < impl_->damage.size() ? impl_->damage[i] : hud_ipc::Rect{}; }
 size_t InlineHud::cache_bytes() const { return impl_->view->cache_bytes(); }
 uint64_t InlineHud::rasters() const { return impl_->view->rasters(); }
 
 struct HudClient::Impl {
     int width, height, socket = -1;
+    // kestrel-hud, or kestrel-hud-vector: what each draws from (update()).
+    const bool canopy;
     pid_t child = -1;
     std::string assets, executable;
     hud_ipc::Layout layout;
@@ -72,13 +81,15 @@ struct HudClient::Impl {
     int front = -1;
     bool setup = false;
     uint32_t changed = 0;
+    std::array<hud_ipc::Rect, hud_ipc::max_regions> damage{};
     hud_ipc::Frame stats;
     // Renderers asked to end and not yet reaped. stop() never waits for one:
     // a renderer stuck in the kernel (D state, under memory pressure) cannot
     // exit until it leaves it, and a wait here would hold the UI as long.
     struct Dying { pid_t pid; uint64_t since; bool killed; };
     std::vector<Dying> dying;
-    Impl(int w, int h, std::string a, std::string e) : width(w), height(h), assets(std::move(a)), executable(std::move(e)) { start(); }
+    static bool ends_in_vector(const std::string& e) { return e.size() >= 7 && !e.compare(e.size() - 7, 7, "-vector"); }
+    Impl(int w, int h, std::string a, std::string e) : width(w), height(h), canopy(!ends_in_vector(e)), assets(std::move(a)), executable(std::move(e)) { start(); }
     ~Impl() {
         stop();
         // At exit, a short wait; whatever is left is init's to reap.
@@ -159,6 +170,13 @@ struct HudClient::Impl {
             if (!p.sequence || p.sequence > sent || p.sequence <= accepted || int(f.slot) == front)
                 throw std::runtime_error("Invalid HUD frame sequence/lease");
             if (f.changed_regions >> layout.regions.size()) throw std::runtime_error("Invalid HUD damage mask");
+            for (size_t i = 0; i < f.damage.size(); ++i) {
+                const auto& d = f.damage[i];
+                const bool changed_here = f.changed_regions >> i & 1u;
+                if (d.empty() == changed_here || (changed_here && (uint64_t(d.x) + d.width > layout.regions[i].width ||
+                                                                   uint64_t(d.y) + d.height > layout.regions[i].height)))
+                    throw std::runtime_error("Invalid HUD damage");
+            }
             // update() runs only between completed synchronous UI refreshes.
             // The old front buffer cannot be released while draw tasks use it.
             drop_images(images);
@@ -166,6 +184,7 @@ struct HudClient::Impl {
             front = int(f.slot); accepted = p.sequence; stats = f;
             images_for(images, *buffer, f.slot); ++revision; ++frames;
             changed |= f.changed_regions;
+            for (size_t i = 0; i < damage.size(); ++i) damage[i] = hud_ipc::unite(damage[i], f.damage[i]);
         } else throw std::runtime_error("Unexpected HUD renderer message");
         progress_at = now;
     }
@@ -175,7 +194,7 @@ HudClient::HudClient(int w, int h, const std::string& assets, const std::string&
 HudClient::~HudClient() = default;
 void HudClient::update(const HudData& data, uint64_t now) {
     auto& s = *impl_;
-    s.changed = 0;
+    s.changed = 0; s.damage = {};
     s.reap(now);
     if (s.socket < 0) {
         if (now < s.retry_at) return;
@@ -196,7 +215,11 @@ void HudClient::update(const HudData& data, uint64_t now) {
             s.releases.erase(s.releases.begin() + i);
         }
         if (s.setup) {
-            auto wire = hud_ipc::encode(data);
+            // The canopy is sent what it draws. All of the readings, it drew
+            // the same picture again for each altitude, current and voltage
+            // sample: ~15 a second in flight, at ~30 ms each on an AR9311
+            // (gehee, 12-19).
+            auto wire = hud_ipc::encode(s.canopy ? HudView::drawn(data) : data);
             if (wire != s.last_sent) {
                 const uint64_t seq = s.sequence + 1;
                 if (hud_ipc::send(s.socket, hud_ipc::Type::Data, seq, wire)) {
@@ -216,6 +239,7 @@ const hud_ipc::Layout& HudClient::layout() const { return impl_->layout; }
 const lv_image_dsc_t* HudClient::image(size_t i) const { return i < impl_->images.size() ? &impl_->images[i] : nullptr; }
 uint64_t HudClient::revision() const { return impl_->revision; }
 uint32_t HudClient::changed_regions() const { return impl_->changed; }
+hud_ipc::Rect HudClient::damage(size_t i) const { return i < impl_->damage.size() ? impl_->damage[i] : hud_ipc::Rect{}; }
 size_t HudClient::cache_bytes() const { return impl_->stats.cache_bytes; }
 uint64_t HudClient::rasters() const { return impl_->stats.rasters; }
 int HudClient::pid() const { return int(impl_->child); }
