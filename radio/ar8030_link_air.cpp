@@ -1859,11 +1859,17 @@ void Ar8030Link::send_caps() {
     // (request 0x0c5a0036). Our radio keeps both until changed; sent again at
     // every link-up all the same. Every 2 s until all are taken (SET 22 waits
     // for the link); -95 (a radio without the request) counts as taken.
-    // Bandwidth AUTO / steady off / Auto Bandwidth off: nothing sent at
-    // link-up, the radio runs on its own config (the P1 config ships bw_auto
-    // off, VRX Pro's on -- off here must not turn VRX Pro's off); chosen from
-    // the menu, sent once (40 MHz, steady off, bw_auto off) to lift what was
-    // set before. The MCS cap goes at every link-up, AUTO too.
+    // Steady off / Auto Bandwidth off: nothing sent at link-up, the radio
+    // runs on its own config (the P1 config ships bw_auto off, VRX Pro's on --
+    // off here must not turn VRX Pro's off); chosen from the menu, sent once
+    // to lift what was set before. The MCS cap and the width go at every
+    // link-up, AUTO too.
+    // Bandwidth AUTO is the widest, 40 MHz, as choosing it from the menu has
+    // always sent. A radio with automatic width on picks below that cap from
+    // the signal; one without (the P1 grounds, the Ascent VRX) starts every
+    // link at 5 MHz and widens only when told, so with nothing sent at link-up
+    // AUTO left it there - a few Mbit/s until the row was chosen again, and
+    // again after the next start.
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     const uint64_t t = now_ms();
     const unsigned req = caps_req_.load();   // before the caps are read: one changed after it goes again
@@ -1874,7 +1880,7 @@ void Ar8030Link::send_caps() {
             const bool live = (req & 1) != 0;
             const int mhz = link_fallback_eff_max_bw();
             int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1, rc_bwa = 1, rc_rtx = 1;   // 1: not sent
-            if (mhz > 0 || live) {
+            {
                 const uint8_t gear = mhz == 0 || mhz >= 40 ? 5 : mhz >= 20 ? 4 : mhz >= 10 ? 3 : 2;
                 bb_set_bandwidth_t p;
                 memset(&p, 0, sizeof(p));
