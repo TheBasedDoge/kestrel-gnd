@@ -138,6 +138,37 @@ int main(int argc,char** argv) {
         check(failures==1 && reason=="CARD FULL","Shared writer reports one failure to the recorder");
         check(writer.write(0,b,sizeof(b))!=0,"Failed writer rejects further data");close(fd);
     }
+    // The file is what the muxer wrote, byte for byte, however its writes are
+    // joined: a fragment per sample (its moof, mdat header and data), pictures
+    // over a chunk, and headers gone back over, with a queue that never fills,
+    // one that does and one smaller than any write.
+    for(const size_t queue:{size_t(64)<<20,size_t(100000),size_t(1024)}) {
+        const std::string path=std::string(dir)+"/writes.bin";
+        const int fd=open(path.c_str(),O_CREAT|O_TRUNC|O_RDWR,0644);check(fd>=0,"Open the writer's file");
+        std::vector<uint8_t> want;uint32_t seed=7;
+        auto rnd=[&](uint32_t n) {seed=seed*1103515245u+12345u;return (seed>>16)%n;};
+        {
+            DvrWriter writer(fd,queue);
+            auto put=[&](size_t at,size_t size) {
+                std::vector<uint8_t> b(size);for(auto& x:b)x=uint8_t(rnd(256));
+                if(want.size()<at+size)want.resize(at+size);
+                std::copy(b.begin(),b.end(),want.begin()+at);
+                check(writer.write(int64_t(at),b.data(),size)==0,"Queue a write");
+            };
+            put(0,40);
+            for(int i=0;i<1500;++i) {
+                put(want.size(),80+rnd(40));put(want.size(),8);
+                put(want.size(),i%200==0?300000+rnd(100000):rnd(9000));
+                if(i%37==0) {const size_t at=rnd(uint32_t(want.size()-64));put(at,1+rnd(64));}
+                if(i%400==399)put(want.size()-20,500);   // over the end: part again, part new
+            }
+            check(writer.finish(),"The writes reach the file");
+        }
+        std::vector<uint8_t> got(want.size()+1);
+        check(pread(fd,got.data(),got.size(),0)==ssize_t(want.size()),"The file is as long as what was written");
+        got.pop_back();check(got==want,"The file is byte for byte what was written");
+        close(fd);std::filesystem::remove(path);
+    }
     {
         const auto storage=std::filesystem::path(dir)/"cleanup";
         std::filesystem::create_directory(storage);

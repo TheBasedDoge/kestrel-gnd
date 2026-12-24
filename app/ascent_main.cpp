@@ -1801,7 +1801,9 @@ int main(int argc, char **argv) {
     // The receiver has 137 MB and no swap: with REC on at 1080p gehee's
     // SteadyDigital had 5 MB left, and read this program's own code again from
     // flash ~15 times a second (12-18) - in whichever thread ran into it.
-    mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+    const bool blocks_returned = mallopt(M_MMAP_THRESHOLD, 256 * 1024) == 1;
+#else
+    const bool blocks_returned = false;
 #endif
     try {
         const uint64_t boot_start_us = kestrel_ui::monotonic_us();
@@ -1812,6 +1814,7 @@ int main(int argc, char **argv) {
             puts(kestrel_ui::send_control(o.control, o.command).c_str()); return 0;
         }
         setvbuf(stdout,nullptr,_IOLBF,0);
+        if (!blocks_returned) printf("memory: malloc's mmap threshold could not be set - large blocks may stay held once freed\n");
         if (!o.trace_dir.empty()) ltrace::start(o.trace_dir);
         signal(SIGINT, signal_handler); signal(SIGTERM, signal_handler); signal(SIGUSR1, signal_handler);
         Settings settings;
