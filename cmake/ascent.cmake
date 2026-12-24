@@ -98,6 +98,11 @@ function(kestrel_gate_tests)
         target_link_libraries(sky_modes_test PRIVATE pthread)
         add_test(NAME sky_modes_test COMMAND sky_modes_test)
     endif()
+    if(NOT TARGET start_code_test)
+        add_executable(start_code_test tools/test/start_code_test.cpp)
+        target_include_directories(start_code_test PRIVATE ${PROJECT_SOURCE_DIR})
+        add_test(NAME start_code_test COMMAND start_code_test)
+    endif()
     # Run104 R-L7: the evidence channel's own test belongs in the
     # gate, not only the legacy path. Explicit sources, as there.
     if(NOT TARGET sd_log_test)
