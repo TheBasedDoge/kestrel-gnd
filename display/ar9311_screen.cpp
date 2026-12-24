@@ -15,6 +15,7 @@
 #include "display/air_lsq.hpp"
 #include "display/capture_fit.hpp"
 #include "display/tear_fallback.hpp"
+#include "base/bus.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
 #include <array>
@@ -297,7 +298,12 @@ class Ar9311Screen final : public PlaneScreen {
     uint32_t mode_ = 0;
     bool active_ = false;
     std::atomic<bool> *stop_;
-    mutable std::mutex mutex_;
+    // Priority-inheriting, this and the three below: the screen (FIFO 30) and
+    // the strips thread (20) share them with the menu thread, an ordinary one
+    // that takes them several times a turn. Preempted inside one, it kept a
+    // picture waiting until the other ordinary threads (a recording, the HUD)
+    // had had their share.
+    mutable bus::StdPiMutex mutex_;
     VideoStats video_stats_;
     uint64_t stats_start_ = 0, stats_frames_ = 0;
     std::vector<float> latency_samples_;
@@ -415,7 +421,7 @@ class Ar9311Screen final : public PlaneScreen {
     // TEAR front mode only, beam target dial -6..+8 ms in 1 ms
     // steps (display/tear_fallback.hpp point 3).
     std::atomic<int> phase_target_ms_{0};
-    mutable std::mutex phase_status_mu_; std::string phase_status_;
+    mutable bus::StdPiMutex phase_status_mu_; std::string phase_status_;
     display::BandingDetector banding_; std::string banding_state_="off";
     // Pipeline config change pending (run 39): menu thread stores
     // the toggle code (1 video mode, 2 Codec Clock, 3 Strips,
@@ -438,7 +444,7 @@ class Ar9311Screen final : public PlaneScreen {
                          unsigned n=0; };
     StripTiming strip_timing_[4];
     display::SpanDistribution span_dist_;
-    std::mutex span_dist_mu_;
+    bus::StdPiMutex span_dist_mu_;
     // Run99 rejected-by-reason: span samples censored split by
     // sentinel / eta-not-after-decode / eta-beyond-refresh.
     std::atomic<unsigned> span_cens_sentinel_{0}, span_cens_order_{0},
@@ -521,7 +527,7 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<int>& late_mode_pending_ = late_pending_.pending;
     std::atomic<double> late_offset_us_{0};
     display::LateTarget late_target_;
-    std::mutex late_mu_;  // menu arm vs run-thread tick (run96)
+    bus::StdPiMutex late_mu_;  // menu arm vs run-thread tick (run96)
     uint64_t late_last_judged_us_ = 0;
     unsigned skew_steps_seen_ = 0;    // jump segmentation trigger
     unsigned aged_pics_win_ = 0;

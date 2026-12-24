@@ -1,5 +1,7 @@
 #pragma once
 
+#include "base/bus.hpp"
+
 #include <string>
 #include <map>
 #include <mutex>
@@ -114,7 +116,7 @@ private:
 
     std::map<std::string, std::string> _settings;
     std::string _filename;
-    std::mutex _mutex;
+    bus::StdPiMutex _mutex;   // real-time threads read settings too
 
     // Background writer. _gen counts changes, _saved_gen is the last one on
     // disk; _due is when the pending write goes. _write_mutex keeps the saver

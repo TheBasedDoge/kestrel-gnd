@@ -943,7 +943,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // failed their check.
         void feed_fc(const uint8_t *buf, int n);
         std::vector<uint8_t> fc_rx_;
-        std::mutex fc_rx_mu_;
+        bus::StdPiMutex fc_rx_mu_;
         unsigned long long fc_bad_frames_ = 0;
         void drain_msp_socket();      // FC MSP passthrough -> OSD DisplayPort
         void apply_bandwidth();       // must run after the link is up (see .cpp)
@@ -997,7 +997,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool ranging_ok = false;
         int  ranging_tries = 0;
         std::vector<std::pair<int,int>> pending_rf;
-        std::mutex pending_mtx;
+        bus::StdPiMutex pending_mtx;   // the menu parks, the radio thread takes
         std::vector<std::pair<int,int>> pending_settings;
         void report_link_status();  // one-shot link state log
         int  current_rx_mcs();      // link MCS right now, -1 if unavailable

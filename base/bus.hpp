@@ -89,6 +89,21 @@ public:
 private:
     pthread_mutex_t m_;
 };
+// The same for a lock whose guards name std::mutex, or that a
+// std::condition_variable waits with: it is one, set up anew with the
+// attribute. Only the declaration changes. Where the kernel has no such
+// futexes it is an ordinary std::mutex.
+class StdPiMutex : public std::mutex {
+public:
+    StdPiMutex() {
+        pthread_mutexattr_t a;
+        pthread_mutexattr_init(&a);
+        pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+        pthread_mutex_destroy(native_handle());
+        if (pthread_mutex_init(native_handle(), &a) != 0) pthread_mutex_init(native_handle(), nullptr);
+        pthread_mutexattr_destroy(&a);
+    }
+};
 
 // ---- Topic ------------------------------------------------------------------
 // The value is kept as atomic words so the overlapping copy is not a data race

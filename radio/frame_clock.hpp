@@ -41,6 +41,7 @@
 // from the first step and through any change of the frame (exact()). Before
 // the edge is found (each search, after a link forms or a frame changes) the
 // stamps alone set it, to the request's round trip (stamps_only()).
+#include "base/bus.hpp"
 #include "radio/frame_edge.h"
 
 #include <algorithm>
@@ -648,7 +649,7 @@ private:
     std::atomic<unsigned> linkups_{0};   // false -> true of linked_
     std::atomic<int64_t> shift_{0};
     std::atomic<unsigned> count_gen_{0}, shifts_taken_{0};
-    std::mutex mu_;
+    bus::StdPiMutex mu_;                  // ap_us(): the radio thread, every slice; the loop is an ordinary thread
     bool valid_ = false, air_known_ = false, air_said_ = false, recount_ = false, following_ = false;
     double Tm_ = 1, air_Tt_ = 0, air_phi_ = 0;
     double radio_Tt_ = 0;                 // our radio's frame by its last frame info (us), 0: none
