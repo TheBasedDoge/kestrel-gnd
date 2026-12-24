@@ -1007,7 +1007,7 @@ static void test_rotation_count_survives_floor_fail(const std::string &dir) {
     const int r = in_child_rc([&]() -> int {
         silence_stdout();
         sd_log::testing::set_sync_ms(200);
-        sd_log::testing::set_min_free(1u << 30);   // floor refuses
+        sd_log::testing::set_min_free(SIZE_MAX);   // floor refuses, whatever is free
         sd_log::init(dir);
         sd_log::set_enabled(true);
         if (sd_log::writing()) return 2;
