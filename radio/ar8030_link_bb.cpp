@@ -82,7 +82,7 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         // under one lock, or an event landing between that check and the
         // poll's store was overwritten by the older reading - up to the
         // poll's 5 s on ar_libre.
-        std::lock_guard<std::mutex> g(link_state_mtx_);
+        std::lock_guard<bus::PiMutex> g(link_state_mtx_);
         link_events_.fetch_add(1);
         link_state_.store(p[1]);
         frame_clock_.set_linked(p[1] == 2);

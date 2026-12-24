@@ -692,6 +692,7 @@ void Ar8030Link::run() {
                         // and pictures stamped before the last one seen would
                         // all be taken as from the past.
                         live_cap_valid_ = false;
+                        max_hseq_valid_ = false;   // ...and its picture counter, as below
                         hdr_stale_      = false;
                         frame_clock_.forget_air();
                         // The link came up while connect_bb()'s handshake was
