@@ -5,6 +5,24 @@
 #include <cstdio>
 #include <stdexcept>
 
+// The HUD as it is, and one that is not there when told so.
+class Hud final : public kestrel_ui::HudSource {
+public:
+    explicit Hud(const char* assets) : hud_(1920, 1080, assets) {}
+    void update(const kestrel_ui::HudData& d, uint64_t now) override { hud_.update(d, now); }
+    const kestrel_ui::hud_ipc::Layout& layout() const override { return hud_.layout(); }
+    const lv_image_dsc_t* image(size_t i) const override { return hud_.image(i); }
+    uint64_t revision() const override { return hud_.revision(); }
+    uint32_t changed_regions() const override { return hud_.changed_regions(); }
+    kestrel_ui::hud_ipc::Rect damage(size_t i) const override { return hud_.damage(i); }
+    size_t cache_bytes() const override { return hud_.cache_bytes(); }
+    uint64_t rasters() const override { return hud_.rasters(); }
+    bool dark() const override { return is_dark; }
+    bool is_dark = false;
+private:
+    kestrel_ui::InlineHud hud_;
+};
+
 int main(int argc, char** argv) {
     try {
         if (argc != 2) throw std::runtime_error("Usage: kestrel-ui-render-tests GENERATED_1080P_ASSETS");
@@ -13,7 +31,8 @@ int main(int argc, char** argv) {
             kestrel_ui::Display display(1920, 1080, "");
             kestrel_ui::Model model;
             kestrel_ui::Controller controller(model);
-            kestrel_ui::View view(controller, 1920, 1080, argv[1]);
+            Hud hud(argv[1]);
+            kestrel_ui::View view(controller, 1920, 1080, argv[1], &hud);
             uint64_t now = 1000000;
             for (int frame = 0; frame < 240; ++frame) {
                 now += 40000;
@@ -109,6 +128,59 @@ int main(int argc, char** argv) {
                 }
                 // Link-loss animation may still be running independently.
             }
+            // No HUD: said over the picture with the menu closed, for as long as it
+            // is so; with it open; and over the idle artwork.
+            auto notice_drawn = [&](bool dark) {
+                hud.is_dark = false;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                const auto without = display.pixels();
+                hud.is_dark = dark;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+                size_t n = 0;
+                for (size_t i = size_t(1080 * 0.09) * 1920; i < size_t(1080 * 0.21) * 1920; ++i) n += display.pixels()[i] != without[i];
+                hud.is_dark = false;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+                if (display.pixels() != without) throw std::runtime_error("The missing HUD's notice stayed");
+                return n;
+            };
+            for (const bool open : {false, true}) for (const bool linked : {true, false}) {
+                const bool was_open = model.menu_open, was_connected = model.backend.vrx.connected;
+                model.menu_open = open; model.backend.vrx.connected = linked;
+                for (int i = 0; i < 30; ++i) {              // (the menu's blade comes to rest)
+                    now += 40000; model.backend.vrx.stamp_us = now; model.backend.flight.stamp_us = now;
+                    controller.tick(now); view.update(now); lv_tick_inc(40); lv_refr_now(display.lv_display());
+                }
+                if (notice_drawn(true) < 3000) throw std::runtime_error("The missing HUD was not said");
+                if (notice_drawn(false)) throw std::runtime_error("A HUD that is there was said to be missing");
+                model.menu_open = was_open; model.backend.vrx.connected = was_connected;
+            }
+            // In flight, the menu closed: a reading repaints its own pixels and
+            // no others, and the screen is what a complete redraw makes it -
+            // the HUD still, moved by the camera, and held off its place: moving
+            // it repaints the whole of both its bounds, over any mistake in a
+            // reading's own.
+            enum { Still, Moving, HeldOff };
+            for (int hud : {Still, Moving, HeldOff}) {
+                model.menu_open = false; model.stage = kestrel_ui::MenuStage::Pick; model.dynamic = hud != Still;
+                for (int i = 0; i < 48; ++i) {
+                    now += 20000;
+                    auto& t = model.backend.vrx; auto& flight = model.backend.flight;
+                    t.stamp_us = flight.stamp_us = now; ++model.backend.flight_version;
+                    if (i % 3 == 0) { flight.cell_v = 4.1f - i * .013f; flight.amps = float(i * 7 % 90); }
+                    if (i % 5 == 0) flight.speed_kmh = float(i * 11 % 140);
+                    if (i % 7 == 0) flight.timer_s = i;
+                    if (i % 11 == 0) t.cpu_temperature_x100 = 5000 + i * 100;
+                    model.backend.hud_dx = hud == Moving ? .002f * float(i % 9) : hud == HeldOff ? .05f : 0;
+                    model.backend.hud_dy = hud == Moving ? .001f * float(i % 7) : hud == HeldOff ? .03f : 0;
+                    controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                    check_incremental();
+                    if (hud == HeldOff && (view.hud_offset()[0] < 10 || view.hud_offset()[1] > -10))
+                        throw std::runtime_error("The HUD is not held off its place");
+                }
+            }
+            model.dynamic = 0; model.backend.hud_dx = model.backend.hud_dy = 0;
             // A high-rate MSP feed must not rebuild a large SERIAL snapshot at
             // every packet. Passive values are sampled; keys remain immediate.
             model.menu_open = true; model.side = 1; model.tab = 7; model.stage = kestrel_ui::MenuStage::Browse;

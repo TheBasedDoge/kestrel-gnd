@@ -19,6 +19,7 @@ public:
     size_t text_cache_bytes() const { return text_.cached_bytes() + hud_->cache_bytes(); }
     uint64_t text_rasterizations() const { return text_.rasterizations() + hud_->rasters(); }
     bool animating() const { return animating_; }
+    std::array<int, 2> hud_offset() const { return motion_offset_; }   // the camera's, in pixels
     uint64_t menu_snapshots() const { return menu_snapshot_count_; }
     bool betaflight_available() const { return bf_atlas_.available(); }
 private:
@@ -97,6 +98,10 @@ private:
     uint64_t menu_snapshot_count_ = 0;
     uint64_t menu_snapshot_checked_us_ = 0;
     uint64_t last_tick_ = 0;
+    // No HUD, said over whatever is shown: the menu open or not, until there is one.
+    lv_obj_t* notice_ = nullptr;
+    bool old_dark_ = false;
+    void draw_notice(lv_layer_t* layer);
     lv_obj_t* channel_ = nullptr;
     lv_obj_t* clock_ = nullptr;
     // The idle status word ("Ready" / live binding state) over the idle artwork.

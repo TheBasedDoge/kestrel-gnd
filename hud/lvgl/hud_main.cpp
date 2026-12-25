@@ -16,17 +16,28 @@ void stop(int) { stopped = 1; }
 }
 int main(int argc, char** argv) {
     try {
-        int ipc = -1, width = 0, height = 0; std::string assets;
+        int ipc = -1, width = 0, height = 0; std::string assets, style_asked;
         for (int i = 1; i < argc; ++i) {
             const std::string key = argv[i]; if (++i == argc) throw std::runtime_error("Missing HUD option");
             if (key == "--ipc-fd") ipc = std::stoi(argv[i]);
             else if (key == "--width") width = std::stoi(argv[i]);
             else if (key == "--height") height = std::stoi(argv[i]);
             else if (key == "--assets") assets = argv[i];
+            else if (key == "--style") style_asked = argv[i];
             else throw std::runtime_error("Unknown HUD option");
         }
         if (ipc < 0 || width < 640 || width > 4096 || height < 360 || height > 2160 || assets.empty())
             throw std::runtime_error("Invalid HUD setup arguments");
+        #ifdef KESTREL_VECTOR_HUD
+        constexpr auto style = kestrel_ui::HudStyle::Vector;
+        #else
+        constexpr auto style = kestrel_ui::HudStyle::Canopy;
+        #endif
+        // What it is sent depends on the style (HudClient::update()): one built
+        // for the other would draw empty gauges.
+        if (style_asked != kestrel_ui::hud_style_name(style))
+            throw std::runtime_error(std::string("THIS IS THE ") + kestrel_ui::hud_style_name(style) + " HUD, ASKED TO DRAW THE " +
+                                     (style_asked.empty() ? "(unnamed)" : style_asked) + " ONE");
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         struct sigaction action{}; action.sa_handler = stop; sigemptyset(&action.sa_mask);
         sigaction(SIGTERM, &action, nullptr); sigaction(SIGINT, &action, nullptr);
@@ -38,11 +49,6 @@ int main(int argc, char** argv) {
             if (!display) throw std::runtime_error("Cannot create HUD render context");
             lv_display_set_color_format(display, LV_COLOR_FORMAT_ARGB8888);
             {
-                #ifdef KESTREL_VECTOR_HUD
-                constexpr auto style = kestrel_ui::HudStyle::Vector;
-                #else
-                constexpr auto style = kestrel_ui::HudStyle::Canopy;
-                #endif
                 auto renderer = kestrel_ui::make_hud_renderer(style, width, height, assets);
                 auto& view = *renderer;
                 using namespace kestrel_ui::hud_ipc;
@@ -73,9 +79,13 @@ int main(int argc, char** argv) {
                         const uint64_t started = kestrel_ui::monotonic_us();
                         view.render(*latest, *buffer, uint32_t(slot));
                         Frame f{uint32_t(slot), kestrel_ui::monotonic_us() - started, view.cache_bytes(), view.rasters()};
-                        for (size_t i = 0; i < view.layout().regions.size(); ++i)
-                            if (last_slot < 0 || std::memcmp(buffer->region(uint32_t(last_slot), i), buffer->region(uint32_t(slot), i), view.layout().regions[i].bytes()))
-                                f.changed_regions |= 1u << i;
+                        for (size_t i = 0; i < view.layout().regions.size(); ++i) {
+                            const auto& r = view.layout().regions[i];
+                            f.damage[i] = last_slot < 0 ? Rect{0, 0, r.width, r.height}
+                                : (view.reused_regions() >> i & 1u) ? Rect{}
+                                : changed_area(buffer->region(uint32_t(last_slot), i), buffer->region(uint32_t(slot), i), r.width, r.height);
+                            if (!f.damage[i].empty()) f.changed_regions |= 1u << i;
+                        }
                         while (!stopped && !send(ipc, Type::Frame, latest_seq, encode(f))) { pollfd p{ipc, POLLOUT, 0}; ::poll(&p, 1, 100); }
                         leases[slot] = latest_seq; rendered_seq = latest_seq; last_slot = slot;
                     }

@@ -987,7 +987,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // until the UI has finished drawing them.
         const auto hud_executable=std::filesystem::read_symlink("/proc/self/exe").parent_path() /
             (o.vector ? "kestrel-hud-vector" : "kestrel-hud");
-        kestrel_ui::HudClient hud(screen_w,screen_h,o.assets,hud_executable.string());
+        kestrel_ui::HudClient hud(screen_w,screen_h,o.assets,hud_executable.string(),
+            o.vector ? kestrel_ui::HudStyle::Vector : kestrel_ui::HudStyle::Canopy);
         kestrel_ui::View view(controller, screen_w, screen_h, o.assets, &hud);
         model.backend.bf_available=view.betaflight_available();
         uint32_t bf_version=~uint32_t(0);
@@ -1005,6 +1006,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         bool was_browsing=false; int recording_listed=0;
         int previous_bind = gnd::BIND_IDLE;
         std::string recording_error,telemetry_error,thumbnail_session,unsupported_video,held_notice;
+        bool hud_dark = false;
         // How a format (which restarted us) went, said once the screen is up.
         // Not held for a disarmed flight controller as held_notice is: after
         // a format there is often none linked, and it would never be said.
@@ -1697,6 +1699,11 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             const auto render_start = kestrel_ui::monotonic_us();
             view.update(ui_now);
             model.hud_pid=hud.pid();model.hud_restarts=hud.restarts();
+            // (Said over the picture for as long as it is so: View::draw_notice().)
+            if (hud.dark() != hud_dark) {
+                hud_dark = hud.dark();
+                if (hud_dark) panel->beep(platform::PanelTone::Failure);
+            }
             const auto presented = display.presentations;
             lv_timer_handler();
             // LVGL pauses its refresh timer until something is invalidated.

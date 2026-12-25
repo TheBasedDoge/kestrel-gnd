@@ -48,14 +48,56 @@ HudView::~HudView() { if (screen_) lv_obj_delete(screen_); }
 void HudView::render(const HudData& data, HudBuffer& buffer, uint32_t slot) {
     if (data.theme < 0 || data.theme >= hud_theme_count() || !(buffer.layout() == layout_))
         throw std::runtime_error("Invalid HUD theme or renderer buffer layout");
-    data_ = data; text_.begin_frame();text_.set_scale(data.text_scale/10.0f);
+    data_ = drawn(data); text_.begin_frame();text_.set_scale(data.text_scale/10.0f);
+    if (last_buffer_ != &buffer) { previous_slot_ = -1; last_buffer_ = &buffer; }
+    reused_ = 0;
     for (size_t i = 0; i < objects_.size(); ++i) {
+        auto key = signature(i);
+        if (previous_slot_ >= 0 && key == signatures_[i]) {
+            if (uint32_t(previous_slot_) != slot)
+                std::memcpy(buffer.region(slot, i), buffer.region(uint32_t(previous_slot_), i), layout_.regions[i].bytes());
+            reused_ |= 1u << i;
+            continue;
+        }
         const auto& r = layout_.regions[i]; lv_draw_buf_t draw{};
         if (lv_draw_buf_init(&draw, r.width, r.height, LV_COLOR_FORMAT_ARGB8888, r.width * 4,
                              buffer.region(slot, i), r.bytes()) != LV_RESULT_OK ||
             lv_snapshot_take_to_draw_buf(objects_[i], LV_COLOR_FORMAT_ARGB8888, &draw) != LV_RESULT_OK)
             throw std::runtime_error("HUD region rendering failed");
+        signatures_[i] = std::move(key);
     }
+    previous_slot_ = int(slot);
+}
+HudData HudView::drawn(HudData data) {
+    data.metrics.clear(); data.simulated = false;
+    if (!data.show_status) data.status.clear();
+    // The blocks track() lights. A reading that moves within one, as CELL and
+    // SAG do with every voltage sample, changes no pixel. (Not a level the
+    // protocol refuses: it still does.)
+    auto lit = [](float level, int blocks) {
+        return level >= 0 && level <= 1 ? float(int(level * blocks + 0.5f)) / float(blocks) : level;
+    };
+    for (size_t side = 0; side < data.panels.size(); ++side) {
+        auto& p = data.panels[side];
+        if (!p.visible) { p = {}; continue; }
+        if (!data.details) {
+            for (auto* row : {&p.detail1, &p.detail1_tail, &p.detail2, &p.detail2_tail}) row->clear();
+            p.detail1_quiet = false; p.detail1_alert = p.detail2_alert = p.supply_alert = 0;
+        }
+        p.upper_level = lit(p.upper_level, kUpperBlocks);
+        p.lower_level = lit(p.lower_level, lower_blocks(side == 0));
+    }
+    return data;
+}
+// What a region draws from (draw_event): a blade its panel, the status line
+// its words, all of them the theme, the text's scale and the switch.
+std::vector<uint8_t> HudView::signature(size_t region) const {
+    HudData relevant;
+    relevant.enabled = data_.enabled; relevant.theme = data_.theme; relevant.text_scale = data_.text_scale;
+    relevant.show_status = region == 2 && data_.show_status;
+    if (relevant.show_status) relevant.status = data_.status;
+    if (region < 2) { relevant.details = data_.details; relevant.panels[region] = data_.panels[region]; }
+    return hud_ipc::encode(relevant);
 }
 void HudView::draw_event(lv_event_t* event) {
     auto* self = static_cast<HudView*>(lv_event_get_user_data(event));
@@ -168,8 +210,8 @@ void HudView::panel(lv_layer_t* layer, bool left) {
     const float start = 14 + label_width + 12;
     text_.panel(layer, p.upper_label, left, 14, 527, canopy::kTextLabel, !left, th.text, content);
     text_.panel(layer, p.lower_label, left, 14, 537, canopy::kTextLabel, !left, th.accent, content);
-    track(layer, left, start, 271, 525, 9, 20, p.upper_level, th.data, content, p.block);
-    track(layer, left, start, 271, 534, 4, left ? 20 : 7, p.lower_level, alert_color(p.lower_alert, th.accent), content, p.block);
+    track(layer, left, start, 271, 525, 9, kUpperBlocks, p.upper_level, th.data, content, p.block);
+    track(layer, left, start, 271, 534, 4, lower_blocks(left), p.lower_level, alert_color(p.lower_alert, th.accent), content, p.block);
     if (!p.state.empty()) text_.panel(layer, p.state, left, state_x, 456 + canopy::kTextState / frame.U / 2,
         canopy::kTextState, !left, left && p.armed ? th.accent : th.quiet, left ? content * p.state_opacity : p.state_opacity);
     if (!data_.details) return;
