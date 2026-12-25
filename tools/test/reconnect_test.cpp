@@ -61,6 +61,7 @@ void peer(uint8_t a, uint8_t b, uint8_t c, uint8_t d) {
 struct Goggles {
     std::string dir, log;
     Settings settings;
+    bus::Waker fc_wake;
     std::unique_ptr<radio::Model> model;
     std::unique_ptr<Ar8030Link> link;
     std::atomic<bool> stop{false};
@@ -85,9 +86,10 @@ struct Goggles {
             fake_bb.rx.clear();
             fake_bb.on_command = nullptr;
             fake_bb.on_video = nullptr;
+            fake_bb.on_status = nullptr;
         }
         fake_bb.state = 0; fake_bb.unit = 0; fake_bb.opens = 0; fake_bb.kestrel = true; fake_bb.says = true;
-        fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.found = false;
+        fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.big_until = 0; fake_bb.found = false; fake_bb.acks = true; fake_bb.no_ack = -1;
         peer(0xA1, 0xB2, 0xC3, 0xD4);
         settings.load(dir + "/settings");
         settings.set(radio::setting::ar8030_last_peer, (int)0xA1B2C3D4u);
@@ -105,6 +107,7 @@ struct Goggles {
         c.replay_stock_rf = 0;
         c.strips = 4;
         ar8030_load_policy(c, settings, 40);
+        model->fc().watch(&fc_wake);
         link = std::make_unique<Ar8030Link>(*model, c, settings, codec, std::make_shared<NoVideo>(), &stop);
         link->set_strips([](std::function<void(std::shared_ptr<DecodedUnit>)>, std::atomic<bool>*) { return std::unique_ptr<Vdec>(); },
                          [] { return std::unique_ptr<hal::StripJoiner>(); });
@@ -270,6 +273,13 @@ void kestrel_first(Goggles& g) {
     // reads the control socket too).
     check(within(15, [] { return fake_bb.sent(-1, FakeBb::ms() - 1200).empty(); }), "all of it said and done");
     fake_bb.says = false;
+    for (air::FcChunk c; g.model->fc().take(c);) {}
+}
+// The flight controller's words, as its reader gets them.
+std::string fc_words(Goggles& g) {
+    std::string s;
+    for (air::FcChunk c; g.model->fc().take(c);) s.append((const char*)c.b, c.n);
+    return s;
 }
 void stock_now(Goggles& g, int unit, uint64_t at) {
     check(within(12, [&] { return whole_handshake(unit, at); }), "the stock unit's handshake");
@@ -300,8 +310,76 @@ void last_words_read_slowly() {
     fake_bb.slow_ms = 10;                                  // 40 of them: 0.4 s
     const uint64_t at = FakeBb::ms();
     fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+    fake_bb.no_ack = sky::CMD_SET_SAT;                     // (an ack of it from here on is the other one's)
     check(within(3, [&] { return g.said("THE OLD LINK'S control IS NOT ALL OUT"); }), "said loudly");
+    check(within(5, [&] { return g.said("LINKED TO 11:22:33:44"); }), "the stock unit is read");
+    g.model->camera().set(air::CameraField::SAT, 3);       // sent while the old one's acks still come out
     stock_now(g, 2, at);
+    check(within(5, [&] { return !fake_bb.sent(sky::CMD_SET_SAT, at).empty(); }), "it is asked for a setting");
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    char ack[64];
+    snprintf(ack, sizeof ack, "sky ack cmd=0x%02X", sky::CMD_SET_SAT);
+    check(!g.said(ack), "and the old one's ack is not taken for its");
+    check(fc_words(g).find("OLDFC") == std::string::npos, "nor the old one's flight controller for its");
+}
+
+// ...and more of it than its queue can hold: the flush ends, and says so.
+void last_words_without_end() {
+    Goggles g(true);
+    kestrel_first(g);
+    fake_bb.big_until = FakeBb::ms() + 4000;
+    fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+    check(within(4, [&] { return g.said("THE OLD LINK'S video: STOPPED AT 2097152 bytes"); }), "said loudly");
+}
+
+// The link goes from one unit to the other, and no event says so, between the end of
+// the connect's handshake and the first time the link's state is asked for: what the
+// first said meanwhile is kept for the link being taken up, and is not the second's.
+void other_unit_before_the_first_poll() {
+    Goggles g(true);
+    own_settings(g, "sky_A1B2C3D4", 9, 500);
+    // The first one's pictures come meanwhile: what it runs is learnt from them.
+    auto n = std::make_shared<std::atomic<int>>(0);
+    fake_bb.on_command = [n](const FakeBb::Command&) {
+        if (++*n == 2) fake_bb.link(2);
+        if (*n > 4 && *n < 10) fake_bb.to_goggles(3, FakeBb::header(true, (uint16_t)(50 + *n)));
+    };
+    auto after = std::make_shared<std::atomic<int>>(0);
+    fake_bb.on_status = [after] {
+        if (fake_bb.state != 2 || fake_bb.sent(sky::CMD_SET_CONFIG).size() < 2) return;
+        if (fake_bb.sent(-1).back().seq != 9 && !*after) return;
+        if (++*after != 2) return;                          // the first is the handshake's own last look
+        fake_bb.says = false;
+        fake_bb.events_on = false;
+        fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+    };
+    g.start();
+    check(within(12, [&] { return *after >= 2; }), "the switch");
+    const uint64_t at = FakeBb::ms() - 200;
+    check(g.said("handshake went over a live link") && g.said("the air unit is kestrel-air"), "after the first one's handshake");
+    stock_now(g, 2, at);
+    check(fc_words(g).find("OLDFC") == std::string::npos, "nor given the other's flight controller");
+}
+
+// A stock unit goes and a kestrel-air comes, with no event, and speaks before its name
+// is looked at: the stock one's record stays.
+void kestrel_after_stock_and_no_event() {
+    Goggles g(false);
+    fake_bb.kestrel = false;
+    g.start();
+    check(within(10, [] { return fake_bb.sent(-1).size() >= 10; }), "a start");
+    fake_bb.link(2);
+    check(within(8, [] { return whole_handshake(1); }), "the stock unit");
+    check(within(15, [] { return fake_bb.sent(-1, FakeBb::ms() - 1200).empty(); }), "all of it said and done");
+    fake_bb.events_on = false;
+    fake_bb.link(0);
+    fake_bb.kestrel = true;
+    peer(0x11, 0x22, 0x33, 0x44);
+    fake_bb.link(2);
+    for (int i = 0; i < 5; i++) fake_bb.to_goggles(3, FakeBb::header(true, (uint16_t)(100 + i)));
+    check(within(3, [&] { return g.link->air_is_kestrel(); }), "it is heard");
+    check(within(12, [&] { return g.runs("sky_11223344") == 0x100; }), "it gets its own record");
+    check(g.runs("sky_A1B2C3D4") == 0, "and not the other's");
 }
 
 // A bandwidth change re-forms the link: the same unit keeps everything, video and
@@ -515,9 +593,12 @@ void heard_before_it_is_named() {
 void said_during_the_connect() {
     Goggles g(false);
     auto n = std::make_shared<std::atomic<int>>(0);
+    // The first look at the link's state after the handshake takes a while: the run
+    // loop goes round before it, not knowing whether there is a link.
+    fake_bb.on_status = [n] { if (*n >= 10) std::this_thread::sleep_for(std::chrono::milliseconds(400)); };
     fake_bb.on_command = [n](const FakeBb::Command&) {
         if (++*n == 2) fake_bb.link(2);
-        if (*n != 8) return;
+        if (*n != 8) return;                                // once, and never again
         const std::string board = "board=472\n";
         fake_bb.to_goggles(2, sky::Proto().build(0x50, (const uint8_t*)board.data(), board.size()));
     };
@@ -597,6 +678,9 @@ int main(int argc, char** argv) {
         {"unnamed, one paired", unnamed_and_one_paired},
         {"unnamed, two paired", unnamed_and_two_paired}, {"the last words of the unit before", last_words},
         {"last words under live video", last_words_under_live_video}, {"last words read slowly", last_words_read_slowly},
+        {"last words without end", last_words_without_end},
+        {"another unit before the first poll", other_unit_before_the_first_poll},
+        {"kestrel-air after stock and no event", kestrel_after_stock_and_no_event},
         {"another unit in a bandwidth change", other_unit_in_a_bandwidth_change}, {"another unit in one unseen", other_unit_in_one_unseen},
         {"another unit and no event", other_unit_and_no_event},
         {"another unit in a handshake and no event", other_unit_in_a_handshake_and_no_event},

@@ -57,6 +57,7 @@ void Ar8030Link::forget_air_unit() {
     air_kestrel_    = false;
     air_feat_       = 0;
     air_stock_hdrs_ = 0;
+    unit_epoch_++;
     model_.update_unit([](air::UnitState &a) { a.stock = false; });
     air_prj.store(0);           // its type, which the power is fitted to
     model_.update_air_radio([](air::RadioState& r) { r.prj = 0; });
@@ -573,13 +574,15 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
 // unit interleaves unsolicited telemetry here, so we skip anything else.
 int Ar8030Link::read_sky_ack(uint8_t want_cmd, int timeout_ms) {
     if (ctrl_sockfd < 0) return -1;
+    const unsigned asked = unit_epoch_;
     uint8_t buf[512];
     for (int waited = 0; waited < timeout_ms; waited += 50) {
         if (*should_stop) return -1;
         int n = bb_socket_read(ctrl_sockfd, buf, sizeof(buf), 50);
         if (n <= 0) continue;   // -1 is a plain timeout, not an error
-        if (drop_unseen()) return -1;   // the link went down: no answer of the unit asked
+        if (drop_unseen() || unit_epoch_ != asked) return -1;   // no answer of the unit asked
         on_ctrl_bytes(buf, n);     // the air's reports, MSP, an awaited ack: not lost here
+        if (!unit_read()) continue;
         // Frames can be batched in one read; walk every FE A5 boundary.
         for (int i = 0; i + 12 <= n; i++) {
             if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
@@ -605,8 +608,9 @@ void Ar8030Link::on_ctrl_bytes(const uint8_t *buf, int n) {
     if (drop_unseen()) return;          // the last link's, or not to be told from it: flush_link() is next
     ctrl_bytes += (unsigned long long)n;
     last_ctrl_ms = now_ms();            // the air unit is talking to us
-    if (unit_read()) scan_air_status(buf, n);
-    if (sky_ack_.field >= 0) {
+    if (!unit_read()) return;           // nobody's: no report, no ack, no flight controller
+    scan_air_status(buf, n);
+    if (sky_ack_.field >= 0 && sky_ack_.epoch == unit_epoch_) {   // (asked of this unit, on this link)
         // Frames can be batched in one read; walk every FE A5 boundary.
         for (int i = 0; i + 12 <= n; i++) {
             if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
@@ -932,14 +936,16 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
 // Wait for an ack of want_cmd, draining video meanwhile.
 // Returns the ack status (0 = accepted, >0 = refused), or -1 on timeout.
 int Ar8030Link::wait_sky_status(uint8_t want_cmd, int timeout_ms) {
+    const unsigned asked = unit_epoch_;
     uint8_t buf[512];
     for (int waited = 0; waited < timeout_ms; waited += 20) {
         if (*should_stop) return -1;
         drain_video_socket();
         int n = bb_socket_read(ctrl_sockfd, buf, sizeof(buf), 20);
         if (n <= 0) continue;
-        if (drop_unseen()) return -1;   // the link went down: no answer of the unit asked
+        if (drop_unseen() || unit_epoch_ != asked) return -1;   // no answer of the unit asked
         on_ctrl_bytes(buf, n);     // the air's reports, MSP, an awaited ack: not lost here
+        if (!unit_read()) continue;
         for (int i = 0; i + 12 <= n; i++) {
             if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
             unsigned len = ((buf[i + 4] | (buf[i + 5] << 8)) >> 4) + 11;
@@ -977,8 +983,10 @@ void Ar8030Link::apply_pending_settings() {
     // each and were given up (flight 2026-11-01, after every battery change);
     // the handshake at link-up carries the stored settings anyway.
     // Nor to a link the run loop has not taken up yet: which unit is on it is
-    // read there (identify_peer), and what is queued is the last one's.
-    if (!link_settled()) return;
+    // read there (identify_peer), and what is queued is the last one's - nor
+    // while the old link's words are still coming out: an ack among them would
+    // be taken for this one's.
+    if (!link_settled() || !unit_read()) return;
     if (sky_ack_.field >= 0) {
         if (now_ms() < sky_ack_.until_ms) return;
         if (sky_ack_.sends < kSkySends) {
@@ -1243,6 +1251,7 @@ void Ar8030Link::apply_pending_settings() {
             sky_ack_.cmd = cmd;
             sky_ack_.until_ms = now_ms() + kSkyAckMs;
             sky_ack_.sends = sent_before + 1;
+            sky_ack_.epoch = unit_epoch_;
             sky_ack_.list = std::move(list);
             return;                      // the next once this one's ack is in
         }
@@ -1867,7 +1876,14 @@ void Ar8030Link::refit_air_power() {
 // identify_peer() has read it.
 void Ar8030Link::save_unit_record() {
     if (!unit_read() || sky_cfg_key.empty() || unit_key(linked_peer_.load()) != sky_cfg_key) return;
-    auto keep = [&](const auto& s, int v) { if (settings_.get(s) != v) settings_.set(s, v); };
+    // Asked of the radio once more where it would change: a unit switched since
+    // it was read, with no event, has said this and not the one on record.
+    int still = -1;
+    auto keep = [&](const auto& s, int v) {
+        if (settings_.get(s) == v) return;
+        if (still < 0) still = !replay_path.empty() || hs_unit_still_on();
+        if (still) settings_.set(s, v);
+    };
     if (air_ver_seen_) keep(radio::setting::air_features(sky_cfg_key), air_kestrel_ ? 0x100 | air_feat_ : 0);
     if (air_strips_max_ > 0) keep(radio::setting::air_strips(sky_cfg_key), air_strips_max_.load());
     if (air_prj.load() > 0) keep(radio::setting::air_prj(sky_cfg_key), air_prj.load());

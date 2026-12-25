@@ -673,6 +673,14 @@ void Ar8030Link::identify_peer() {
     const unsigned downs = link_downs_.load();
     const bool again = unit_read();          // on this link already
     if (!unit_on_link(&key, p)) return;      // no link (yet): the key stays the guess it was
+    if (again && key != sky_cfg_key) {
+        // Another one than was read on this link before, and no drop was seen: what
+        // was learnt since, and what is still queued, is not this one's.
+        printf("ar8030: ANOTHER UNIT THAN WAS READ ON THIS LINK (%s, was %s) - what is queued is thrown away\n",
+               key.empty() ? "not named" : key.c_str(), sky_cfg_key.empty() ? "not named" : sky_cfg_key.c_str());
+        flush_link();
+        forget_air_unit();
+    }
     unit_known_ = true;
     unit_downs_ = downs;
     if (key.empty()) {
