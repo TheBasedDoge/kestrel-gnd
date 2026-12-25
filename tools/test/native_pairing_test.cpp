@@ -41,9 +41,9 @@ int main() {
         check((radio::stock_peer_order(stock, 0xE6A4739Au, 0)==radio::Peers{b,a,c}));
         check((radio::stock_peer_order(stock, 0x0A0B0C0Du, 0)==radio::Peers{a,b,c}));
         check((radio::stock_peer_order(stock, 0xE6A4739Au, 4)==radio::Peers{c}));
-        check((radio::stock_peer_order(stock, 0, 1)==radio::Peers{a,b,c}));   // index 1 is invalid
-        check((radio::stock_peer_order(stock, 0, 9)==radio::Peers{a,b,c}));
-        check((radio::stock_peer_order(stock, 0xE6A4739Au, -1)==radio::Peers{a,b,c}));
+        check(radio::stock_peer_order(stock, 0, 1).empty());   // index 1 is invalid: none, not any
+        check(radio::stock_peer_order(stock, 0, 9).empty());
+        check(radio::stock_peer_order(stock, 0xE6A4739Au, -1).empty());
         check(radio::stock_peer_order({ff}, 0, 0).empty());
         radio::Peers many;   // stock keeps up to 100: none cut
         for (uint8_t i=1;i<=20;i++) many.push_back({0x20,0,0,i});

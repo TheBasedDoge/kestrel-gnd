@@ -124,10 +124,11 @@ inline Peers stock_peer_order(const Peers& stock, unsigned last, int ap_index) {
     std::optional<Peer> first;
     if (ap_index != 0) {
         // Its index in stock's list as given, repeats and all (bb_mac_addr_N);
-        // one out of range (or negative) names none: the whole list, stock's
-        // first (load_stock_peers says so).
+        // one out of range (or negative) names none, and then none is linked
+        // with: one unit was asked for, not any (load_stock_peers says so).
         if (ap_index > 0 && (size_t)ap_index < stock.size() && valid_peer(stock[(size_t)ap_index]))
             return {stock[(size_t)ap_index]};
+        return {};
     } else if (last) {
         for (const auto& q : list)
             if ((((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) | ((unsigned)q[2] << 8) | q[3]) == last) first = q;

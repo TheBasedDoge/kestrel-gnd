@@ -83,15 +83,26 @@ int main() {
     try {
         check(within(10, [] { return !fake_bb.sent(-1).empty(); }), "the link starts");
 
-        // A kestrel-air: SHORT is asked, and what the radio then runs is said.
+        // A kestrel-air, and nothing picked: the standard frame, stock's.
         fake_bb.link(2);
-        check(within(12, [] { return fake_bb.asked(kSetFrame, 2) > 0; }), "SET 16 = 2 with replay_stock_rf 0");
-        check(within(5, [&] { return said("radio frame measured: 4650.88 us, SHORT as asked"); }), "the frame measured, as asked");
+        check(within(12, [&] { return said("radio frame measured: 5633.92 us, STANDARD as asked"); }), "STANDARD is the default");
+        check(fake_bb.asked(kSetFrame, 2) == 0, "SHORT is not asked for");
+
+        // SHORT, picked: asked, kept, asked again at the next link-up, and what
+        // the radio then runs is said.
+        model.radio().set_frame(2);
+        check(within(5, [] { return fake_bb.asked(kSetFrame, 2) > 0; }), "SHORT from the menu");
+        check(within(3, [&] { return settings.get(radio::setting::ar8030_frame_mode) == 2; }), "and kept");
+        check(within(5, [&] { return said("radio frame measured: 4650.88 us, SHORT as asked"); }), "and measured");
+        fake_bb.link(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        const uint64_t again = FakeBb::ms();
+        fake_bb.link(2);
+        check(within(12, [&] { return fake_bb.asked(kSetFrame, 2, again) > 0; }), "SET 16 = 2 at a link-up, with replay_stock_rf 0");
 
         // From the menu, STANDARD and back.
         model.radio().set_frame(0);
-        check(within(5, [] { return fake_bb.asked(kSetFrame, 0) > 0; }), "STANDARD from the menu");
-        check(within(5, [&] { return said("radio frame measured: 5633.92 us, STANDARD as asked"); }), "and measured");
+        check(within(5, [&] { return fake_bb.asked(kSetFrame, 0, again) > 0; }), "STANDARD from the menu");
         // The radio says yes and stays where it is.
         fake_bb.frame_moves = false;
         model.radio().set_frame(2);
@@ -106,11 +117,9 @@ int main() {
         // Down and up again before the loop looks, and it is a stock unit now,
         // which has not said so yet: the kestrel-air's class does not hold for it.
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-        fake_bb.kestrel = false;
         fake_bb.says = false;
         const uint64_t swap = FakeBb::ms();
-        fake_bb.link(0);
-        fake_bb.link(2);
+        fake_bb.last_words_then(false, {0xA1, 0xB2, 0xC3, 0xD4});   // the kestrel-air's still queued as the link goes
         std::this_thread::sleep_for(std::chrono::milliseconds(6000));
         check(fake_bb.asked(kSetFrame, 2, swap) == 0, "a unit that has not said what it is gets no frame asked");
         fake_bb.says = true;

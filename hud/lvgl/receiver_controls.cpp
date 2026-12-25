@@ -278,7 +278,7 @@ void ReceiverControls::update(BackendState& state, uint64_t now) {
     for(int i=0;i<12;++i) mcs.push_back({i,"MCS "+std::to_string(i)});
     choice("max_mcs",g.max_mcs,true,g.radio_fw==1,mcs,"Requires Open8030.");
     choice("link_profile",g.link_profile,true,g.radio_fw==1,{{0,"LOW LATENCY"},{1,"BALANCED"},{2,"QUALITY"}},"Requires Open8030.");
-    choice("radio_frame",g.frame_mode==0?0:2,true,true,{{2,"SHORT"},{0,"STANDARD"}});
+    choice("radio_frame",g.frame_mode==0?0:2,true,true,{{0,"STANDARD"},{2,"SHORT"}});
     auto& fw=controls_["radio_firmware"]; fw.known=true; fw.text=g.radio_fw?"OPEN8030":"STOCK";
     fw.reason="Native SDIO firmware is supplied by fpvOS; live firmware replacement is not supported.";
     auto& bind=controls_["bind"]; bind.known=true; bind.enabled=state.service.connected; bind.action=true;

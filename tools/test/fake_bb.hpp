@@ -34,6 +34,8 @@ struct FakeBb {
     std::vector<Command> commands;                             // every one written, heard or not
     // Called for each command written, before its ack, no lock held.
     std::function<void(const Command&)> on_command;
+    // Called as a read of the video is about to give one, no lock held.
+    std::function<void()> on_video;
 
     std::atomic<int>  state{0};          // 0 not linked, 1 connecting, 2 linked
     std::atomic<int>  unit{0};           // which air unit is on the link: counts link-ups
@@ -45,6 +47,7 @@ struct FakeBb {
     std::atomic<bool> frame_moves{true}; // a SET 16 changes it
     std::atomic<int>  frame_rc{0};       // what a SET 16 answers
     std::atomic<int>  opens{0};          // bring-ups
+    std::atomic<bool> held{false};       // nothing is read while it is: what comes in queues
     uint64_t said_ms = 0;                // its version message, last
     uint8_t peer[4] = {0xA1, 0xB2, 0xC3, 0xD4};
 
@@ -65,7 +68,7 @@ struct FakeBb {
         {
             std::lock_guard<std::mutex> g(m);
             if (to == 2) { unit++; frame = 0; said_ms = 0; }
-            else rx[2].clear();
+            // (What is queued stays: the library keeps it for the reader.)
             memcpy(p + 4, peer, 4);
             if (events.count(BB_EVENT_LINK_STATE)) cb = events[BB_EVENT_LINK_STATE];
         }
@@ -77,6 +80,35 @@ struct FakeBb {
         if (kestrel) { v[0] = 'K'; v[1] = 'A'; v[2] = 1; v[3] = 0; }
         else { v[0] = 0x12; v[1] = 0x34; }
         return sky::Proto().build(0x04, v, sizeof v);
+    }
+    // One picture's header (docs/protocol.md) with nothing behind it: kestrel-air's
+    // with its tag, else stock's.
+    static std::vector<uint8_t> header(bool ka, uint16_t pic, uint8_t feat = 0) {
+        std::vector<uint8_t> p(4 + 42, 0);
+        p[3] = 1;
+        uint8_t* h = p.data() + 4;
+        h[0] = 0x80; h[9] = 60; h[12] = (uint8_t)pic; h[13] = (uint8_t)(pic >> 8);
+        h[14] = 0x80; h[15] = 0x07; h[16] = 0x38; h[17] = 0x04;
+        const uint32_t cap = 16667u * pic;
+        for (int i = 0; i < 4; i++) h[18 + i] = (uint8_t)(cap >> (8 * i));
+        if (ka) { h[10] = 1; h[11] = feat; h[33] = 0x4B; }
+        for (int i = 2; i < 42; i++) h[1] = (uint8_t)(h[1] + h[i]);
+        return p;
+    }
+    // The link goes to another unit while a kestrel-air's last words - its version,
+    // its pictures' tags - are still queued for the goggles.
+    void last_words_then(bool ka, const uint8_t (&who)[4]) {
+        held = true;
+        kestrel = true;
+        for (int i = 0; i < 40; i++) {
+            to_goggles(2, version());
+            to_goggles(3, header(true, (uint16_t)(100 + i)));
+        }
+        link(0);
+        kestrel = ka;
+        { std::lock_guard<std::mutex> g(m); memcpy(peer, who, 4); }
+        link(2);
+        held = false;
     }
     int asked(uint32_t code, int first, uint64_t since = 0) {
         std::lock_guard<std::mutex> g(m);
@@ -163,9 +195,11 @@ struct FakeBb {
     int read(int port, void* b, uint32_t n, int wait_ms) {
         std::unique_lock<std::mutex> g(m);
         auto& q = rx[port];
+        if (held) { cv.wait_for(g, std::chrono::milliseconds(std::min(wait_ms, 5))); return -1; }
         if (port == 2 && state == 2 && says && ms() - said_ms >= 500) { said_ms = ms(); q.push_back(version()); }
         cv.wait_for(g, std::chrono::milliseconds(wait_ms), [&] { return !q.empty(); });
         if (q.empty()) return -1;
+        if (port == 3 && on_video) { g.unlock(); on_video(); g.lock(); }
         std::vector<uint8_t> f = std::move(q.front());
         q.pop_front();
         const uint32_t k = std::min<uint32_t>(n, (uint32_t)f.size());

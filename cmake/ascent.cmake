@@ -93,6 +93,45 @@ function(kestrel_gate_tests)
         target_link_libraries(model_test PRIVATE pthread)
         add_test(NAME model_test COMMAND model_test)
     endif()
+    # The whole radio link on a stand-in for ar_libre's library
+    # (tools/test/fake_bb.hpp): which unit is on it, and what it is sent.
+    # Explicit sources as above - the library, DRM and the panel are not
+    # reached.
+    set(_radio_link radio/ar8030_link.cpp radio/ar8030_link_bb.cpp
+        radio/ar8030_link_bind.cpp radio/ar8030_link_air.cpp
+        radio/ar8030_link_rf.cpp radio/ar8030_link_stats.cpp
+        radio/ar8030_link_video.cpp radio/bb_watchdog.cpp
+        radio/bb_sdk_shim.cpp radio/ar8030_sky.cpp radio/model.cpp
+        radio/air_imu.cpp radio/streams.cpp radio/video_out.cpp
+        radio/strip_video.cpp region/zones.cpp region/zones_data.cpp
+        region/fpv_rules.cpp utils/Queue.cpp utils/Msg.cpp
+        base/settings.cpp base/shell.cpp base/frame_log.cpp
+        base/video_pool.cpp base/scheduling_helper.cpp base/prof.cpp
+        base/sd_log.cpp base/air_log.cpp base/ltrace.cpp base/restart.cpp
+        base/frame_mode.cpp hal/wifi_ap.cpp)
+    if(NOT TARGET reconnect_test)
+        add_executable(reconnect_test tools/test/reconnect_test.cpp
+            ${_radio_link})
+        target_include_directories(reconnect_test PRIVATE
+            ${PROJECT_SOURCE_DIR} ${PROJECT_BINARY_DIR})
+        target_link_libraries(reconnect_test PRIVATE pthread dl)
+        add_test(NAME reconnect COMMAND reconnect_test)
+    endif()
+    if(NOT TARGET radio_frame_test)
+        add_executable(radio_frame_test tools/test/radio_frame_test.cpp
+            ${_radio_link})
+        target_include_directories(radio_frame_test PRIVATE
+            ${PROJECT_SOURCE_DIR} ${PROJECT_BINARY_DIR})
+        target_link_libraries(radio_frame_test PRIVATE pthread dl)
+        add_test(NAME radio_frame COMMAND radio_frame_test)
+    endif()
+    if(NOT TARGET native_pairing_test)
+        add_executable(native_pairing_test tools/test/native_pairing_test.cpp
+            base/settings.cpp)
+        target_include_directories(native_pairing_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(native_pairing_test PRIVATE pthread)
+        add_test(NAME native_pairing COMMAND native_pairing_test)
+    endif()
     if(NOT TARGET dvr_mode_test)
         add_executable(dvr_mode_test tools/test/dvr_mode_test.cpp)
         target_include_directories(dvr_mode_test PRIVATE ${PROJECT_SOURCE_DIR})
@@ -213,12 +252,12 @@ if(KESTREL_TESTS)
     target_link_libraries(ar8030_policy_test PRIVATE kg_base)
     add_test(NAME ar8030_policy COMMAND ar8030_policy_test)
     # The whole radio link on a stand-in for ar_libre's library (fake_bb.hpp).
-    add_executable(radio_frame_test tools/test/radio_frame_test.cpp radio/bb_sdk_shim.cpp)
-    target_link_libraries(radio_frame_test PRIVATE kg_radio)
-    add_test(NAME radio_frame COMMAND radio_frame_test)
     add_executable(reconnect_test tools/test/reconnect_test.cpp radio/bb_sdk_shim.cpp)
     target_link_libraries(reconnect_test PRIVATE kg_radio)
     add_test(NAME reconnect COMMAND reconnect_test)
+    add_executable(radio_frame_test tools/test/radio_frame_test.cpp radio/bb_sdk_shim.cpp)
+    target_link_libraries(radio_frame_test PRIVATE kg_radio)
+    add_test(NAME radio_frame COMMAND radio_frame_test)
     add_executable(native_pairing_test tools/test/native_pairing_test.cpp)
     target_link_libraries(native_pairing_test PRIVATE kg_base)
     add_test(NAME native_pairing COMMAND native_pairing_test)

@@ -113,7 +113,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         void remember_peer(const uint8_t mac[4]);   // to the front, saved
         void load_stock_peers(unsigned first, int index);   // the VRX Pro's: stock's list
         void drop_unit_settings();   // everything still queued for the unit before
-        bool linked_is(const std::string& key);   // the unit on the link now is this key's
+        bool unit_on_link(std::string* key, uint8_t* mac = nullptr);   // which paired unit is on the link now
+        bool paired_unit(const uint8_t* mac);
+        bool unit_unnamed_ = false;          // linked to one the radio does not name
+        unsigned polled_peer_seen_ = 0;
+        std::atomic<unsigned> polled_peer_{0};   // who the stats thread's last look at the link found
         void try_next_peer(uint64_t now, int link_state);
         radio::Model& model_;            // what it learns goes to its model, which takes its commands
         Settings& settings_;             // the settings file: each air unit's own, the last peer
@@ -221,8 +225,18 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // The air unit's project number (TLV 0x11: 4 Lite, 6 RC, 7 Lite+), 0 until
         // it reports; picks the power levels it is offered (ar_pwr_offered).
         std::atomic<int> air_prj{0};
+        void save_unit_record();     // what it said of itself, under its own name only
+        void say_not_kept();
+        static std::string unit_key(unsigned mac);   // the settings key of a unit
+        static std::string unit_key(const uint8_t* mac) { return unit_key((unsigned)mac[0] << 24 | (unsigned)mac[1] << 16 | (unsigned)mac[2] << 8 | mac[3]); }
         void clear_air_info();       // the radio thread's
         void forget_air_unit();      // ...with what the unit is: nothing of it holds for the next one
+        void flush_link();           // what the link that went down still has queued, and half read
+        bool link_flushed_ = false;  // done since the last link-up
+        void drop_stream();          // the video stream's half-read packet, its place kept
+        // Down since the run loop last looked: who is on the link now is not read
+        // yet, and what still comes in may be the last one's.
+        bool drop_unseen() const { return link_downs_.load() != link_downs_seen_; }
         std::atomic<bool> air_info_clear_{false};   // the link went down: clear_air_info on the radio thread
         // A setting the radio loads with (its firmware, a stock radio's
         // bandwidth cap) changed: saved now, then the radio and kestrel-gnd
@@ -635,7 +649,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         unsigned link_downs_seen_ = 0;
         // Up, and taken up by the run loop: its unit is read. Up and not that,
         // it may be another unit than the menu's requests were made for.
-        bool link_settled() const { return link_state_.load() == 2 && last_link_state == 2 && link_downs_.load() == link_downs_seen_; }
+        bool link_settled() const { return link_state_.load() == 2 && last_link_state == 2 && !drop_unseen(); }
         // For the timed reopens (radio::reopen_due).
         uint64_t opened_ms_ = 0;               // connect_bb() done
         uint64_t bind_seen_ms_ = 0;            // last a bind window open: its time does not count
@@ -1104,6 +1118,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // What the air unit announced; false/0 for the stock air app and until
         // its version message has arrived (every few seconds after link-up).
         bool    air_is_kestrel() const { return air_kestrel_; }
+        // For the tests, with the link's thread ended: this frame is on the echo's record.
+        bool    echo_has_send(uint8_t seq, uint8_t cmd) const { return echo_.has_send(seq, cmd); }
         uint8_t air_features() const { return air_feat_; }
         // Whether the link is up right now (BB_GET_STATUS): the combine
         // refuses while it is, since it suspends the live decoder for minutes.

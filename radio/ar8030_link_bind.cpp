@@ -71,8 +71,8 @@ void Ar8030Link::load_stock_peers(unsigned first, int index) {
     for (int i = 0; i < n; i++)
         stock.push_back({macs[i].addr[0], macs[i].addr[1], macs[i].addr[2], macs[i].addr[3]});
     peers_ = radio::stock_peer_order(stock, first, index);
-    if (index != 0 && peers_.size() > 1)
-        printf("ar8030: --ar8030-ap-index %d NAMES NO PAIRED UNIT (%d in the list) - any of them may link\n", index, n);
+    if (index != 0 && peers_.empty())
+        printf("ar8030: --ar8030-ap-index %d NAMES NO PAIRED UNIT (%d in the list) - LINKING WITH NONE\n", index, n);
     peer_idx_ = 0;
 }
 
@@ -496,11 +496,12 @@ bool Ar8030Link::save_paired_mac(const uint8_t mac[4]) {
 // Keyed by the AP MAC we associate with, so a second paired VTX keeps its own
 // settings. The MAC is known from /factory/user_cfg.json before the link is up,
 // which is what we need: the SET_CONFIG frames go out during the handshake.
-void Ar8030Link::set_sky_key_from_mac(const uint8_t mac[4]) {
+std::string Ar8030Link::unit_key(unsigned mac) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "sky_%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3]);
-    sky_cfg_key = buf;
+    snprintf(buf, sizeof(buf), "sky_%08X", mac);
+    return buf;
 }
+void Ar8030Link::set_sky_key_from_mac(const uint8_t mac[4]) { sky_cfg_key = unit_key(mac); }
 
 void Ar8030Link::remember_peer(const uint8_t mac[4]) {
     peers_ = radio::with_first(peers_, radio::Peer{mac[0], mac[1], mac[2], mac[3]});
@@ -533,19 +534,41 @@ void Ar8030Link::drop_unit_settings() {
     if (standby_mode >= 0) request_setting(CAM_STANDBY, standby_mode);
 }
 
-bool Ar8030Link::linked_is(const std::string& key) {
+// The key of the paired unit that is on the link; empty where it is not to be
+// had (the radio names none, or a placeholder: Open8030's 66:00:00:00, or does not
+// answer) and more than one is paired. With one paired it is that one: the radio
+// admits no other. False: no link.
+bool Ar8030Link::unit_on_link(std::string* key, uint8_t* mac) {
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
-    if (!dev || key.empty()) return false;
+    if (!dev) return false;
     bb_get_status_in_t in;
     memset(&in, 0, sizeof(in));
     in.user_bmp = 0x03FF;
     bb_get_status_out_t st;
-    memset(&st, 0, sizeof(st));
-    if (ar_ioctl(dev, BB_GET_STATUS, &in, &st) != 0 || st.role != BB_ROLE_DEV || st.link_status[0].state != 2) return false;
+    int r = -1;
+    for (int i = 0; i < 3 && r != 0; i++) {
+        memset(&st, 0, sizeof(st));
+        r = ar_ioctl(dev, BB_GET_STATUS, &in, &st);
+    }
+    if (r == 0 && (st.role != BB_ROLE_DEV || st.link_status[0].state != 2)) return false;
+    if (r != 0 && link_state_.load() != 2) return false;
     const uint8_t *p = st.link_status[0].peer_mac.addr;
-    char k[32];
-    snprintf(k, sizeof(k), "sky_%02X%02X%02X%02X", p[0], p[1], p[2], p[3]);
-    return key == k;
+    if (r != 0 || !paired_unit(p)) {
+        if (peers_.size() != 1) { key->clear(); return true; }
+        p = peers_.front().data();
+    }
+    *key = unit_key(p);
+    if (mac) memcpy(mac, p, BB_MAC_LEN);
+    return true;
+}
+
+bool Ar8030Link::paired_unit(const uint8_t* mac) {
+    if (!radio::valid_peer({mac[0], mac[1], mac[2], mac[3]})) return false;
+    for (const auto& q : peers_) if (memcmp(q.data(), mac, BB_MAC_LEN) == 0) return true;
+    bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
+    const int n = ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
+    for (int i = 0; i < n; i++) if (memcmp(macs[i].addr, mac, BB_MAC_LEN) == 0) return true;
+    return false;
 }
 
 // Turns, on a radio that refused the candidate list (push_candidates): it then
@@ -602,31 +625,26 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
 // from the link status at the handshake (before the camera config goes out).
 // The key chosen at start is a guess from the pairing list.
 void Ar8030Link::identify_peer() {
-    bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
-    if (!dev) return;
-    bb_get_status_in_t in;
-    memset(&in, 0, sizeof(in));
-    in.user_bmp = 0x03FF;
-    bb_get_status_out_t st;
-    memset(&st, 0, sizeof(st));
-    if (ar_ioctl(dev, BB_GET_STATUS, &in, &st) != 0 || st.role != BB_ROLE_DEV) return;
-    const uint8_t *p = st.link_status[0].peer_mac.addr;
-    const bool blank = (!p[0] && !p[1] && !p[2] && !p[3]) ||
-                       (p[0] == 0xFF && p[1] == 0xFF && p[2] == 0xFF && p[3] == 0xFF);
-    printf("ar8030: linked peer %02X:%02X:%02X:%02X (state %u)%s\n", p[0], p[1], p[2], p[3],
-           st.link_status[0].state, blank ? " - not reported, settings key kept" : "");
-    if (blank || st.link_status[0].state != 2) return;
-    // Only a unit this goggle is paired with: Open8030 reports a placeholder
-    // (66:00:00:00) there, and adopting it moved every setting to a new key.
-    bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
-    const int n = ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
-    bool paired = false;
-    for (const auto& q : peers_) paired = paired || memcmp(q.data(), p, BB_MAC_LEN) == 0;
-    for (int i = 0; i < n && !paired; i++) paired = memcmp(macs[i].addr, p, BB_MAC_LEN) == 0;
-    if (!paired) {
-        printf("ar8030: linked peer is not a paired unit - settings key kept\n");
+    std::string key;
+    uint8_t p[BB_MAC_LEN];
+    if (!unit_on_link(&key, p)) return;      // no link (yet): the key stays the guess it was
+    if (key.empty()) {
+        // Some paired unit, and not told which. No one's settings are its: not
+        // the last one's camera and power, nor what was queued for that one,
+        // and nothing learnt here goes on anybody's record.
+        if (!sky_cfg_key.empty() || !unit_unnamed_)
+            printf("ar8030: LINKED TO A PAIRED UNIT THE RADIO DOES NOT NAME (%zu paired) - no unit's own settings are used\n", peers_.size());
+        if (!unit_unnamed_) polled_peer_seen_ = 0;
+        unit_unnamed_ = true;
+        if (sky_cfg_key.empty()) return;
+        fc_out_.new_session();
+        drop_unit_settings();
+        sky_cfg_key.clear();
+        load_sky_link();
+        apply_tx_power(tx_power_mw);
         return;
     }
+    unit_unnamed_ = false;
     // Any paired unit that is on links, not the one last flown only: which one
     // it is has to be plain, in the log and to the pilot (gnd::RadioState).
     const unsigned mac = ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3];
@@ -645,14 +663,12 @@ void Ar8030Link::identify_peer() {
             printf("ar8030: WARNING could not save the pairing order to %s - "
                    "the last-linked unit may not lead next boot\n", pairing_file_.c_str());
     }
-    char key[32];
-    snprintf(key, sizeof(key), "sky_%02X%02X%02X%02X", p[0], p[1], p[2], p[3]);
     settings_.set(radio::setting::ar8030_last_peer, (int)(((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3]));
-    if (sky_cfg_key == key) return;
+    if (sky_cfg_key == key) { save_unit_record(); return; }
     // Another aircraft: its FC screen starts over (belt and braces: its
     // link-up has started a session already).
     if (!sky_cfg_key.empty()) fc_out_.new_session();
-    printf("ar8030: settings key %s -> %s\n", sky_cfg_key.c_str(), key);
+    printf("ar8030: settings key %s -> %s\n", sky_cfg_key.empty() ? "(none)" : sky_cfg_key.c_str(), key.c_str());
     // As at a turn: with the candidate list taken there are no turns, and
     // another unit is first seen here.
     drop_unit_settings();
@@ -663,5 +679,6 @@ void Ar8030Link::identify_peer() {
     memset(&ap, 0, sizeof(ap));
     memcpy(ap.mac.addr, p, BB_MAC_LEN);
     printf("ar8030: BB_SET_AP_MAC(%02X:%02X:%02X:%02X) -> %d\n", p[0], p[1], p[2], p[3],
-           ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+           ar_ioctl((bb_dev_handle_t *)bb_dev, BB_SET_AP_MAC, &ap, NULL));
+    save_unit_record();
 }
