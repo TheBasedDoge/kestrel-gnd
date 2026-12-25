@@ -222,7 +222,7 @@ void Ar8030Link::bind_finish(bool ok, const uint8_t peer[4], bool cancelled) {
         // candidate list of DEVs allowed to join it. The goggle is always the
         // DEV, but the branch costs nothing and documents the asymmetry.
         if (dev && bind_role_ != BB_ROLE_AP && ap_index != 0 && !session_peer_ && !paired_unit(peer)) {
-            printf("ar8030: BOUND AND SAVED, BUT NOT LINKED WITH: --ar8030-ap-index %d keeps to %s\n", ap_index,
+            printf("ar8030: BOUND, BUT NOT LINKED WITH: --ar8030-ap-index %d keeps to %s\n", ap_index,
                    peers_.empty() ? "none" : unit_key(peers_.front().data()).c_str());
             bb_set_ap_mac_t ap;                    // the one named again: a bind leaves its own
             memset(&ap, 0, sizeof(ap));
