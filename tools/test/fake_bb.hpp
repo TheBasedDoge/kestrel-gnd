@@ -60,10 +60,11 @@ struct FakeBb {
     std::atomic<int> big_left{0};        // ...so many bytes of it first, before what is queued
     std::atomic<bool> found{false};      // a unit is in pairing mode: `bindable`
     uint8_t bindable[4] = {0x55, 0x66, 0x77, 0x88};
-    // Set: only this thread is told who is on now, the others who was (`was`), as an
-    // answer they asked for a little earlier would.
+    // Set: only this thread is told the link's state and who is on now, the others what
+    // was (`was`, was_state), as an answer they asked for a little earlier would.
     std::optional<std::thread::id> told_now;
     uint8_t was[4] = {};
+    int was_state = 2;
     std::vector<uint8_t> ap;             // the one named last (BB_SET_AP_MAC)
     std::vector<uint8_t> candidates;     // ...and the list it admits
     uint64_t said_ms = 0;                // its version message, last
@@ -190,8 +191,13 @@ struct FakeBb {
             bb_get_status_out_t s;
             memset(&s, 0, sizeof s);
             s.role = BB_ROLE_DEV;
-            s.link_status[0].state = (decltype(s.link_status[0].state))state.load();
-            { std::lock_guard<std::mutex> g(m); if (state == 2) memcpy(s.link_status[0].peer_mac.addr, told_now && *told_now != std::this_thread::get_id() ? was : peer, 4); }
+            {
+                std::lock_guard<std::mutex> g(m);
+                const bool late = told_now && *told_now != std::this_thread::get_id();
+                const int is = late ? was_state : state.load();
+                s.link_status[0].state = (decltype(s.link_status[0].state))is;
+                if (is == 2) memcpy(s.link_status[0].peer_mac.addr, late ? was : peer, 4);
+            }
             const uint32_t n = cap && cap < sizeof s ? cap : (uint32_t)sizeof s;
             memcpy(out, &s, n);
             if (got) *got = n;

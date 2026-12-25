@@ -560,7 +560,8 @@ void Ar8030Link::drop_unit_settings() {
 // had: the radio names none, or a placeholder (Open8030's 66:00:00:00), or does
 // not answer, and more than one is paired - with one paired it is that one, the
 // radio admits no other - or it names one that is not on the list. False: no link.
-bool Ar8030Link::unit_on_link(std::string* key, uint8_t* mac) {
+bool Ar8030Link::unit_on_link(std::string* key, uint8_t* mac, bool* answered) {
+    if (answered) *answered = false;
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return false;
     bb_get_status_in_t in;
@@ -572,6 +573,7 @@ bool Ar8030Link::unit_on_link(std::string* key, uint8_t* mac) {
         memset(&st, 0, sizeof(st));
         r = ar_ioctl(dev, BB_GET_STATUS, &in, &st);
     }
+    if (answered) *answered = r == 0;
     if (r == 0 && (st.role != BB_ROLE_DEV || st.link_status[0].state != 2)) return false;
     if (r != 0 && link_state_.load() != 2) return false;
     const uint8_t *p = st.link_status[0].peer_mac.addr;
@@ -728,7 +730,17 @@ void Ar8030Link::identify_peer() {
                    "the last-linked unit may not lead next boot\n", pairing_file_.c_str());
     }
     settings_.set(radio::setting::ar8030_last_peer, (int)(((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3]));
-    if (sky_cfg_key == key) { save_unit_record(); return; }
+    if (sky_cfg_key == key) {
+        // Its own power, on a link of its own: what runs may be a pick that another
+        // unit took in between (save_sky_link).
+        if (!again) {
+            const int was = tx_power_mw;
+            load_sky_link();
+            if (tx_power_mw != was) apply_tx_power(tx_power_mw);
+        }
+        save_unit_record();
+        return;
+    }
     // Another aircraft: its FC screen starts over (belt and braces: its
     // link-up has started a session already).
     if (!sky_cfg_key.empty()) fc_out_.new_session();
