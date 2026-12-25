@@ -93,8 +93,9 @@ public:
     unsigned linked_peer = 0;
     int paired_count = 0;
     bool linked_other = false;
+    bool linked_unnamed = false;           // one of them, and the radio does not say which
     uint64_t linked_until_us = 0;
-    bool names_unit(uint64_t now) const { return linked_peer && now < linked_until_us && !bind_state; }
+    bool names_unit(uint64_t now) const { return (linked_peer || linked_unnamed) && now < linked_until_us && !bind_state; }
     std::string build = "--", version = "--", decoder = "--", screen_mode = "--";
     int display_width = 1920, display_height = 1080;
     int hud_pid = -1;

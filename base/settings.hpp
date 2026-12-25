@@ -1,5 +1,7 @@
 #pragma once
 
+#include "base/bus.hpp"
+
 #include <string>
 #include <map>
 #include <mutex>
@@ -103,7 +105,11 @@ private:
     float getFloat(const std::string& key, float def);
     void set_text(const std::string& key, const std::string& value);
 
-    void mark_dirty();      // with _mutex held
+    // A change made: mark_dirty() with _mutex held, then wake_saver() with what
+    // it returned (the writer is to be started) once the lock is let go: no
+    // thread is made, no one woken and nothing logged with it held.
+    bool mark_dirty();
+    void wake_saver(bool start);
     void saver_run();
     void write_snapshot();  // takes _write_mutex
     // The whole file, safely (a .tmp renamed over it); false and why on a failure.
@@ -114,7 +120,7 @@ private:
 
     std::map<std::string, std::string> _settings;
     std::string _filename;
-    std::mutex _mutex;
+    bus::StdPiMutex _mutex;   // real-time threads read settings too
 
     // Background writer. _gen counts changes, _saved_gen is the last one on
     // disk; _due is when the pending write goes. _write_mutex keeps the saver
@@ -126,7 +132,7 @@ private:
     bool _write_failed = false;   // said once, until a write works again
     bool _load_blocked = false;   // run 55: file exists but unread; never overwrite it
     std::chrono::steady_clock::time_point _due;
-    bool _saver_stop = false;
+    bool _saver_stop = false, _saver_started = false;
     std::thread _saver;
     std::condition_variable _saver_cv;
     std::mutex _write_mutex;

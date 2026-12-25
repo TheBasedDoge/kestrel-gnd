@@ -408,6 +408,7 @@ void Ar8030Link::stats_run() {
             {
                 std::lock_guard<bus::PiMutex> g(link_state_mtx_);   // see on_link_event()
                 if (ls >= 0 && link_events_.load() == events_before) {   // not overtaken
+                    if (ls != 2 && link_state_.load() == 2 && now_ms() - bw_change_ms_.load() > 2000) note_drop();
                     link_state_.store(ls);
                     frame_clock_.set_linked(ls == 2);
                     taken = true;

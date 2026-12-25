@@ -47,6 +47,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
     if (cfg.peer) {
         peers_ = {*cfg.peer};
         session_peer_ = true;
+        if (ap_index != 0) printf("ar8030: --ar8030-ap-index %d IS NOT USED: a unit is named for this session, and only that one is linked with\n", ap_index);
     } else if (native_sdio_) {
         peers_ = radio::load_native_peers(pairing_file_);
         // Units paired before the file kept more than one: their settings
@@ -58,6 +59,8 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
         if (peers_.size() != had && !radio::save_native_peers(pairing_file_, peers_))
             printf("ar8030: WARNING could not save the migrated pairing list to %s - "
                    "it is rebuilt from settings next boot\n", pairing_file_.c_str());
+        settle_only(peers_);
+        if (ap_index != 0) { if (only_) peers_ = {*only_}; else peers_.clear(); }
         std::string names;
         for (const auto& p : peers_) {
             char m[16];
@@ -451,6 +454,7 @@ radio::State Ar8030Link::held() const {
     s.linked_peer = linked_peer_.load();
     s.paired_count = paired_count_.load();
     s.linked_other = linked_other_.load();
+    s.linked_unnamed = linked_unnamed_.load();
     s.resend_known = resend_known_.load();
     return s;
 }
@@ -516,6 +520,7 @@ void Ar8030Link::run() {
     // the connect/socket diagnostics below actually reach the log.
     setvbuf(stdout, nullptr, _IOLBF, 0);
     SchedulingHelper::set_thread_params_max_realtime("AR8030_RX", 40);
+    bus::say_lock_protocol();   // what the locks this thread shares with ordinary ones got
     run_start_ms_ = now_ms();
     printf("ar8030: source starting (host=%s:%d slot=%d port=%d) decode=%s\n",
            host.c_str(), host_port, slot, video_port,
@@ -570,8 +575,13 @@ void Ar8030Link::run() {
         // Keep the OSD repainting even with no video: its render is driven by
         // frame updates, so an unlinked air unit would otherwise leave the
         // last (empty) frame on screen forever. Pipeline does the same at 1Hz.
-        drain_control_socket();
-        drain_msp_socket();
+        // (Up, and not taken up yet: left for the next pass, when it is known
+        // whose they are.)
+        if (flush_owed_) flush_some();
+        if (link_state_.load() != 2 || link_settled()) {
+            drain_control_socket();
+            drain_msp_socket();
+        }
         // (The channel scan is the stats thread's: a radio round trip here
         // would stall the video.)
 
@@ -645,7 +655,7 @@ void Ar8030Link::run() {
                     // a bandwidth change it is the same link re-formed, as
                     // below; else a new one, with whichever unit answered.
                     const uint64_t bw = bw_change_ms_.load(), at = link_down_at_ms_.load();
-                    if (bw && at >= bw && at - bw <= 2000 && tl - at <= radio::kRetuneGraceMs) {
+                    if (bw && at >= bw && at - bw <= 2000 && tl - at <= radio::kRetuneGraceMs && same_unit_back()) {
                         printf("ar8030: link re-formed by a bandwidth change, unseen - same link, video goes on\n");
                     } else {
                         printf("ar8030: the link went down and came back before this loop looked - taken as a new one\n");
@@ -714,7 +724,7 @@ void Ar8030Link::run() {
                         if (retune_down_ms_)
                             printf("ar8030: link re-forming after a bandwidth change\n");
                     }
-                    const bool retune = ls == 2 && retune_down_ms_ && tl - retune_down_ms_ <= radio::kRetuneGraceMs;
+                    const bool retune = ls == 2 && retune_down_ms_ && tl - retune_down_ms_ <= radio::kRetuneGraceMs && same_unit_back();
                     if (ls == 2) retune_down_ms_ = 0;
                     // A channel pinned from the menu holds only while the link
                     // does. The air unit decides the channel - after a restart
@@ -804,11 +814,30 @@ void Ar8030Link::run() {
                     const uint8_t mac[4] = { (uint8_t)(m >> 24), (uint8_t)(m >> 16), (uint8_t)(m >> 8), (uint8_t)m };
                     if (m && m != polled_peer_seen_ && paired_unit(mac)) {
                         printf("ar8030: the radio names the unit now - its own handshake\n");
+                        forget_air_unit();       // heard before it had a name
                         hs_tries_ = 0;
                         run_handshake(false);
                         last_rehandshake_ms = now_ms();
                     }
                     polled_peer_seen_ = m;       // (looked up once for each)
+                }
+                // Another paired unit than the one that was read, and no drop said
+                // so (a library without events, whose poll is slower than a drone
+                // switch can be): taken for one, whatever the poll says of the link.
+                // And where nobody could be read at the link-up, again.
+                if (ls == 2 && link_settled() && !hs_owed_ms_) {
+                    const unsigned m = polled_peer_.load(), read = linked_peer_.load();
+                    std::string on;
+                    if (read && m && m != read && unit_key(m) != sky_cfg_key && unit_on_link(&on) && on != sky_cfg_key) {
+                        printf("ar8030: ANOTHER UNIT IS ON THE LINK, and no drop was said - taken as a new link\n");
+                        std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+                        note_drop();
+                    } else if (!unit_read() && !flush_owed_ && tl >= identify_again_ms_) {
+                        identify_again_ms_ = tl + 500;
+                        const std::string key = sky_cfg_key;
+                        identify_peer();
+                        if (unit_read() && sky_cfg_key != key) { hs_tries_ = 0; run_handshake(false); last_rehandshake_ms = now_ms(); }
+                    }
                 }
                 if (frame_mode_changed.exchange(false)) frame_mode_due_ms_.store(tl);   // the menu
                 const uint64_t fm_due = frame_mode_due_ms_.load();

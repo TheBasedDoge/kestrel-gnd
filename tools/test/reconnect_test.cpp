@@ -68,8 +68,9 @@ struct Goggles {
     std::thread run;
 
     // known: the first unit was kestrel-air when it was last seen, in 4 strips.
-    // ap_index: not 0, a goggle with stock's pairing list (there is none here).
-    explicit Goggles(bool known, const char* paired = "A1:B2:C3:D4\n11:22:33:44\n", int ap_index = 0) {
+    // ap_index: only that one of the paired.
+    // native: this receiver's own pairing file (else: a VRX Pro, on stock's).
+    explicit Goggles(bool known, const char* paired = "A1:B2:C3:D4\n11:22:33:44\n", int ap_index = 0, bool native = true) {
         char d[] = "/tmp/kestrel-reconnect-XXXXXX";
         check(mkdtemp(d), "a directory");
         dir = d;
@@ -86,6 +87,7 @@ struct Goggles {
             fake_bb.on_video = nullptr;
         }
         fake_bb.state = 0; fake_bb.unit = 0; fake_bb.opens = 0; fake_bb.kestrel = true; fake_bb.says = true;
+        fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.found = false;
         peer(0xA1, 0xB2, 0xC3, 0xD4);
         settings.load(dir + "/settings");
         settings.set(radio::setting::ar8030_last_peer, (int)0xA1B2C3D4u);
@@ -96,7 +98,7 @@ struct Goggles {
         model = std::make_unique<radio::Model>(settings);
         Ar8030Config c;                       // as app/ascent_main.cpp has it
         c.uplink = gnd::uplink_load();
-        c.native_sdio = ap_index == 0;
+        c.native_sdio = native;
         c.ap_index = ap_index;
         c.pairing_file = dir + "/peer";
         c.radio_fw = 1;
@@ -217,6 +219,9 @@ void unnamed_and_two_paired() {
     check(early_asks(1) == 0, "nothing early on a guess");
     for (const auto& c : fake_bb.sent(sky::CMD_SET_SAT)) check(c.unit != 1, "nor what was picked for the last one");
     check(g.said("THE RADIO DOES NOT NAME (2 paired)"), "and the log says so");
+    check(within(2, [&] {
+        const gnd::RadioState s = g.model->radio().state();
+        return s.linked_unnamed && s.linked_peer == 0 && s.paired_count == 2; }), "and the pilot is told");
     check(g.runs("sky_11223344") == 0 && g.runs("sky_A1B2C3D4") == 0x100, "what it runs is on nobody's record");
     // The radio says who it is after all: that unit's own handshake.
     peer(0x11, 0x22, 0x33, 0x44);
@@ -226,6 +231,9 @@ void unnamed_and_two_paired() {
     h = heard(1, named);
     check(h.sat == std::set<int>{5}, "with its own camera");
     check(within(2, [&] { return g.runs("sky_11223344") == 0x100; }), "and its own record");
+    check(within(2, [&] {
+        const gnd::RadioState s = g.model->radio().state();
+        return !s.linked_unnamed && s.linked_peer == 0x11223344u; }), "and the pilot is told that too");
 }
 
 // A kestrel-air's last words are still queued when the link goes to a stock unit.
@@ -247,6 +255,172 @@ void last_words() {
     check(g.runs("sky_11223344") == 0, "nor put on record as one");
     check(early_asks(2) == 0, "nor asked what stock trips over");
     check(!heard(2).sat.count(9), "nor given the other's camera");
+}
+
+// A kestrel-air on the link, all of it said and done; then a stock unit that does
+// not say what it is.
+void kestrel_first(Goggles& g) {
+    own_settings(g, "sky_A1B2C3D4", 9, 500);
+    g.start();
+    check(within(10, [] { return fake_bb.sent(-1).size() >= 10; }), "a start");
+    fake_bb.link(2);
+    check(within(8, [] { return whole_handshake(1); }), "the kestrel-air");
+    check(within(3, [&] { return g.link->air_is_kestrel(); }), "said to be one");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    fake_bb.says = false;
+}
+void stock_now(Goggles& g, int unit, uint64_t at) {
+    check(within(12, [&] { return whole_handshake(unit, at); }), "the stock unit's handshake");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // (what is left is read after it)
+    check(!g.link->air_is_kestrel(), "it is not taken for a kestrel-air");
+    check(g.runs("sky_11223344") == 0, "nor put on record as one");
+    check(g.runs("sky_A1B2C3D4") == 0x100, "the other's record stays");
+    check(early_asks(unit) == 0, "nor asked what stock trips over");
+    check(!heard(unit).sat.count(9), "nor given the other's camera");
+}
+
+// ...with the new link's video already coming in, more of it than can be read: the
+// control socket, with those last words, is emptied all the same.
+void last_words_under_live_video() {
+    Goggles g(true);
+    kestrel_first(g);
+    const uint64_t at = FakeBb::ms();
+    fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44}, 400);
+    stock_now(g, 2, at);
+    check(g.said("THE OLD LINK'S video IS NOT ALL OUT"), "the log says what was left");
+}
+
+// ...and where the control socket itself takes longer than the loop can wait: what
+// is still to come out is nobody's.
+void last_words_read_slowly() {
+    Goggles g(true);
+    kestrel_first(g);
+    fake_bb.slow_ms = 10;                                  // 40 of them: 0.4 s
+    const uint64_t at = FakeBb::ms();
+    fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+    check(within(3, [&] { return g.said("THE OLD LINK'S control IS NOT ALL OUT"); }), "said loudly");
+    stock_now(g, 2, at);
+}
+
+// A bandwidth change re-forms the link: the same unit keeps everything, video and
+// all - and another one that is back in its place gets nothing of it.
+void bandwidth_change(bool seen) {
+    Goggles g(true);
+    kestrel_first(g);
+    const size_t had = fake_bb.sent(sky::CMD_SET_CONFIG).size();
+    fake_bb.bandwidth(5, 3);
+    fake_bb.link(0);
+    if (seen) std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    fake_bb.link(2);
+    check(within(3, [&] { return g.said("same link, video goes on"); }), "the same unit: the same link");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    check(fake_bb.sent(sky::CMD_SET_CONFIG).size() == had, "with no handshake");
+    check(g.link->air_is_kestrel(), "it is what it was");
+    const uint64_t at = FakeBb::ms();
+    fake_bb.bandwidth(3, 5);
+    if (seen) {
+        fake_bb.link(0);
+        fake_bb.kestrel = false;
+        peer(0x11, 0x22, 0x33, 0x44);
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        fake_bb.link(2);
+    } else fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+    check(within(3, [&] { return g.said("NOT KNOWN TO BE WITH THE SAME UNIT"); }), "another one: seen to be");
+    stock_now(g, 3, at);
+    check(within(2, [&] { return g.model->radio().state().linked_peer == 0x11223344u; }), "and named");
+}
+void other_unit_in_a_bandwidth_change() { bandwidth_change(true); }
+void other_unit_in_one_unseen() { bandwidth_change(false); }
+
+// A library that tells of no link change, and a drone switched faster than its
+// state is asked for.
+void other_unit_and_no_event() {
+    Goggles g(true);
+    kestrel_first(g);
+    fake_bb.events_on = false;
+    const uint64_t at = FakeBb::ms();
+    fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+    stock_now(g, 2, at);
+    check(g.said("ANOTHER UNIT IS ON THE LINK, and no drop was said"), "seen by its name");
+}
+// ...in the middle of a handshake, with a keyframe wanted.
+void other_unit_in_a_handshake_and_no_event() {
+    Goggles g(true);
+    own_settings(g, "sky_A1B2C3D4", 9, 500);
+    g.start();
+    check(within(10, [] { return fake_bb.sent(-1).size() >= 10; }), "a start");
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    auto n = std::make_shared<std::atomic<int>>(0);
+    fake_bb.on_command = [n](const FakeBb::Command& c) {
+        if (c.state != 2 || c.seq >= 0x40 || ++*n != 4) return;
+        fake_bb.says = false;
+        fake_bb.events_on = false;
+        fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
+        // Pictures of its own that ask for a keyframe, as another_unit_in_a_pause's.
+        for (int i = 0; i < 8; i++) {
+            std::vector<uint8_t> p = FakeBb::header(false, (uint16_t)(1 + i));
+            const uint8_t slice[] = {0, 0, 0, 1, 0x02, 0x01, 0xD0, 0x11, 0x22, 0x33, 0x44, 0x55};
+            p.insert(p.end(), slice, slice + sizeof slice);
+            fake_bb.to_goggles(3, p);
+        }
+    };
+    fake_bb.link(2);
+    check(within(5, [&] { return n->load() >= 4; }), "the switch");
+    const uint64_t at = FakeBb::ms();
+    check(within(3, [&] { return g.said("the handshake is sky_A1B2C3D4's, and sky_11223344 is on the link"); }), "the next frame is not sent");
+    check(within(12, [&] { return whole_handshake(2, at); }), "the stock unit's handshake");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    check(early_asks(2) == 0, "nothing between its frames that stock would trip over");
+    check(g.runs("sky_11223344") == 0, "not on record as a kestrel-air");
+}
+
+// The next unit is not named: it does not get a power that only the one before it
+// can give.
+void power_of_the_type_before() {
+    Goggles g(true);
+    g.settings.set(radio::setting::tx_power_mw, 500);
+    g.start();
+    check(within(10, [] { return fake_bb.sent(-1).size() >= 10; }), "a start");
+    fake_bb.link(2);
+    check(within(8, [] { return whole_handshake(1); }), "the first unit");
+    const std::string board = "board=472\n";               // a Lite+, up to 500 mW
+    fake_bb.to_goggles(2, sky::Proto().build(0x50, (const uint8_t*)board.data(), board.size()));
+    check(within(3, [&] { return g.model->air_radio().state().prj == AR_AIR_LITE_PLUS; }), "its type");
+    fake_bb.link(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    check(g.model->air_radio().state().prj == 0, "gone with it, from the menu too");
+    peer(0x66, 0, 0, 0);
+    fake_bb.link(2);
+    check(within(8, [] { return whole_handshake(2); }), "one without a name");
+    check(heard(2).power == std::set<int>{100}, "on what any air unit can give");
+}
+
+// --ar8030-ap-index on this receiver: that one of the list and no other...
+void one_of_the_list() {
+    Goggles g(false, "A1:B2:C3:D4\n11:22:33:44\n", 1);
+    peer(0x11, 0x22, 0x33, 0x44);
+    link_at_second_frame();
+    g.start();
+    check(within(8, [&] { return g.said("--ar8030-ap-index 1: only 11:22:33:44 is linked with"); }), "said");
+    check(within(12, [&] { return g.said("LINKED TO 11:22:33:44"); }), "it links");
+    auto only = [](std::vector<uint8_t> who) { std::lock_guard<std::mutex> g(fake_bb.m); return fake_bb.ap == who && fake_bb.candidates == who; };
+    check(only({0x11, 0x22, 0x33, 0x44}), "the radio is told of no other");
+    // ...a bind of another included, which is kept for later.
+    fake_bb.found = true;
+    g.link->request_bind();
+    check(within(20, [&] { return g.said("BOUND AND SAVED, BUT NOT LINKED WITH"); }), "a bind, and what it does not do");
+    check(within(2, [&] { return only({0x11, 0x22, 0x33, 0x44}); }), "the radio is still told of no other");
+    std::ifstream f(g.dir + "/peer");
+    std::stringstream s;
+    s << f.rdbuf();
+    for (const char* who : {"A1:B2:C3:D4", "11:22:33:44", "55:66:77:88"}) check(s.str().find(who) != std::string::npos, "the file has them all");
+    // A unit that is on all the same is nobody that was asked for.
+    fake_bb.link(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    peer(0xA1, 0xB2, 0xC3, 0xD4);
+    fake_bb.link(2);
+    check(within(8, [&] { return g.said("THE RADIO DOES NOT NAME"); }), "it is not taken for the one asked for");
+    check(!g.said("LINKED TO A1:B2:C3:D4"), "nor linked with by its name");
 }
 
 // The same in the middle of a known kestrel-air's handshake, between two pictures
@@ -283,14 +457,15 @@ void other_unit_in_a_handshake() {
 
 // ...and between a pause's look at the link and the picture it was reading: the one
 // that has it ask for a keyframe (a kestrel-air on intra refresh, live by now).
-void other_unit_in_a_pause() {
+void unit_switched_in_a_pause(bool events) {
     Goggles g(true);
     g.start();
     check(within(10, [] { return fake_bb.sent(-1).size() >= 10; }), "a start");
     std::this_thread::sleep_for(std::chrono::milliseconds(600));
     std::atomic<int> shown{0};
-    fake_bb.on_video = [&shown] {
+    fake_bb.on_video = [&shown, events] {
         if (++shown != 5) return;                 // four at the camera's pace make it live
+        fake_bb.events_on = events;
         fake_bb.link(0);
         fake_bb.kestrel = false;
         peer(0x11, 0x22, 0x33, 0x44);
@@ -309,6 +484,8 @@ void other_unit_in_a_pause() {
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     check(shown >= 5 && early_asks(2) == 0, "the keyframe is not asked of the other one");
 }
+void other_unit_in_a_pause() { unit_switched_in_a_pause(true); }
+void other_unit_in_a_pause_and_no_event() { unit_switched_in_a_pause(false); }
 
 // What a unit says before the radio has said which it is goes on no other's record.
 void heard_before_it_is_named() {
@@ -323,16 +500,17 @@ void heard_before_it_is_named() {
     fake_bb.says = false;
     g.start();
     check(within(10, [&] { return g.said("the handshake is sky_A1B2C3D4's, and sky_11223344 is on the link"); }), "the frames for another stop");
-    check(g.said("the air unit is kestrel-air"), "(it has said what it is by then)");
     check(within(5, [] { return whole_handshake(1); }), "its own go");
     fake_bb.says = true;
     check(within(3, [&] { return g.runs("sky_11223344") == 0x100; }), "it is on its own record");
     check(g.runs("sky_A1B2C3D4") == 0, "and not on the other's");
+    const std::string log = g.text();
+    check(log.find("the air unit is kestrel-air") > log.find("is on the link - the rest"), "nor taken for anyone's before");
 }
 
 // One unit asked for by its number, and there is none of that number.
 void no_such_unit() {
-    Goggles g(false, "", 3);
+    Goggles g(false, "", 3, false);
     g.start();
     check(within(8, [&] { return g.said("NO UNIT TO LINK WITH (--ar8030-ap-index 3)"); }), "said loudly");
     check(within(3, [] { return fake_bb.asked(BB_SET_CANDIDATES, -1) > 0; }), "the radio's list is emptied");
@@ -400,7 +578,13 @@ int main(int argc, char** argv) {
         {"known unit at a start", known_unit_at_a_start}, {"another unit at a start", another_unit_at_a_start},
         {"unnamed, one paired", unnamed_and_one_paired},
         {"unnamed, two paired", unnamed_and_two_paired}, {"the last words of the unit before", last_words},
+        {"last words under live video", last_words_under_live_video}, {"last words read slowly", last_words_read_slowly},
+        {"another unit in a bandwidth change", other_unit_in_a_bandwidth_change}, {"another unit in one unseen", other_unit_in_one_unseen},
+        {"another unit and no event", other_unit_and_no_event},
+        {"another unit in a handshake and no event", other_unit_in_a_handshake_and_no_event},
+        {"the power of the type before", power_of_the_type_before}, {"one of the list", one_of_the_list},
         {"another unit in a handshake", other_unit_in_a_handshake}, {"another unit in a pause", other_unit_in_a_pause},
+        {"another unit in a pause and no event", other_unit_in_a_pause_and_no_event},
         {"heard before it is named", heard_before_it_is_named}, {"no such unit", no_such_unit},
         {"drop in a handshake", drop_in_a_handshake},
         {"settings of the unit before", settings_of_the_unit_before}};

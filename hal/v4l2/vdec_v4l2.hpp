@@ -49,7 +49,7 @@ class VdecV4l2 final : public Vdec {
     std::string device_;
     std::shared_ptr<hal::FrameSink> sink_;
     std::atomic<bool> *stop_;
-    std::mutex mutex_;
+    bus::StdPiMutex mutex_;   // the radio thread (FIFO 40) queues, the decoder thread (20) takes
     std::deque<Packet> packets_;
     // Signalled for each packet queued: the decoder thread, waiting on its
     // device, takes a picture at once instead of at the next 5 ms poll.
