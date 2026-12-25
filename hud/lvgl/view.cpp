@@ -552,7 +552,8 @@ void View::draw_status(lv_layer_t* layer) {
     const bool unit = model_.names_unit(now_);
     if (unit) {
         const unsigned u = model_.linked_peer;
-        std::snprintf(s, sizeof s, "LINKED  %02X:%02X:%02X:%02X", (u >> 24) & 0xFF, (u >> 16) & 0xFF, (u >> 8) & 0xFF, u & 0xFF);
+        if (!u) std::snprintf(s, sizeof s, "LINKED  UNIT NOT KNOWN");
+        else std::snprintf(s, sizeof s, "LINKED  %02X:%02X:%02X:%02X", (u >> 24) & 0xFF, (u >> 16) & 0xFF, (u >> 8) & 0xFF, u & 0xFF);
     }
     const float x = (width_ - text_.canvas_advance(s, px)) / 2;
     const int ts = std::max(1, int(height_ * 0.00238f + 0.5f));
@@ -564,13 +565,14 @@ void View::draw_status(lv_layer_t* layer) {
     // the unit that linked is the one flown last.
     if (unit || model_.bind_state == gnd::BIND_RUNNING) {
         char other[48];
-        std::snprintf(other, sizeof other, model_.linked_other ? "NOT the air unit linked last" : "The one linked last, of %d paired",
+        if (!model_.linked_peer) std::snprintf(other, sizeof other, "One of %d paired, on default settings", model_.paired_count);
+        else std::snprintf(other, sizeof other, model_.linked_other ? "NOT the air unit linked last" : "The one linked last, of %d paired",
                       model_.paired_count);
         const char* c = unit ? other : "Press bind again to cancel";
         const float cpx = px * 0.52f, cby = baseline + px * 0.62f;
         const float cx = (width_ - text_.canvas_advance(c, cpx)) / 2;
         text_.canvas(layer, c, cx, cby, cpx, false, shadow, 0.55f, ts, ts);
-        text_.canvas(layer, c, cx, cby, cpx, false, unit && model_.linked_other ? theme.text : theme.quiet, 1.0f);
+        text_.canvas(layer, c, cx, cby, cpx, false, unit && (model_.linked_other || !model_.linked_peer) ? theme.text : theme.quiet, 1.0f);
     }
 }
 void View::draw_gallery(lv_layer_t* layer) {
@@ -972,10 +974,10 @@ void View::update(uint64_t now) {
     const bool names_unit = model_.names_unit(now_);
     const bool show_status = names_unit || (idle_.paints(model_, now_) && !model_.backend.vrx.link_valid(now_));
     hidden(status_, !show_status);
-    if (show_status && (!old_status_ready_ || names_unit != old_names_unit_ || model_.bind_state != old_bind_state_ ||
+    if (show_status && (!old_status_ready_ || names_unit != old_names_unit_ || model_.linked_peer != old_linked_peer_ || model_.bind_state != old_bind_state_ ||
                         model_.bind_secs_left != old_bind_secs_ || old_theme_ != model_.theme))
         lv_obj_invalidate(status_);
-    old_names_unit_ = names_unit;
+    old_names_unit_ = names_unit; old_linked_peer_ = model_.linked_peer;
     old_status_ready_ = show_status; old_bind_state_ = model_.bind_state; old_bind_secs_ = model_.bind_secs_left;
     const auto& t = model_.backend.vrx;
     const auto& flight = model_.backend.flight;
