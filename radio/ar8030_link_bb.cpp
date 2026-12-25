@@ -367,8 +367,8 @@ void Ar8030Link::configure_link() {
 }
 
 // More than a socket's queue holds, wherever it is kept (arlink.ko's, Artosyn's
-// daemon's): that much read, all that was there when the reading began is out,
-// however fast the new link's comes in behind it.
+// daemon's): that much read and it is still not empty, more comes in than is taken
+// out, and that is said. What is read then is still not told from the old link's.
 static constexpr size_t kSocketQueueMax = 2u << 20;
 
 void Ar8030Link::flush_link() {
@@ -386,7 +386,7 @@ void Ar8030Link::flush_link() {
     link_flushed_ = true;
 }
 
-// Each socket until it is empty or its queue's worth is out, and for at most 50 ms
+// Each socket until it is empty, however much that is, and for at most 50 ms a pass
 // of its own: the video, live, is no reason to leave the control socket unread.
 // Not done by then, it goes on at the next pass, and nothing that comes in is
 // anybody's until it is (unit_read()).
@@ -400,12 +400,13 @@ void Ar8030Link::flush_some() {
         const uint64_t until = now_ms() + 50;
         while (!flush_done_[k]) {
             const int r = fd[k] < 0 ? 0 : read_queued(fd[k], flush_buf_.data(), (uint32_t)flush_buf_.size());
-            if (r > 0) flush_read_[k] += (size_t)r;
-            if (r > 0 && flush_read_[k] >= kSocketQueueMax)
-                printf("ar8030: THE OLD LINK'S %s: STOPPED AT %zu bytes, more than its queue holds - the rest is taken for the new link's\n",
+            if (r <= 0) { flush_done_[k] = true; break; }
+            const bool over = flush_read_[k] >= kSocketQueueMax;
+            flush_read_[k] += (size_t)r;
+            if (!over && flush_read_[k] >= kSocketQueueMax)
+                printf("ar8030: THE OLD LINK'S %s IS NOT EMPTY AFTER %zu bytes, more than its queue holds - still nobody's, until a read finds nothing\n",
                        kName[k], flush_read_[k]);
-            if (r <= 0 || flush_read_[k] >= kSocketQueueMax) flush_done_[k] = true;
-            else if (now_ms() >= until) {
+            if (now_ms() >= until) {
                 printf("ar8030: THE OLD LINK'S %s IS NOT ALL OUT after 50 ms (%zu bytes) - what comes in is nobody's until it is\n",
                        kName[k], flush_read_[k]);
                 owed = true;
@@ -757,7 +758,6 @@ bool Ar8030Link::connect_bb() {
     link_flushed_ = false;                   // (what is said until the link is taken up: see there)
     flush_owed_ = false;
     unit_known_ = false;
-    connected_ms_ = now_ms();
     hs_owed_ms_ = 0;
     hs_tries_   = 0;
     frame_asked_.store(-1);
