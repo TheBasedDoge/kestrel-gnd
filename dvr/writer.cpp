@@ -70,10 +70,13 @@ constexpr uint64_t kSpaceCheckUs    = 5000000;
 // recording with the overlay, meta and gyro tracks, ~390 writes. Queued one by
 // one, each was a vector of its own, a wake of the writer and a pwrite. Writes
 // that carry on where the last one ended now join it, and the writer wakes
-// for a batch's worth, or every kWakeUs: ~10 pwrites a second.
-constexpr size_t   kJoinBytes = 1u << 20;     // a chunk grows to this
-constexpr size_t   kWakeBytes = 256u << 10;   // the writer is woken from this much queued
-constexpr auto     kWakeUs    = std::chrono::milliseconds(100);
+// for a batch's worth, or every kWakeUs: ~15 pwrites a second at 25 Mbps.
+// A chunk is made at its full size and never grows: under the 256 KB from
+// which malloc maps a block of its own (app/ascent_main.cpp), so that they come
+// from the heap and go back to it, not from a mapping made anew each time.
+constexpr size_t   kChunkBytes = 192u << 10;
+constexpr size_t   kWakeBytes  = kChunkBytes;  // the writer is woken from this much queued
+constexpr auto     kWakeUs     = std::chrono::milliseconds(100);
 
 DvrWriter::DvrWriter(int fd, std::string dir, std::string name, std::function<void(const char*)> on_fail, size_t max_queued)
 	: fd_(fd), max_queued_(max_queued), dir_(std::move(dir)), name_(std::move(name)), on_fail_(std::move(on_fail)) {
@@ -107,21 +110,25 @@ int DvrWriter::write(int64_t offset, const void* buf, size_t size) {
 	const uint8_t* p = static_cast<const uint8_t*>(buf);
 	{
 		std::unique_lock<std::mutex> lk(m_);
-		room_.wait(lk, [this] { return queued_ < max_queued_ || failed_ || done_; });
+		room_.wait(lk, [this] { return held_ < max_queued_ || failed_ || done_; });
 		if (failed_ || done_) return 1;
 		Chunk* last = q_.empty() ? nullptr : &q_.back();
-		if (last && last->offset + (int64_t)last->data.size() == offset && last->data.size() + size <= kJoinBytes) {
+		if (last && last->offset + (int64_t)last->data.size() == offset && last->data.size() + size <= last->data.capacity()) {
 			last->data.insert(last->data.end(), p, p + size);
 		} else {
 			std::vector<uint8_t> data;
-			// Room for a batch and the picture that ends it: grown by doubling
-			// from less, what was queued was copied again two or three times.
-			data.reserve(std::max(size, kWakeBytes + size_t(64u << 10)));
+			// At the file's end more follows: a whole chunk. Back over what is
+			// written already (the muxer's headers at the end): only itself.
+			data.reserve(offset >= next_ ? std::max(size, kChunkBytes) : size);
 			data.insert(data.end(), p, p + size);
+			held_ += data.capacity();
 			q_.push_back({offset, std::move(data)});
 		}
+		next_ = std::max(next_, offset + (int64_t)size);
 		queued_ += size;
-		if (queued_ < std::min(kWakeBytes, max_queued_ / 2)) return failed_ ? 1 : 0;   // the writer looks every kWakeUs anyway
+		// The writer looks every kWakeUs anyway; not left to that when the next
+		// write would wait for room.
+		if (queued_ < kWakeBytes && held_ < max_queued_) return failed_ ? 1 : 0;
 	}
 	work_.notify_one();
 	return failed_ ? 1 : 0;
@@ -135,9 +142,9 @@ void DvrWriter::run() {
 		bool done;
 		{
 			std::unique_lock<std::mutex> lk(m_);
-			work_.wait_for(lk, kWakeUs, [this] { return queued_ >= std::min(kWakeBytes, max_queued_ / 2) || done_; });
+			work_.wait_for(lk, kWakeUs, [this] { return queued_ >= kWakeBytes || held_ >= max_queued_ || done_; });
 			batch.swap(q_);
-			queued_ = 0;
+			queued_ = held_ = 0;
 			done = done_;
 		}
 		room_.notify_all();
@@ -181,7 +188,9 @@ void DvrWriter::run() {
 		// Once a second, push what has been written onto the card: until then
 		// it is only in the page cache, and on the exFAT DVR partition even the
 		// file's length is not updated - a power cut would lose all of it. With
-		// fragmented MP4 this bounds the loss to about the last second.
+		// fragmented MP4 what it loses is what came since the last sync began:
+		// a second, the kWakeUs a write may wait here and the time the sync
+		// itself takes - 1.0 to 1.35 s on a good card, more on one that stalls.
 		if (done || now - last_sync_us >= 1000000) {
 			last_sync_us = now;
 			if (fsync(fd_)) {
@@ -195,9 +204,16 @@ void DvrWriter::run() {
 				// 137 MB receiver at ~2.5 MB/s until the kernel had to reclaim -
 				// often in the thread asking for a page, the radio's included
 				// (12-18 Nano: 1340 stalls, slices 90 ms late after REC start).
-				const int64_t page = 4096, to = end_ / page * page;
-				if (to > dropped_to_ && posix_fadvise(fd_, (off_t)dropped_to_, (off_t)(to - dropped_to_), POSIX_FADV_DONTNEED) == 0)
-					dropped_to_ = to;
+				static const int64_t page = std::max<int64_t>(1, sysconf(_SC_PAGESIZE));
+				const int64_t to = end_ / page * page;
+				if (to > dropped_to_) {
+					const int err = posix_fadvise(fd_, (off_t)dropped_to_, (off_t)(to - dropped_to_), POSIX_FADV_DONTNEED);
+					if (!err) dropped_to_ = to;
+					else if (!drop_said_) {
+						drop_said_ = true;
+						printf("DVR: what is recorded stays in memory (posix_fadvise: %s)\n", strerror(err));
+					}
+				}
 			}
 		}
 		if (done) {
