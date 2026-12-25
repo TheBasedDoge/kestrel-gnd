@@ -35,6 +35,9 @@ struct FakeBb {
     std::vector<Command> commands;                             // every one written, heard or not
     // Called for each command written, before its ack, no lock held.
     std::function<void(const Command&)> on_command;
+    // Called for each time the radio is asked for its state, before the answer, no
+    // lock held.
+    std::function<void()> on_status;
     // Called as a read of the video is about to give one, no lock held.
     std::function<void()> on_video;
 
@@ -43,6 +46,7 @@ struct FakeBb {
     std::atomic<bool> kestrel{true};     // the kind of the next one to link
     std::atomic<bool> says{true};        // it says what it is (stock does in some states only)
     std::atomic<bool> acks{true};
+    std::atomic<int>  no_ack{-1};        // ...but not this command
     std::atomic<bool> refuse_next{false};   // the radio does not take the next command written
     std::atomic<int>  frame{0};          // the TDD frame it runs: every link starts on 0
     std::atomic<bool> frame_moves{true}; // a SET 16 changes it
@@ -52,6 +56,7 @@ struct FakeBb {
     std::atomic<bool> events_on{true};   // off: a library that tells of no link change
     std::atomic<int>  slow_ms{0};        // what a read of the control socket takes
     std::atomic<uint64_t> live_until{0}; // till then there is always more video to read
+    std::atomic<uint64_t> big_until{0};  // ...and in reads of 64 KiB, at no cost
     std::atomic<bool> found{false};      // a unit is in pairing mode: `bindable`
     uint8_t bindable[4] = {0x55, 0x66, 0x77, 0x88};
     std::vector<uint8_t> ap;             // the one named last (BB_SET_AP_MAC)
@@ -112,12 +117,16 @@ struct FakeBb {
         return p;
     }
     // The link goes to another unit while a kestrel-air's last words - its version,
-    // its pictures' tags - are still queued for the goggles.
+    // its flight controller's, its acks, its pictures' tags - are still queued for
+    // the goggles.
+    static constexpr uint8_t kFcWords[] = {0x4F, 0x4C, 0x44, 0x46, 0x43};
     void last_words_then(bool ka, const uint8_t (&who)[4], int live_ms = 0) {
         held = true;
         kestrel = true;
         for (int i = 0; i < 40; i++) {
             to_goggles(2, version());
+            to_goggles(2, sky::Proto().build(0x02, kFcWords, sizeof kFcWords));
+            to_goggles(2, ack(sky::CMD_SET_SAT, (uint8_t)(0x10 + i)));
             to_goggles(3, header(true, (uint16_t)(100 + i)));
         }
         link(0);
@@ -172,6 +181,7 @@ struct FakeBb {
             return 0;
         }
         if (code == (uint32_t)BB_GET_STATUS && out) {
+            if (on_status) on_status();
             bb_get_status_out_t s;
             memset(&s, 0, sizeof s);
             s.role = BB_ROLE_DEV;
@@ -210,7 +220,7 @@ struct FakeBb {
             if (refuse_next.exchange(false)) return -1;
             c.state = state; c.unit = unit;
             { std::lock_guard<std::mutex> g(m); commands.push_back(c); }
-            if (state == 2 && acks) to_goggles(2, ack(c.cmd, c.seq));
+            if (state == 2 && acks && c.cmd != no_ack) to_goggles(2, ack(c.cmd, c.seq));
             i += whole;
         }
         return (int)n;
@@ -232,6 +242,7 @@ struct FakeBb {
         if (held) { cv.wait_for(g, std::chrono::milliseconds(std::min(wait_ms, 5))); return -1; }
         if (port == 2 && state == 2 && says && ms() - said_ms >= 500) { said_ms = ms(); q.push_back(version()); }
         if (port == 2 && slow_ms) { g.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms)); g.lock(); }
+        if (port == 3 && ms() < big_until) { memset(b, 0x55, n); return (int)n; }
         if (port == 3 && ms() < live_until) {
             g.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); g.lock();
             if (q.empty()) q.push_back(std::vector<uint8_t>(1400, 0x55));

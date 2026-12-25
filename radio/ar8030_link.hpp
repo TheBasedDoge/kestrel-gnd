@@ -251,6 +251,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool     unit_known_ = false;    // identify_peer() has read it, at...
         unsigned unit_downs_ = 0;        // ...this many drops (link_downs_)
         uint64_t identify_again_ms_ = 0;
+        unsigned unit_epoch_ = 0;        // counts the units forgotten: an ack belongs to one
         bool     flush_owed_ = false;    // not all of the old link's is out yet
         size_t   flush_read_[3] = {};    // of the control, video and MSP sockets
         bool     flush_done_[3] = {};
@@ -1046,6 +1047,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
             uint8_t cmd = 0;
             uint64_t until_ms = 0;
             int sends = 0;               // how many times it has gone out
+            unsigned epoch = 0;          // whom it was asked of (unit_epoch_)
             std::vector<uint32_t> list;  // a work channel list's payload, for sending it again
         };
         static constexpr int kSkyAckMs = 1000;

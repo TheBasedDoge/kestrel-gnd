@@ -379,6 +379,7 @@ void Ar8030Link::flush_link() {
     for (int k = 0; k < 3; k++) { flush_done_[k] = false; flush_read_[k] = 0; }
     flush_owed_ = true;
     air_log_scanner_.drop_carry();               // a frame half read
+    { std::lock_guard<std::mutex> lock(fc_rx_mu_); fc_rx_.clear(); }
     drop_stream();
     flush_some();
     link_flushed_ = true;
@@ -399,6 +400,9 @@ void Ar8030Link::flush_some() {
         while (!flush_done_[k]) {
             const int r = fd[k] < 0 ? 0 : read_queued(fd[k], flush_buf_.data(), (uint32_t)flush_buf_.size());
             if (r > 0) flush_read_[k] += (size_t)r;
+            if (r > 0 && flush_read_[k] >= kSocketQueueMax)
+                printf("ar8030: THE OLD LINK'S %s: STOPPED AT %zu bytes, more than its queue holds - the rest is taken for the new link's\n",
+                       kName[k], flush_read_[k]);
             if (r <= 0 || flush_read_[k] >= kSocketQueueMax) flush_done_[k] = true;
             else if (now_ms() >= until) {
                 printf("ar8030: THE OLD LINK'S %s IS NOT ALL OUT after 50 ms (%zu bytes) - what comes in is nobody's until it is\n",
@@ -484,6 +488,7 @@ void Ar8030Link::drain_msp_socket() {
             printf("%s\n", n > 32 ? " ..." : "");
         }
 
+        if (!unit_read()) continue;      // another unit's, for all that is known (on_ctrl_bytes)
         msp_bytes += (unsigned long long)n;
         fc_out_.bytes(buf, (size_t)n);
     }
@@ -748,7 +753,7 @@ bool Ar8030Link::connect_bb() {
     linked_peer_.store(0);
     linked_unnamed_.store(false);
     link_downs_seen_ = link_downs_.load();
-    link_flushed_ = true;                    // sockets of its own, below
+    link_flushed_ = false;                   // (what is said until the link is taken up: see there)
     flush_owed_ = false;
     unit_known_ = false;
     connected_ms_ = now_ms();

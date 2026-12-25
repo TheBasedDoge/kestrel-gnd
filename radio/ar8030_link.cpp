@@ -692,6 +692,9 @@ void Ar8030Link::run() {
                 // handshake, and the state of the one before goes with it.
                 if (hs_on_link && ls == 2) {
                     const std::string key = sky_cfg_key;
+                    // What came in since the connect is kept for the unit that was
+                    // read in its handshake, if it is on still: for another,
+                    // identify_peer() throws it away.
                     identify_peer();
                     if (sky_cfg_key != key) {
                         printf("ar8030: link up with another unit than the connect's handshake "
