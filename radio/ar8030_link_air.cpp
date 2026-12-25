@@ -181,6 +181,11 @@ void Ar8030Link::load_sky_config() {
            sky_cfg.focus_en);
     }
     sky_kept_ = sky_cfg;
+    show_sky_config();
+}
+
+// What sky_cfg holds, where it is shown and asked for: the menu's rows.
+void Ar8030Link::show_sky_config() {
     // The video mode is this air unit's too: the one the handshake asks for,
     // so nothing asks for another after it (a mode picked for the last unit
     // switched this one's encoder twice at every link-up).
@@ -219,8 +224,11 @@ void Ar8030Link::load_sky_config() {
 // on: that is meant for the last one. What a unit said or took, with nobody on now,
 // may have been another's that has gone again. Not stored is always said.
 //
-// Another one on by its name is a switch no event told of, found here: taken for the
-// drop it was, as the run loop's look at the name does.
+// Not the one it was, whatever the radio says instead (another's name, none, nobody on,
+// no answer): what was learnt on this link may be another's as well, and what runs may
+// be a pick another one took. Taken for a drop no event told of, as a handshake takes it
+// (on_course): all of it is forgotten, and whoever is on is read again. (With a single
+// unit paired it is that one, named or not: the radio admits no other, unit_on_link.)
 //
 // (A frame does not say whose it is. A unit that comes, speaks and is gone again
 // with the first one back before the radio is asked cannot be told by any of this.)
@@ -230,23 +238,26 @@ bool Ar8030Link::key_still_on(const char* what, From from) {
     std::string on;
     bool answered = false;
     const bool linked = unit_on_link(&on, nullptr, &answered);
-    if (answered && (linked ? on == sky_cfg_key : from == From::Pilot)) return true;
+    if (linked ? on == sky_cfg_key : answered && from == From::Pilot) return true;
     printf("ar8030: %s NOT STORED for %s: %s\n", what, sky_cfg_key.c_str(),
-           !answered ? "the radio does not say who is on the link" :
+           !answered ? "the radio does not answer who is on the link" :
            !linked ? "nobody is on the link now" :
            on.empty() ? "a unit without a name is on the link" : (on + " is on the link").c_str());
-    if (answered && linked && !on.empty()) {
-        std::lock_guard<bus::PiMutex> g(link_state_mtx_);
-        note_drop();
-    }
+    std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+    note_drop();
     return false;
 }
 
-void Ar8030Link::save_sky_config() {
-    if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return; }
-    // Refused, the struct goes back to what is stored: all of it is written at the
-    // next save, which may be this unit's again.
-    if (!key_still_on("CAMERA SETTINGS", From::Unit)) { sky_cfg = sky_kept_; return; }
+// False: refused. The struct goes back to what is stored (all of it is written at the
+// next save, which may be this unit's again), and so do the menu's rows.
+bool Ar8030Link::save_sky_config() {
+    if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return true; }
+    if (!key_still_on("CAMERA SETTINGS", From::Unit)) {
+        sky_cfg = sky_kept_;
+        remode_after_angle_ = false;
+        show_sky_config();
+        return false;
+    }
     sky_kept_ = sky_cfg;
     Settings &st = settings_;
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_w"),   (int)sky_cfg.ch0_w);
@@ -262,6 +273,7 @@ void Ar8030Link::save_sky_config() {
     st.set(radio::setting::air_camera(sky_cfg_key, "flip"),    (int)sky_cfg.angle);     // read back as "flip" (load_sky_config)
     st.set(radio::setting::air_camera(sky_cfg_key, "dnr3d"),   (int)sky_cfg.dnr_3d);
     st.set(radio::setting::air_camera(sky_cfg_key, "focus"),   (int)sky_cfg.focus_en);
+    return true;
 }
 
 // The radio side of the same: the TX power this air unit last ran with. Until
@@ -310,7 +322,9 @@ void Ar8030Link::save_sky_link() {
     const auto s = radio::setting::air_tx_power_mw(sky_cfg_key, 0);
     if (settings_.get(s) == tx_power_want_mw) return;
     if (!key_still_on("POWER", From::Pilot)) {
-        tx_power_want_mw = settings_.get(radio::setting::air_tx_power_mw(sky_cfg_key, settings_.get(radio::setting::tx_power_mw)));
+        const int kept = settings_.get(radio::setting::air_tx_power_mw(sky_cfg_key, settings_.get(radio::setting::tx_power_mw)));
+        tx_power_want_mw = kept;
+        model_.update_air_radio([&](air::RadioState& r) { r.tx_power_want_mw = kept; r.want_back_n++; });
         return;
     }
     settings_.set(s, tx_power_want_mw);
@@ -730,7 +744,7 @@ void Ar8030Link::sky_ack_done(int status) {
             // corrupt a field we do not understand.
             default: break;
         }
-        save_sky_config();
+        if (!save_sky_config()) { sky_ack_ = SkyAckWait(); return; }   // taken by another unit
         // What the camera runs now, in the model too: a reader of its state
         // (the Ascent menu) shows it, and the next report of the whole config
         // (camera_n, the EV/WB readback) carries it - not the handshake's
@@ -915,10 +929,12 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
                     // before) while the air unit ran its own (High by default).
                     // Kept, as the menu's settings are: a handshake restores
                     // the stored config, and the stock capture's byte would win.
+                    bool its_own = true;
                     if (sky_cfg.dnr_3d != air.dnr_3d) {
                         sky_cfg.dnr_3d = air.dnr_3d;
-                        save_sky_config();
+                        its_own = save_sky_config();
                     }
+                    if (its_own) {
                     model_.update_camera([&](air::CameraState& c) { c.dnr3d = air.dnr_3d; c.dnr_n++; });
                     // Its rotation likewise: the menu shows what it runs.
                     model_.update_camera([&](air::CameraState& c) { c.angle = air.angle; c.angle_n++; });
@@ -932,6 +948,7 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
                             model_.update_camera([&](air::CameraState& c) { c.video_mode = m; c.mode_n++; });
                             break;
                         }
+                    }
                     printf("ar8030: air unit reports ch0=%ux%u@%u ev=%d sat=%u "
                            "sharp=%u contrast=%u scene=%u awb=%u flicker=%u "
                            "angle=%u dnr3d=%u focus=%u\n",

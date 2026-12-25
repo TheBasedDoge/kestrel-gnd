@@ -1132,7 +1132,7 @@ class OSD : public display::VideoListener {
         air::UnitState air_unit_;
         air::RadioState air_radio_;
         air::CameraState camera_seen_;
-        uint32_t standby_seen_n_ = 0, levels_seen_n_ = 0;
+        uint32_t standby_seen_n_ = 0, levels_seen_n_ = 0, want_back_seen_n_ = 0;
         void follow_air(const air::CameraState& c);
         std::deque<StatsResend> resend_hist_;        // the last 16384, oldest first
         // TX power as the radios last said it, dBm (0: not known): kept by

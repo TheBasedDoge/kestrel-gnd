@@ -1039,10 +1039,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         sky::SkyConfig sky_cfg;
         sky::SkyConfig sky_kept_;        // as it is stored under sky_cfg_key
         std::string    sky_cfg_key;      // "sky_E5DA0008" - empty until known
+        void  show_sky_config();
         void  set_sky_key_from_mac(const uint8_t mac[4]);
         void  identify_peer();          // the air unit actually linked, from BB_GET_STATUS
         void  load_sky_config();
-        void  save_sky_config();
+        bool  save_sky_config();
         // The TX power this air unit last ran with, kept beside its camera
         // settings. The channel is not kept: the air unit decides it.
         void  load_sky_link();

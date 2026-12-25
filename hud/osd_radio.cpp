@@ -128,4 +128,7 @@ void OSD::follow_air(const air::CameraState& c) {
     // what it is (a Lite+ would be offered a Lite's).
     if (air_radio_.levels_n != levels_seen_n_ && !menu_open) menu_ar_power = link_view().tx_power_want_mw;
     levels_seen_n_ = air_radio_.levels_n;
+    // A pick that was not kept: the row shows the one before again, menu open or not.
+    if (air_radio_.want_back_n != want_back_seen_n_) menu_ar_power = air_radio_.tx_power_want_mw;
+    want_back_seen_n_ = air_radio_.want_back_n;
 }

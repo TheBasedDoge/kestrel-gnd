@@ -90,7 +90,7 @@ struct Goggles {
         }
         fake_bb.state = 0; fake_bb.unit = 0; fake_bb.opens = 0; fake_bb.kestrel = true; fake_bb.says = true;
         fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.big_left = 0; fake_bb.found = false; fake_bb.acks = true; fake_bb.no_ack = -1;
-        { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); fake_bb.was_state = 2; }
+        { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); fake_bb.was_state = 2; fake_bb.no_status = 0; }
         peer(0xA1, 0xB2, 0xC3, 0xD4);
         settings.load(dir + "/settings");
         settings.set(radio::setting::ar8030_last_peer, (int)0xA1B2C3D4u);
@@ -429,42 +429,139 @@ void only_the_radio_thread_knows() {
 }
 void everyone_knows() { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); }
 
-// ...and the first one is back before anyone saw the other: what the other took is not
-// written under it with the next setting of its own. (Every setting is, each time.)
-void setting_of_one_in_between(uint8_t first_byte, const char* refused) {
-    Goggles g(true);
-    kestrel_first(g);
-    auto done = std::make_shared<std::atomic<bool>>(false);
-    fake_bb.on_command = [done, first_byte](const FakeBb::Command& c) {
-        if (c.cmd != sky::CMD_SET_SAT || done->exchange(true)) return;
-        only_the_radio_thread_knows();
-        fake_bb.link(0);
-        peer(first_byte, first_byte == 0x11 ? 0x22 : 0, first_byte == 0x11 ? 0x33 : 0, first_byte == 0x11 ? 0x44 : 0);
-        fake_bb.link(2);
-    };
-    // The radio thread asks who is on once, as the other's ack is in; by the next time
-    // it asks, the first one is back.
+// ...and the first one is back before anyone saw the other. The radio thread asks who is
+// on once, as the other has said or taken something; by the next time it asks, the first
+// one is back. The other: named, without a name, gone again already, or the radio does
+// not answer (it is asked three times over).
+enum class Other { Named, Unnamed, Gone, NotAnswered };
+void other_on(Other o) {
+    only_the_radio_thread_knows();
+    fake_bb.link(0);
+    if (o == Other::Named) peer(0x11, 0x22, 0x33, 0x44); else peer(0x66, 0, 0, 0);
+    fake_bb.link(2);
+    if (o == Other::Gone) fake_bb.link(0);
+    if (o == Other::NotAnswered) fake_bb.no_status = 3;
     auto asked = std::make_shared<std::atomic<int>>(0);
-    fake_bb.on_status = [done, asked] {
-        if (!*done || *asked >= 2) return;
+    fake_bb.on_status = [asked] {
+        if (*asked >= 2) return;
         { std::lock_guard<std::mutex> l(fake_bb.m); if (!fake_bb.told_now || *fake_bb.told_now != std::this_thread::get_id()) return; }
         if (++*asked != 2) return;
         fake_bb.link(0);
         peer(0xA1, 0xB2, 0xC3, 0xD4);
         fake_bb.link(2);
     };
+}
+std::string not_stored(const char* what, Other o) {
+    return std::string(what) + " NOT STORED for sky_A1B2C3D4: " +
+           (o == Other::Named ? "sky_11223344 is on the link" : o == Other::Unnamed ? "a unit without a name is on the link" :
+            o == Other::Gone ? "nobody is on the link now" : "the radio does not answer who is on the link");
+}
+
+// What the other took is not written under the first one's key with the next setting of
+// its own (every setting is, each time), nor is it what the menu shows.
+void setting_of_one_in_between(Other o) {
+    Goggles g(true);
+    kestrel_first(g);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    fake_bb.on_command = [done, o](const FakeBb::Command& c) {
+        if (c.cmd != sky::CMD_SET_SAT || done->exchange(true)) return;
+        other_on(o);
+        if (o == Other::Gone) fake_bb.to_goggles(2, FakeBb::ack(c.cmd, c.seq));   // its last word
+    };
+    std::atomic<bool> look{true}, shown{false};
+    std::thread menu([&] { while (look) { if (g.model->camera().state().sat == 3) shown = true; std::this_thread::sleep_for(std::chrono::microseconds(100)); } });
     g.model->camera().set(air::CameraField::SAT, 3);
-    check(within(4, [&] { return g.said(refused); }), "what the other took is not stored");
+    const bool said = within(4, [&] { return g.said(not_stored("CAMERA SETTINGS", o).c_str()); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    look = false;
+    menu.join();
+    check(said, "what the other took is not stored");
+    check(!shown && g.model->camera().state().sat == 9, "nor shown");
     g.model->camera().set(air::CameraField::CONTRAST, 4);
     const auto stored = [&](const char* k) { return g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", k)); };
     check(within(15, [&] { return stored("contrast") == 4; }), "the first one's next setting is");
     check(stored("sat") == 9, "and the other's not with it");
 }
-void setting_of_another_in_between() {
-    setting_of_one_in_between(0x11, "CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link");
+void setting_of_another_in_between() { setting_of_one_in_between(Other::Named); }
+void setting_of_one_unnamed_in_between() { setting_of_one_in_between(Other::Unnamed); }
+void setting_of_one_gone_again() { setting_of_one_in_between(Other::Gone); }
+
+// The same with what it runs: a stock unit's record, and a kestrel-air in between.
+void record_of_one_in_between(Other o) {
+    Goggles g(false);
+    fake_bb.kestrel = false;
+    g.start();
+    check(within(10, [] { return fake_bb.sent(-1).size() >= 10; }), "a start");
+    fake_bb.link(2);
+    check(within(8, [] { return whole_handshake(1); }), "the stock unit");
+    check(within(15, [] { return fake_bb.sent(-1, FakeBb::ms() - 1200).empty(); }), "all of it said and done");
+    fake_bb.says = false;                                  // it says nothing more: nothing to put it right
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    fake_bb.on_video = [done, o] { if (!done->exchange(true)) other_on(o); };
+    for (int i = 0; i < 5; i++) fake_bb.to_goggles(3, FakeBb::header(true, (uint16_t)(100 + i)));
+    check(within(4, [&] { return g.said(not_stored("WHAT IT RUNS", o).c_str()); }), "what the other runs is not stored");
+    const uint64_t back = FakeBb::ms();
+    check(within(12, [&] { return whole_handshake(3 + (o == Other::Gone), back - 200) || fake_bb.sent(-1, back).size() >= 10; }), "the first one gets a handshake");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    check(g.runs("sky_A1B2C3D4") == 0, "and keeps its own record");
+    check(!g.link->air_is_kestrel(), "and is not taken for the other");
 }
-void setting_of_one_unnamed_in_between() {
-    setting_of_one_in_between(0x66, "CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: a unit without a name is on the link");
+void record_of_one_unnamed_in_between() { record_of_one_in_between(Other::Unnamed); }
+void record_of_one_not_answered_for() { record_of_one_in_between(Other::NotAnswered); }
+void record_of_one_gone_again() { record_of_one_in_between(Other::Gone); }
+
+// And the power: picked while the other was on, so that one took it. The first one's own
+// again, stored, flown and shown.
+void power_of_one_unnamed_in_between() {
+    Goggles g(true);
+    auto next = std::make_shared<std::atomic<bool>>(false);
+    kestrel_first(g);
+    fake_bb.on_command = [next](const FakeBb::Command& c) { if (c.cmd == sky::CMD_SET_EV && !next->exchange(true)) other_on(Other::Unnamed); };
+    // (Sent with the setting: applied before that one's ack is read.)
+    g.model->camera().set(air::CameraField::EV, 1);
+    g.model->air_radio().set_tx_power(100);
+    check(within(4, [&] { return g.said("NOT STORED for sky_A1B2C3D4: a unit without a name is on the link"); }), "not stored");
+    const uint64_t back = FakeBb::ms();
+    check(within(15, [&] { return whole_handshake(3, back - 200); }), "the first one, back");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    check(g.settings.get(radio::setting::air_tx_power_mw("sky_A1B2C3D4", 0)) == 500, "its own is what is stored");
+    check(heard(3, back - 200).power == std::set<int>{500}, "what it is told");
+    check(within(3, [&] { return g.model->air_radio().state().tx_power_want_mw == 500; }), "and what is shown");
+}
+
+// The radio does not answer who is on: not stored, and read again before anything is.
+void the_radio_does_not_answer() {
+    Goggles g(true);
+    kestrel_first(g);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    fake_bb.on_command = [done](const FakeBb::Command& c) {
+        if (c.cmd != sky::CMD_SET_SAT || done->exchange(true)) return;
+        only_the_radio_thread_knows();
+        fake_bb.no_status = 3;                             // (it is asked three times over)
+    };
+    g.model->camera().set(air::CameraField::SAT, 3);
+    const auto stored = [&](const char* k) { return g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", k)); };
+    check(within(4, [&] { return g.said("CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: the radio does not answer who is on the link"); }), "not stored");
+    const uint64_t at = FakeBb::ms();
+    check(stored("sat") == 9, "what was stays");
+    check(within(12, [&] { return whole_handshake(1, at); }), "it is read again, as on a new link");
+    check(heard(1, at).sat == std::set<int>{9}, "with its own settings");
+    g.model->camera().set(air::CameraField::SAT, 5);
+    check(within(8, [&] { return stored("sat") == 5; }), "and the next one is stored");
+}
+// ...with one unit paired it can only be that one.
+void the_radio_does_not_answer_and_one_paired() {
+    Goggles g(true, "A1:B2:C3:D4\n");
+    kestrel_first(g);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    fake_bb.on_command = [done](const FakeBb::Command& c) {
+        if (c.cmd != sky::CMD_SET_SAT || done->exchange(true)) return;
+        only_the_radio_thread_knows();
+        fake_bb.no_status = 3;
+    };
+    g.model->camera().set(air::CameraField::SAT, 3);
+    check(within(4, [&] { return g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", "sat")) == 3; }), "stored");
+    check(!g.said("NOT STORED"), "nothing refused");
 }
 
 // A power picked as another unit has just linked and the state last polled is still "not
@@ -494,6 +591,7 @@ void power_in_the_poll_window() {
     check(within(4, [&] { return g.said("POWER NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link"); }), "it is not stored as the first one's");
     const auto stored = [&] { return g.settings.get(radio::setting::air_tx_power_mw("sky_A1B2C3D4", 0)); };
     check(stored() == 500, "whose own stays");
+    check(within(3, [&] { const auto r = g.model->air_radio().state(); return r.want_back_n && r.tx_power_want_mw != 100; }), "and the menu is told");
     // The first one back, and nobody saw the other: on its own power again.
     fake_bb.link(0);
     peer(0xA1, 0xB2, 0xC3, 0xD4);
@@ -835,6 +933,13 @@ int main(int argc, char** argv) {
         {"a setting after a switch and no event", setting_after_a_switch_and_no_event},
         {"a setting of another in between", setting_of_another_in_between},
         {"a setting of one unnamed in between", setting_of_one_unnamed_in_between},
+        {"a setting of one gone again", setting_of_one_gone_again},
+        {"what one unnamed in between runs", record_of_one_unnamed_in_between},
+        {"what one gone again runs", record_of_one_gone_again},
+        {"what one not answered for runs", record_of_one_not_answered_for},
+        {"power of one unnamed in between", power_of_one_unnamed_in_between},
+        {"the radio does not answer", the_radio_does_not_answer},
+        {"the radio does not answer, one paired", the_radio_does_not_answer_and_one_paired},
         {"power in the poll window", power_in_the_poll_window},
         {"kestrel-air after stock and no event", kestrel_after_stock_and_no_event},
         {"another unit in a bandwidth change", other_unit_in_a_bandwidth_change}, {"another unit in one unseen", other_unit_in_one_unseen},
