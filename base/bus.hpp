@@ -18,6 +18,7 @@
 // the radio's model keeps each part's state in a Topic, its streams in a Ring);
 // a caller sees the part's interface, never these.
 
+#include <cerrno>
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -69,6 +70,14 @@ private:
 };
 
 // ---- Priority inheritance ---------------------------------------------------
+// Which locks have it: on the AR9311 receivers, every one that the radio (FIFO
+// 40), the screen (30) or a decoder thread (20) shares with an ordinary thread.
+// The others in that build are plain on purpose: only ordinary threads take
+// them (the menu's, the players', the exports', the log's writers, the panel's),
+// or a real-time one only at a start or an end, or for a wait that is the card's
+// anyway (Settings::flush). A lock added there for one of the three wants one
+// of these. The VRX Pro's own code (display/drm, display/renderer,
+// hal/rockchip, hal/ffmpeg, hud/osd, dvr/dvr, web) is not converted.
 // Which protocol the locks below got: asked for is not given. A kernel or a
 // libc without it leaves a plain lock, and the wait it was meant to bound is
 // back; that is said at once, and the counts by say_lock_protocol().
@@ -81,7 +90,11 @@ inline bool make_pi_mutex(pthread_mutex_t* m) {
     pthread_mutexattr_t a;
     int err = pthread_mutexattr_init(&a);
     if (!err) {
+        int got = PTHREAD_PRIO_NONE;
         err = pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+        // Read back: a yes is counted for what the lock is made with.
+        if (!err) err = pthread_mutexattr_getprotocol(&a, &got);
+        if (!err && got != PTHREAD_PRIO_INHERIT) err = ENOTSUP;
         if (!err) err = pthread_mutex_init(m, &a);
         pthread_mutexattr_destroy(&a);
     }
