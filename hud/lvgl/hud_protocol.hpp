@@ -5,6 +5,7 @@
 #include <cstddef>
 
 namespace kestrel_ui::hud_ipc {
+constexpr uint16_t version = 6;       // both ends come from one build: another is refused
 constexpr size_t max_packet = 8192, max_regions = 8;
 enum class Type : uint16_t { Hello = 1, Setup = 2, Data = 3, Frame = 4, Release = 5 };
 enum class Role : uint32_t { Hud = 0, LeftWing = 1, RightWing = 2, Status = 3 };
