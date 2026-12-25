@@ -145,6 +145,7 @@ class FrameScanner {
     void feed(const uint8_t* buf, size_t n, std::vector<Chunk>* out);
     Stats stats() const { return stats_; }
     size_t carry() const { return buf_.size(); }
+    void drop_carry() { buf_.clear(); bad_streak_ = 0; }   // half a frame of a link that is gone
     static constexpr size_t kMaxCarry = 16384;
     // cmd + payload; a log chunk is at most 540. A larger claim
     // is a false sync, resynced past at once instead of waited

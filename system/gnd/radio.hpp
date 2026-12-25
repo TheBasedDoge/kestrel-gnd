@@ -126,6 +126,12 @@ struct RadioState {
     int bind_state = 0;        // BindState
     int bind_secs_left = 0;
     unsigned bind_peer = 0;    // peer MAC, packed big-endian
+    // The air unit on the link, once read (0: none), packed the same way; how
+    // many are paired, any of which may link; whether it is another than last time.
+    unsigned linked_peer = 0;
+    int paired_count = 0;
+    bool linked_other = false;
+    bool linked_unnamed = false;   // linked to one of them, and the radio does not say which
     uint32_t taken = 0;        // the last change carried out (Ticket::seq)
 };
 

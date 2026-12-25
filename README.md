@@ -204,8 +204,8 @@ The result is written to `/factory/user_cfg.json` as a 100-entry ring,
 `bb_mac_addr_0`..`bb_mac_addr_99` with `save_candidate_position` pointing at the
 next slot, matching the stock format exactly. An address already in the ring is
 left alone rather than rewritten. All of them are pushed to the radio as the
-candidate list at startup, and `--ar8030-ap-index N` picks which one to
-associate with when several are known.
+candidate list at startup, so whichever paired unit is on links; the log and the
+goggles' screen say which. `--ar8030-ap-index N` links with that one only.
 
 ## Source layout
 

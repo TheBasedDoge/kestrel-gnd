@@ -47,6 +47,7 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
     if (cfg.peer) {
         peers_ = {*cfg.peer};
         session_peer_ = true;
+        if (ap_index != 0) printf("ar8030: --ar8030-ap-index %d IS NOT USED: a unit is named for this session, and only that one is linked with\n", ap_index);
     } else if (native_sdio_) {
         peers_ = radio::load_native_peers(pairing_file_);
         // Units paired before the file kept more than one: their settings
@@ -58,6 +59,8 @@ Ar8030Link::Ar8030Link(radio::Model& model, const Ar8030Config& cfg,
         if (peers_.size() != had && !radio::save_native_peers(pairing_file_, peers_))
             printf("ar8030: WARNING could not save the migrated pairing list to %s - "
                    "it is rebuilt from settings next boot\n", pairing_file_.c_str());
+        settle_only(peers_);
+        if (ap_index != 0) { if (only_) peers_ = {*only_}; else peers_.clear(); }
         std::string names;
         for (const auto& p : peers_) {
             char m[16];
@@ -331,6 +334,12 @@ void Ar8030Link::apply(const radio::Command& c) {
         } else {
             const int bw = a->mhz == 20 ? 20 : 40;
             const int was = max_bw_mhz;
+            // A native receiver's radio is not restarted from here
+            // (restart_with): its width stays what the radio runs.
+            if (bw != was && native_sdio_) {
+                printf("ar8030: max bandwidth %d MHz needs the radio restarted - kept %d MHz\n", bw, was);
+                return;
+            }
             max_bw_mhz = bw;
             request_setting(CAM_MAX_BW, bw);
             if (bw != was) restart_with(radio::setting::ar8030_max_bw_mhz, bw, "max bandwidth");
@@ -338,7 +347,16 @@ void Ar8030Link::apply(const radio::Command& c) {
     } else if (const auto* a = std::get_if<cmd::Firmware>(&c)) {
         // Which baseband firmware bb_only.sh uploads with the radio (0 stock,
         // 1 Open8030): loaded with it, so a change restarts it.
+        // Not on a native receiver, whose radio is not restarted from here
+        // (restart_with): radio_fw would describe firmware that is not
+        // running - the caps sent, the channel list, the event
+        // subscriptions at the next reopen and what the menu shows.
         const int was = radio_fw;
+        if (a->firmware != was && native_sdio_) {
+            printf("ar8030: radio firmware %s needs the radio restarted - kept %s\n",
+                   a->firmware ? "Open8030" : "stock", was ? "Open8030" : "stock");
+            return;
+        }
         radio_fw = a->firmware;
         if (a->firmware != was) restart_with(radio::setting::ar8030_firmware, a->firmware, a->firmware ? "radio firmware Open8030" : "radio firmware stock");
     } else if (const auto* a = std::get_if<cmd::LinkProfile>(&c)) {
@@ -433,6 +451,10 @@ radio::State Ar8030Link::held() const {
     s.bind_state = bind_state.load();
     s.bind_secs_left = bind_secs_left.load();
     s.bind_peer = bind_peer.load();
+    s.linked_peer = linked_peer_.load();
+    s.paired_count = paired_count_.load();
+    s.linked_other = linked_other_.load();
+    s.linked_unnamed = linked_unnamed_.load();
     s.resend_known = resend_known_.load();
     return s;
 }
@@ -473,6 +495,26 @@ void Ar8030Link::request_setting(int field, int value) {
 
 
 
+// The stream starts again: accum_base_ moves past what goes, so a packet's end or
+// slice checksum still pending is not looked for in the next bytes (false
+// "damaged" counts).
+void Ar8030Link::drop_stream() {
+    accum_base_ += accum.size();
+    accum.clear();
+    pkt_end_pos_ = 0;
+    if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
+}
+
+// The radio closed; the run loop opens it again.
+void Ar8030Link::reopen_radio() {
+    if (link_lost_ms_) lost_reopened_ = true;
+    link_lost_ms_ = 0;
+    disconnect_bb();
+    drop_stream();
+    read_timeouts = 0;
+    sleep(1);
+}
+
 void Ar8030Link::run() {
     // stdout is block-buffered when redirected to a file; line-buffer it so
     // the connect/socket diagnostics below actually reach the log.
@@ -489,7 +531,6 @@ void Ar8030Link::run() {
 
     while (!*should_stop) {
         bb_watchdog_alive();   // the loop is still going round
-        if (air_info_clear_.exchange(false)) clear_air_info();   // the link went down (on_link_event)
         model_.take_commands(*this);   // the menu's, since the last pass
         bw_poll();
         if (sockfd < 0) {
@@ -534,13 +575,21 @@ void Ar8030Link::run() {
         // Keep the OSD repainting even with no video: its render is driven by
         // frame updates, so an unlinked air unit would otherwise leave the
         // last (empty) frame on screen forever. Pipeline does the same at 1Hz.
-        drain_control_socket();
-        drain_msp_socket();
+        // (Up, and not taken up yet, or its state not read since the connect: left
+        // for the next pass, when it is known whose they are.)
+        if (flush_owed_) flush_some();
+        const int st = link_state_.load();
+        if (st < 0 ? now_ms() - opened_ms_ > 3000 : st != 2 || link_settled()) {
+            drain_control_socket();
+            drain_msp_socket();
+        }
         // (The channel scan is the stats thread's: a radio round trip here
         // would stall the video.)
 
+        // A link whose unit is not read yet (below): the menu's requests wait.
+        const bool unread = link_state_.load() == 2 && !link_settled();
         // A menu mode change parked by the OSD thread.
-        int want = pending_mode_index.exchange(-1);
+        int want = unread ? -1 : pending_mode_index.exchange(-1);
         if (want >= 0 && want < sky::kFpvModeCount) {
             const sky::VideoMode& m = sky::kFpvModes[want];
             if ((air_modes_said_ && !(air_modes_.load() >> want & 1)) ||
@@ -571,7 +620,7 @@ void Ar8030Link::run() {
             printf("ar8030: rotate taken - the camera's mode again, %dx%d@%d\n", mode_w, mode_h, mode_fps);
             apply_video_mode();
         }
-        apply_pending_rf();
+        if (!unread) apply_pending_rf();
         chan_follow_poll();
         if (region_due.load() && now_ms() >= region_retry_ms_ && region_due.exchange(false)) region_auto_apply();
         // Binding, if the menu or the front-panel button asked for it. One
@@ -593,7 +642,29 @@ void Ar8030Link::run() {
                 // The state comes from the stats thread's poll (400 ms on
                 // Artosyn's library, 5 s on ar_libre) and, on ar_libre, from
                 // the chip's link-state event the moment it changes. Reading it costs nothing, so every pass.
+                // The drops first: one after it is read is the next pass's.
+                const unsigned downs = link_downs_.load();
+                // The link went down (on_link_event, which says so before it
+                // counts it) - also where it is back before this loop looked: the
+                // unit on it now may be another. From the count on, nothing that
+                // comes in is taken for anyone's (drop_unseen) until here.
+                if (air_info_clear_.exchange(false)) { flush_link(); forget_air_unit(); }
                 int ls = link_state_.load();
+                if (ls == 2 && last_link_state == 2 && downs != link_downs_seen_) {
+                    // Down and up again before this loop looked (a handshake
+                    // takes 2.5 s, a wait for video half a second). Right after
+                    // a bandwidth change it is the same link re-formed, as
+                    // below; else a new one, with whichever unit answered.
+                    const uint64_t bw = bw_change_ms_.load(), at = link_down_at_ms_.load();
+                    if (bw && at >= bw && at - bw <= 2000 && tl - at <= radio::kRetuneGraceMs && same_unit_back()) {
+                        printf("ar8030: link re-formed by a bandwidth change, unseen - same link, video goes on\n");
+                    } else {
+                        printf("ar8030: the link went down and came back before this loop looked - taken as a new one\n");
+                        link_down_ms_ = at;
+                        last_link_state = 0;
+                    }
+                }
+                link_downs_seen_ = downs;
                 if (retune_grace_expired(tl, retune_down_ms_, ls)) {
                     printf("ar8030: bandwidth retune did not restore the link - resuming loss recovery\n");
                     if (!lost_reopened_) link_lost_ms_ = retune_down_ms_;
@@ -602,6 +673,36 @@ void Ar8030Link::run() {
                 }
                 try_next_peer(tl, ls);
                 // (The HUD is told by the stats thread and the event handler.)
+                // Asked at the first change of state after a connect: did its
+                // handshake go out over this very link (see connect_bb)? Not
+                // necessarily the first pass - start_stats() puts the state
+                // back to -1 and the stats thread's first poll brings the 2.
+                // A link event since the handshake means the link it rode is
+                // not this one.
+                bool hs_on_link = false;
+                if (connect_hs_on_link_ && ls >= 0 && ls != last_link_state) {
+                    hs_on_link = link_events_.load() == connect_hs_events_;
+                    connect_hs_on_link_ = false;
+                }
+                // Which unit answered is read only at a handshake's start
+                // (identify_peer), and the connect's started before the link:
+                // its frames were built for the unit last linked, on that
+                // one's key. Another unit (a drone switched with the goggles
+                // off, or one admitted as a candidate) gets the whole
+                // handshake, and the state of the one before goes with it.
+                if (hs_on_link && ls == 2) {
+                    const std::string key = sky_cfg_key;
+                    // What came in since the connect is kept for the unit that was
+                    // read in its handshake, if it is on still: for another,
+                    // identify_peer() throws it away.
+                    identify_peer();
+                    if (sky_cfg_key != key) {
+                        printf("ar8030: link up with another unit than the connect's handshake "
+                               "was built for (%s -> %s) - sending it again\n",
+                               key.empty() ? "none" : key.c_str(), sky_cfg_key.c_str());
+                        hs_on_link = false;
+                    }
+                }
                 if (ls >= 0 && ls != last_link_state) {
                     chan_settle_ms_ = tl + 6000;
                     printf("ar8030: link state %d -> %d (%s) +%llums since radio start%s%llu%s\n",
@@ -627,7 +728,7 @@ void Ar8030Link::run() {
                         if (retune_down_ms_)
                             printf("ar8030: link re-forming after a bandwidth change\n");
                     }
-                    const bool retune = ls == 2 && retune_down_ms_ && tl - retune_down_ms_ <= radio::kRetuneGraceMs;
+                    const bool retune = ls == 2 && retune_down_ms_ && tl - retune_down_ms_ <= radio::kRetuneGraceMs && same_unit_back();
                     if (ls == 2) retune_down_ms_ = 0;
                     // A channel pinned from the menu holds only while the link
                     // does. The air unit decides the channel - after a restart
@@ -644,6 +745,31 @@ void Ar8030Link::run() {
                     if (retune) {
                         drop_pictures();
                         printf("ar8030: link back after the bandwidth change - same link, video goes on\n");
+                    } else if (ls == 2 && hs_on_link) {
+                        // The link came up while connect_bb()'s handshake was
+                        // going out - at a start with the air unit already on,
+                        // the usual case now that the radio loads in the
+                        // background. The air unit heard it and is streaming;
+                        // the resync connect_bb() armed at the socket is still
+                        // on. A second handshake here cost ~3 s of picture at
+                        // every start (ten frames 250 ms apart, the gate armed
+                        // again behind them) and told the air unit nothing new.
+                        // From the fourth frame on, frames 0-2 (the first power,
+                        // the work channel list and its resend) went before the
+                        // link: just those go again, ~0.5 s.
+                        if (connect_hs_from_ > 2) {
+                            printf("ar8030: link up - the connect's handshake went over it "
+                                   "from frame %d, sending frames 0-%d again\n",
+                                   connect_hs_from_, connect_hs_from_ - 1);
+                            // Video read in its pauses, as the full one below:
+                            // the air unit is already streaming, and up to nine
+                            // frames of sleep let the radio's buffer overflow.
+                            run_handshake(true, connect_hs_from_);
+                        } else
+                            printf("ar8030: link up - the connect's handshake already "
+                                   "went over it, not sent again\n");
+                        last_rehandshake_ms = tl;
+                        rehandshakes = 0;
                     } else if (ls == 2) {
                         // Whatever is still queued belongs to the link that just
                         // ended. Feeding it to the decoder replays history as
@@ -652,6 +778,9 @@ void Ar8030Link::run() {
                         // out where the aircraft is. Drop it and wait for a
                         // keyframe from the new link.
                         drop_pictures();
+                        // Not done at the drop: no event said there was one (the
+                        // stock library), or it was taken for a bandwidth change's.
+                        if (!link_flushed_) flush_link();
                         live_cap_valid_  = false;   // a new link may be a new clock
                         max_hseq_valid_  = false;   // ...and a new picture counter
                         hdr_stale_       = false;
@@ -660,24 +789,59 @@ void Ar8030Link::run() {
                         resync_prev_us_  = 0;
                         resync_prev_cap_ = 0;
                         resync_start_ms_ = now_ms();
-                        air_ver_seen_    = false;   // the next air unit may be the other kind
-                        clear_air_info();
-                        air_hdr_tag_     = false;
-                        air_kestrel_     = false;
-                        air_feat_        = 0;
-                        air_stock_hdrs_  = 0;
-                        model_.update_unit([](air::UnitState &a) { a.stock = false; });
+                        forget_air_unit();          // the next air unit may be the other kind
                         frame_clock_.forget_air();
                         printf("ar8030: link up - dropping video until it arrives "
                                "at the rate it was captured\n");
                         printf("ar8030: link up - sending the air handshake now that "
                                "there is a link to carry it\n");
-                        send_air_handshake(true);
+                        hs_tries_ = 0;
+                        run_handshake(true);
                         last_rehandshake_ms = tl;
                         rehandshakes = 0;
                     }
+                    if (ls == 2) link_flushed_ = false;
                     if (ls == 2 && !frame_mode_due_ms_.load()) frame_mode_due_ms_.store(tl + 1000);   // no event (stock library)
                     last_link_state = ls;
+                }
+                // A handshake that did not all get there, on the link it was for
+                // (a drop in it is the next pass's: a new link sends its own,
+                // one re-formed by a bandwidth change is on this again).
+                if (hs_owed_ms_ && tl >= hs_owed_ms_ && ls == 2 && link_settled()) {
+                    run_handshake(false);
+                    last_rehandshake_ms = now_ms();
+                }
+                // A unit the radio did not name at the link-up, and does now: its
+                // own handshake. (The stats thread's look: none more is made here.)
+                if (unit_unnamed_ && ls == 2 && link_settled() && !hs_owed_ms_) {
+                    const unsigned m = polled_peer_.load();
+                    const uint8_t mac[4] = { (uint8_t)(m >> 24), (uint8_t)(m >> 16), (uint8_t)(m >> 8), (uint8_t)m };
+                    if (m && m != polled_peer_seen_ && paired_unit(mac)) {
+                        printf("ar8030: the radio names the unit now - its own handshake\n");
+                        forget_air_unit();       // heard before it had a name
+                        hs_tries_ = 0;
+                        run_handshake(false);
+                        last_rehandshake_ms = now_ms();
+                    }
+                    polled_peer_seen_ = m;       // (looked up once for each)
+                }
+                // Another paired unit than the one that was read, and no drop said
+                // so (a library without events, whose poll is slower than a drone
+                // switch can be): taken for one, whatever the poll says of the link.
+                // And where nobody could be read at the link-up, again.
+                if (ls == 2 && link_settled() && !hs_owed_ms_) {
+                    const unsigned m = polled_peer_.load(), read = linked_peer_.load();
+                    std::string on;
+                    if (read && m && m != read && unit_key(m) != sky_cfg_key && unit_on_link(&on) && on != sky_cfg_key) {
+                        printf("ar8030: ANOTHER UNIT IS ON THE LINK, and no drop was said - taken as a new link\n");
+                        std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+                        note_drop();
+                    } else if (!unit_read() && !flush_owed_ && tl >= identify_again_ms_) {
+                        identify_again_ms_ = tl + 500;
+                        const std::string key = sky_cfg_key;
+                        identify_peer();
+                        if (unit_read() && sky_cfg_key != key) { hs_tries_ = 0; run_handshake(false); last_rehandshake_ms = now_ms(); }
+                    }
                 }
                 if (frame_mode_changed.exchange(false)) frame_mode_due_ms_.store(tl);   // the menu
                 const uint64_t fm_due = frame_mode_due_ms_.load();
@@ -755,9 +919,23 @@ void Ar8030Link::run() {
                         printf("ar8030: video silent %llums but telemetry still arriving - "
                                "re-sending the air handshake (%d, every 15 s now)\n",
                                (unsigned long long)(t_now - last_data_ms), rehandshakes);
-                    send_air_handshake();
+                    run_handshake(false);
                 }
         };
+        // The clock's say on a radio that brings nothing, whatever the reads
+        // do: they stop counting to 200 while telemetry comes, and a start
+        // without a link, or a loss one reopen did not mend, had only that
+        // count.
+        if (bind_busy()) bind_seen_ms_ = now_ms();
+        const radio::Reopen why = radio::reopen_due(now_ms(), { link_state_.load(), link_lost_ms_, link_down_ms_, link_up_ms_.load(),
+                                                                opened_ms_, last_data_ms, bind_seen_ms_, !peers_.empty(), !session_peer_ });
+        if (why != radio::Reopen::No) {
+            printf("ar8030: %s - reopening the radio\n",
+                   why == radio::Reopen::Lost ? "the link was lost and is not back" :
+                   why == radio::Reopen::NoLink ? "no link, and none coming" : "linked, and no video");
+            reopen_radio();
+            continue;
+        }
         int rd;
         bool gone = false;   // ar_libre: a read failed, or poll() says a socket is gone
         if (poll_fd(sockfd) >= 0) {
@@ -885,30 +1063,11 @@ void Ar8030Link::run() {
             // this timer was being killed from inside. Seen on hardware as
             // repeated "shutdown:" and "bring-ups failed - restarting the
             // daemon" in the middle of an open window.
-            // A link that was up and went down is searched for by the radio,
-            // and that search does not always find the air unit again: drive
-            // 2026-10-29 (Open8030 both ends), the link dropped on a clean
-            // signal (SNR 23, MCS 8) and stayed down until the 200-read rule
-            // below, ~105 s of no picture; the reopen then linked in ~3 s.
-            // When the search works it relinks within ~10 s (9.2 and 2.7 s at
-            // the edge of range the same evening), so 12 s without the link
-            // back reopens - once per loss, the 200-read rule after that.
-            const bool lost_long = link_lost_ms_ && now_ms() - link_lost_ms_ >= 12000;
-            if ((read_timeouts >= 200 || lost_long) && !bind_busy()) {
-                if (lost_long) printf("ar8030: link lost 12 s ago and not back - reopening socket\n");
-                else printf("ar8030: link idle too long, reopening socket\n");
-                if (lost_long) lost_reopened_ = true;
-                link_lost_ms_ = 0;
-                disconnect_bb();
-                // The stream starts again: accum_base_ moves past what goes, so
-                // a packet's end or slice checksum still pending is not looked
-                // for in the next socket's bytes (false "damaged" counts).
-                accum_base_ += accum.size();
-                accum.clear();
-                pkt_end_pos_ = 0;
-                if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
-                read_timeouts = 0;
-                sleep(1);
+            // (A lost link that is not back, a start without one and a link
+            // without video have times of their own: radio::reopen_due.)
+            if (read_timeouts >= 200 && !bind_busy()) {
+                printf("ar8030: link idle too long, reopening socket\n");
+                reopen_radio();
             }
         }
     }

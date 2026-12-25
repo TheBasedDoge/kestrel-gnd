@@ -228,6 +228,30 @@ int main(int argc, char** argv) {
             model.backend.flight.rssi_pct = 0; ++model.backend.flight_version;
             controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
             if (display.pixels()[pixel] != empty_rung) throw std::runtime_error("RC gauge did not empty when RSSI fell to zero");
+            // The unit that linked is named over the picture, and goes again.
+            {
+                const auto plain = display.pixels();
+                model.linked_peer = 0xA1B2C3D4; model.paired_count = 3; model.linked_other = true;
+                model.linked_until_us = now + 1000000;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+                if (display.pixels() == plain) throw std::runtime_error("The linked unit was not named");
+                now += 1000000; model.backend.vrx.stamp_us = now; model.backend.flight.stamp_us = now;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+                for (size_t i = size_t(1080 * 0.80) * 1920; i < size_t(1080 * 0.94) * 1920; ++i)
+                    if (i % 1920 > 700 && i % 1920 < 1220 && display.pixels()[i] != plain[i]) throw std::runtime_error("The linked unit's name stayed");
+                // ...and one the radio does not name is said to be that.
+                const auto gone = display.pixels();
+                model.linked_peer = 0; model.linked_other = false; model.linked_unnamed = true;
+                model.linked_until_us = now + 1000000;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+                if (display.pixels() == gone) throw std::runtime_error("A unit without a name was not said to be one");
+                model.linked_unnamed = false; model.linked_until_us = 0;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+            }
             // Static idle assets must survive theme changes and menu motion
             // without stale regions when the live video disappears.
             model.backend.vrx.connected = false;

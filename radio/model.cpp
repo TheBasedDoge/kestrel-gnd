@@ -336,6 +336,10 @@ void Model::held(const State& h) {
     radio_s_.bind_state = h.bind_state;
     radio_s_.bind_secs_left = h.bind_secs_left;
     radio_s_.bind_peer = h.bind_peer;
+    radio_s_.linked_peer = h.linked_peer;
+    radio_s_.paired_count = h.paired_count;
+    radio_s_.linked_other = h.linked_other;
+    radio_s_.linked_unnamed = h.linked_unnamed;
     radio_s_.taken = h.commands_taken;
     publish_radio();
     air_radio_s_.tx_power_mw = h.tx_power_mw;

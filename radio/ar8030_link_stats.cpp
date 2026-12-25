@@ -292,6 +292,8 @@ int Ar8030Link::current_link_state() {
     bb_get_status_out_t st;
     memset(&st, 0, sizeof(st));
     if (ar_ioctl(dev, BB_GET_STATUS, &in, &st) != 0) return -1;
+    const uint8_t* p = st.link_status[0].peer_mac.addr;
+    polled_peer_.store(st.link_status[0].state == 2 ? (unsigned)p[0] << 24 | (unsigned)p[1] << 16 | (unsigned)p[2] << 8 | p[3] : 0);
     return (int)st.link_status[0].state;
 }
 
@@ -401,11 +403,17 @@ void Ar8030Link::stats_run() {
             // IDLE_2 is meant to show: the last reading, held.
             const unsigned events_before = link_events_.load();
             int ls = current_link_state();
-            if (ls >= 0 && link_events_.load() == events_before) {   // not overtaken
-                link_state_.store(ls);
-                frame_clock_.set_linked(ls == 2);
-                report_link_state(ls);
+            bool taken = false;
+            {
+                std::lock_guard<bus::PiMutex> g(link_state_mtx_);   // see on_link_event()
+                if (ls >= 0 && link_events_.load() == events_before) {   // not overtaken
+                    if (ls != 2 && link_state_.load() == 2 && now_ms() - bw_change_ms_.load() > 2000) note_drop();
+                    link_state_.store(ls);
+                    frame_clock_.set_linked(ls == 2);
+                    taken = true;
+                }
             }
+            if (taken) report_link_state(ls);
         }
         // Every stats_period, or sooner - at most every 250 ms - after an MCS change.
         if (t >= next_stats || (stats_soon_.load() && t - last_stats >= 250)) {

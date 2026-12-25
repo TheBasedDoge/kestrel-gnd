@@ -2,6 +2,7 @@
 // air unit's status, version, info and announcements, its camera's settings
 // and the settings sent to it.
 #include "radio/ar8030_link_detail.hpp"
+#include <poll.h>
 #include "system/air/encoder.hpp"
 
 using namespace radio;
@@ -45,6 +46,21 @@ std::vector<std::string> Ar8030Link::cap_names(const AirInfo &a) {
     const uint16_t have = (uint16_t)(a.feat | a.said);
     for (const auto &c : kAirCaps) if (have & c.bit) out.push_back(c.name);
     return out;
+}
+
+// Another unit may answer from here, of the other kind: until it has said what
+// it is it is neither, and gets nothing meant for one of them only.
+void Ar8030Link::forget_air_unit() {
+    air_ver_seen_   = false;
+    clear_air_info();
+    air_hdr_tag_    = false;
+    air_kestrel_    = false;
+    air_feat_       = 0;
+    air_stock_hdrs_ = 0;
+    unit_epoch_++;
+    model_.update_unit([](air::UnitState &a) { a.stock = false; });
+    air_prj.store(0);           // its type, which the power is fitted to
+    model_.update_air_radio([](air::RadioState& r) { r.prj = 0; });
 }
 
 void Ar8030Link::clear_air_info() {
@@ -138,8 +154,11 @@ void Ar8030Link::load_sky_config() {
     unsigned lf = f[4] | (f[5] << 8);
     sky::read_config_payload(f + 7, (lf >> 4) - 1, &sky_cfg);
     if (native_sdio_) { sky_cfg.ch0_w = 1920; sky_cfg.ch0_h = 1080; sky_cfg.ch0_fps = 60; }
-    if (sky_cfg_key.empty()) return;
+    if (sky_cfg_key.empty() && !unit_unnamed_) return;
 
+    if (sky_cfg_key.empty()) {
+        printf("ar8030: [no unit's] camera cfg: the defaults, ch0=%ux%u@%u\n", sky_cfg.ch0_w, sky_cfg.ch0_h, sky_cfg.ch0_fps);
+    } else {
     Settings &st = settings_;
     sky_cfg.ch0_w       = (uint16_t)st.get(radio::setting::air_camera(sky_cfg_key, "ch0_w", sky_cfg.ch0_w));
     sky_cfg.ch0_h       = (uint16_t)st.get(radio::setting::air_camera(sky_cfg_key, "ch0_h", sky_cfg.ch0_h));
@@ -160,6 +179,13 @@ void Ar8030Link::load_sky_config() {
            sky_cfg.ev_x10, sky_cfg.saturation, sky_cfg.sharpness, sky_cfg.contrast,
            sky_cfg.scenes, sky_cfg.awb_cct, sky_cfg.anti_flicker, sky_cfg.angle,
            sky_cfg.focus_en);
+    }
+    sky_kept_ = sky_cfg;
+    show_sky_config();
+}
+
+// What sky_cfg holds, where it is shown and asked for: the menu's rows.
+void Ar8030Link::show_sky_config() {
     // The video mode is this air unit's too: the one the handshake asks for,
     // so nothing asks for another after it (a mode picked for the last unit
     // switched this one's encoder twice at every link-up).
@@ -192,8 +218,47 @@ void Ar8030Link::load_sky_config() {
     }
 }
 
-void Ar8030Link::save_sky_config() {
-    if (sky_cfg_key.empty()) return;
+// Anything stored under the unit's key: the radio itself is asked who is on, each
+// time - not the state last polled, which is as old as the poll. Only the one the
+// key is of will do; and for what the pilot picked, the radio's word that nobody is
+// on: that is meant for the last one. What a unit said or took, with nobody on now,
+// may have been another's that has gone again. Not stored is always said.
+//
+// Not the one it was, whatever the radio says instead (another's name, none, nobody on,
+// no answer): what was learnt on this link may be another's as well, and what runs may
+// be a pick another one took. Taken for a drop no event told of, as a handshake takes it
+// (on_course): all of it is forgotten, and whoever is on is read again. (With a single
+// unit paired it is that one, named or not: the radio admits no other, unit_on_link.)
+//
+// (A frame does not say whose it is. A unit that comes, speaks and is gone again
+// with the first one back before the radio is asked cannot be told by any of this.)
+bool Ar8030Link::key_still_on(const char* what, From from) {
+    if (!replay_path.empty()) return true;
+    if (!bb_dev) return from == From::Pilot;
+    std::string on;
+    bool answered = false;
+    const bool linked = unit_on_link(&on, nullptr, &answered);
+    if (linked ? on == sky_cfg_key : answered && from == From::Pilot) return true;
+    printf("ar8030: %s NOT STORED for %s: %s\n", what, sky_cfg_key.c_str(),
+           !answered ? "the radio does not answer who is on the link" :
+           !linked ? "nobody is on the link now" :
+           on.empty() ? "a unit without a name is on the link" : (on + " is on the link").c_str());
+    std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+    note_drop();
+    return false;
+}
+
+// False: refused. The struct goes back to what is stored (all of it is written at the
+// next save, which may be this unit's again), and so do the menu's rows.
+bool Ar8030Link::save_sky_config() {
+    if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return true; }
+    if (!key_still_on("CAMERA SETTINGS", From::Unit)) {
+        sky_cfg = sky_kept_;
+        remode_after_angle_ = false;
+        show_sky_config();
+        return false;
+    }
+    sky_kept_ = sky_cfg;
     Settings &st = settings_;
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_w"),   (int)sky_cfg.ch0_w);
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_h"),   (int)sky_cfg.ch0_h);
@@ -208,13 +273,30 @@ void Ar8030Link::save_sky_config() {
     st.set(radio::setting::air_camera(sky_cfg_key, "flip"),    (int)sky_cfg.angle);     // read back as "flip" (load_sky_config)
     st.set(radio::setting::air_camera(sky_cfg_key, "dnr3d"),   (int)sky_cfg.dnr_3d);
     st.set(radio::setting::air_camera(sky_cfg_key, "focus"),   (int)sky_cfg.focus_en);
+    return true;
 }
 
 // The radio side of the same: the TX power this air unit last ran with. Until
 // it has its own, the goggle-wide tx_power_mw main() loaded stands in. The
 // channel is not kept - the air unit decides it, and the goggle searches.
 void Ar8030Link::load_sky_link() {
-    if (sky_cfg_key.empty()) return;
+    if (sky_cfg_key.empty()) {
+        // No unit's: the goggles' own setting, fitted to what is known of it -
+        // what it said, or what every paired unit is. Neither, and it is the
+        // smallest unit's levels until it says what it is (refit_air_power).
+        int prj = air_prj.load(), all = 0;
+        for (const auto& q : peers_) {
+            const int p = settings_.get(radio::setting::air_prj(unit_key(q.data())));
+            if (p <= 0 || (all && p != all)) { all = 0; break; }
+            all = p;
+        }
+        if (prj <= 0) prj = all;
+        tx_power_want_mw = settings_.get(radio::setting::tx_power_mw);
+        tx_power_mw  = ar_pwr_fit(prj, tx_power_want_mw, air_pwr_fine());
+        tx_power_dbm = kArPwrLevels[ar_pwr_index(tx_power_mw)].dbm;
+        printf("ar8030: [no unit's] radio cfg: power=%s\n", kArPwrLevels[ar_pwr_index(tx_power_mw)].label);
+        return;
+    }
     // The goggle-wide setting, not the level in use: that one is the last
     // air unit's, and a new unit would start on it (a Lite+ on another's
     // 500 mW) without anyone having chosen it.
@@ -236,8 +318,16 @@ void Ar8030Link::load_sky_link() {
 // saved here would cap the next Lite+ (the units can share one key - one
 // pairing - and did, 2026-10-12).
 void Ar8030Link::save_sky_link() {
-    if (sky_cfg_key.empty()) return;
-    settings_.set(radio::setting::air_tx_power_mw(sky_cfg_key, 0), tx_power_want_mw);
+    if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return; }
+    const auto s = radio::setting::air_tx_power_mw(sky_cfg_key, 0);
+    if (settings_.get(s) == tx_power_want_mw) return;
+    if (!key_still_on("POWER", From::Pilot)) {
+        const int kept = settings_.get(radio::setting::air_tx_power_mw(sky_cfg_key, settings_.get(radio::setting::tx_power_mw)));
+        tx_power_want_mw = kept;
+        model_.update_air_radio([&](air::RadioState& r) { r.tx_power_want_mw = kept; r.want_back_n++; });
+        return;
+    }
+    settings_.set(s, tx_power_want_mw);
 }
 
 // Rebuild one captured SET_CONFIG frame around our live settings. The stock
@@ -266,11 +356,18 @@ std::vector<uint8_t> Ar8030Link::build_config_frame(const uint8_t *tmpl, size_t 
 // port-2 (telemetry) socket - captured from a clean boot of the stock app.
 // Opening the video socket alone yields at most a short burst of whatever was
 // already buffered.
-void Ar8030Link::send_air_handshake(bool link_up) {
+void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     // The acquiring screen distinguishes "link up, nothing asked for yet"
     // from "asked, nothing came back", which is the difference between
     // waiting and being ignored.
     model_.update_unit([](air::UnitState &a) { a.handshake_sent_us = now_us(); });
+    // Before anything can return: a handshake that never went out went over
+    // no link (connect_bb() reads it after).
+    if (only_first <= 0) hs_linked_from_ = -1;
+    // Strips asked for in this handshake only (below): a count left from an
+    // earlier one went to whichever unit announced itself during this one,
+    // without its own record (air_strips).
+    hs_strips_n_ = 0;
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
 
@@ -287,6 +384,90 @@ void Ar8030Link::send_air_handshake(bool link_up) {
 
     identify_peer();
     load_sky_config();
+    // Until it returns, a keyframe ask (request_air_idr) takes a sequence
+    // number of its own: one equal to the next frame's would make the air
+    // unit drop that frame as a resend.
+    // A keyframe ask held back meanwhile (a unit not known to run kestrel-air,
+    // see request_air_idr) goes as the handshake ends, on its own count.
+    struct HsBusy {
+        Ar8030Link &l;
+        ~HsBusy() {
+            l.hs_busy_ = false;
+            if (l.hs_idr_due_) { l.hs_idr_due_ = false; l.request_air_idr(); }
+        }
+    } hs_busy_guard{*this};
+    hs_busy_ = true;
+    hs_idr_due_ = false;
+    // Asks that only kestrel-air can take between the handshake's frames (their
+    // own sequence numbers make stock drop the frames after them) go to a unit
+    // that is known to run it: what this one said it runs, on its key - and it
+    // is this one, read from the link. The key alone is a guess until then
+    // (the last one linked), and a radio that does not name its peer, or names
+    // an unpaired one, leaves it a guess: nothing early then. Read once a link
+    // is there, before a frame, and again after a drop.
+    //
+    // A unit known to run kestrel-air streams as soon as the link is up, so
+    // its keyframe is asked for now, not after the ten frames (2.5 s): it
+    // arrives while they go out, and the video read in their pauses
+    // (hs_pause) is live by then. Its own settings go at the end of the
+    // handshake as before: not again at its announcement, which comes while
+    // the frames go out now.
+    hs_lost_ = 0;
+    hs_ka_known_ = false;
+    const int hs_rec = sky_cfg_key.empty() ? 0 : settings_.get(radio::setting::air_features(sky_cfg_key));
+    bool hs_early = false;               // its early asks are out
+    // Before each frame: false when the rest of it is for nobody - the link went
+    // down since the first (the next one sends its own), or the unit that is on
+    // is not the one these frames were built for: the last one's camera and
+    // power are not its to have. The run loop reads who it is and starts again.
+    auto on_course = [&]() -> bool {
+        if (drop_unseen()) {
+            printf("ar8030: the link went down in the handshake - the rest of it not sent\n");
+            hs_strips_n_ = 0;
+            hs_idr_due_ = false;
+            hs_lost_++;
+            return false;
+        }
+        if (link_state_.load() != 2) return true;
+        // Read before every frame, not once: a library without events says
+        // nothing of a drone switched in between.
+        std::string on;
+        const unsigned downs = link_downs_.load();
+        if (!unit_on_link(&on)) return true;        // not told just now: before the next frame
+        if (on != sky_cfg_key) {
+            printf("ar8030: the handshake is %s's, and %s is on the link - the rest of it not sent\n",
+                   sky_cfg_key.empty() ? "nobody" : sky_cfg_key.c_str(), on.empty() ? "a unit without a name" : on.c_str());
+            // Read on this very link before: the link went to another in between,
+            // and nothing said so. What is queued is the other one's.
+            if (unit_known_ && unit_downs_ == downs) {
+                std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+                if (link_downs_.load() == downs) note_drop();
+            }
+            hs_idr_due_ = false;
+            hs_lost_++;
+            return false;
+        }
+        if (flush_owed_) flush_some();
+        if (!unit_known_ || unit_downs_ != downs) unit_first_read(downs);
+        // By its record, or by its own word on this link (note_air_announce).
+        hs_ka_known_ = !on.empty() && ((hs_rec & 0x100) || air_kestrel_);
+        if (hs_early || !(hs_rec & 0x100) || on.empty() || !link_up || only_first >= 0 || !hs_pump_) return true;
+        hs_early = true;
+        ka_hs_feat_ = (int)(uint8_t)hs_rec;
+        // Strips, as it took them last time: asked before the keyframe,
+        // so the pictures shown first are strips already. Its info says
+        // so later and asks for nothing more then.
+        const int smax = settings_.get(radio::setting::air_strips(sky_cfg_key));
+        const int s = strips.load();
+        if (strips_supported() && smax > 1 && s > 1 && !rec_stream_ && ctrl_sockfd >= 0) {
+            hs_strips_n_ = std::min(s, smax);
+            hs_ask_strips(hs_strips_n_, "as last time");
+        }
+        // Not idr_asked_ms_: the gate's own ask, once the pictures come
+        // at capture pace, goes when it wants to.
+        request_air_idr();
+        return true;
+    };
     // AUTO HOP rides the handshake: stock's frames 1 and 2 are an empty work
     // channel list (0x29), the second a resend (same sequence number: the air
     // app acks it and does nothing). With AUTO HOP both carry its list, and
@@ -313,12 +494,38 @@ void Ar8030Link::send_air_handshake(bool link_up) {
         const uint32_t cur = link_freq_khz();
         if (cur && !want.empty()) {
             if (chan_hop.load()) { hop_list = want; hop_from = cur; }
-            else move_to = region_auto_target(cur, freqs, power, n, want, true);
+            else if (only_first < 0) move_to = region_auto_target(cur, freqs, power, n, want, true);
         }
     }
-    for (size_t i = 0; i < ar_handshake_n; i++) {
+    // only_first > 0: the frames before it went out before the link was up
+    // (connect_bb); send just those again, each under a new sequence number
+    // carrying on from the current one - not the handshake's own, which
+    // would restart the air unit's count - and none of what follows the
+    // replayed frames, which went over the link already.
+    const bool resend = only_first > 0;
+    if (!resend) hs_moved_ = move_to != 0;
+    const size_t n_frames = resend ? std::min((size_t)only_first, ar_handshake_n) : ar_handshake_n;
+    uint8_t resend_seq = sky_proto.seq();
+    for (size_t i = 0; i < n_frames; i++) {
+        if (!on_course()) return;
         const uint8_t *data = ar_handshake[i].data;
         size_t         len  = ar_handshake[i].len;
+        // Stock's resend of the frame before it (same sequence number): the
+        // air unit takes it as nothing new.
+        if (resend && i > 0 && data[3] == ar_handshake[i - 1].data[3]) continue;
+        // Nor stock's work channel list (empty) after the handshake it belongs
+        // to ended with AUTO's move (a one-channel list and the link's move):
+        // sent again now, it came after the move and undid its list.
+        if (resend && hs_moved_ && hop_list.empty() && data[6] == sky::CMD_SET_WORK_CHAN_LIST) continue;
+        // The first frame that went out with the link up (link-state event or
+        // poll): connect_bb() asks whether the run loop still has to send it.
+        // With the link-event count then: any event after it (the link down
+        // and back within the handshake) means the frames after it did not
+        // all ride this link.
+        if (!resend && hs_linked_from_ < 0 && link_state_.load() == 2) {
+            hs_linked_from_ = (int)i;
+            hs_linked_events_ = link_events_.load();
+        }
         // The two SET_CONFIG frames carry the camera settings the VTX will run
         // with, so build them from our stored config instead of replaying the
         // capture - otherwise a menu change is undone at the next handshake.
@@ -344,12 +551,24 @@ void Ar8030Link::send_air_handshake(bool link_up) {
             data = rebuilt.data(); len = rebuilt.size();
             from = "   (AUTO HOP: the allowed channels)";
         }
+        std::vector<uint8_t> again;
+        if (resend && len >= 12) {
+            // Same command and payload (between the 7-byte header and the
+            // pad + CRC), the next sequence number.
+            sky_proto.set_seq(resend_seq);
+            again = sky_proto.build(data[6], data + 7, len - 12);
+            resend_seq = sky_proto.seq();
+            data = again.data(); len = again.size();
+        }
         int w = bb_socket_write(ctrl_sockfd, data, (uint32_t)len, 500);
-        printf("ar8030: handshake[%zu] seq=0x%02X len=%zu -> %d%s\n",
-               i, data[3], len, w, from);
-        usleep(250000);  // spread the PA burst: back-to-back TX appears to brown the board out
+        if (w <= 0) hs_lost_++;
+        printf("ar8030: handshake[%zu] seq=0x%02X len=%zu -> %d%s%s\n",
+               i, data[3], len, w, from, resend ? "   (again: sent before the link was up)" : "");
+        hs_pause(250);   // spread the PA burst: back-to-back TX appears to brown the board out
         if (*should_stop) { printf("ar8030: handshake aborted (stopping)\n"); return; }
     }
+    if (resend) { sky_proto.set_seq(resend_seq); return; }
+    if (!on_course()) return;
 
     // The replayed frames end at seq 0x09; anything we synthesise from here on
     // has to carry on from there or the air unit drops it as out of order.
@@ -357,6 +576,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
     if (!hop_list.empty()) {
         const std::vector<uint8_t> f = sky_proto.set_bb_freq(true, (uint8_t)slot, hop_from);
         const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
+        if (w <= 0) hs_lost_++;
         printf("ar8030: handshake[+] seq=0x%02X len=%zu -> %d   (AUTO HOP: the air unit's own hopping on)\n",
                f[3], f.size(), w);
         region_hs_list_ = hop_list;   // region_auto_apply does not send it again
@@ -380,6 +600,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
         for (const auto& f : ka) {
             const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
             if (w > 0) echo_record_frame(f, now_ms());
+            else hs_lost_++;
             printf("ar8030: handshake[+] seq=0x%02X cmd 0x%02X len=%zu -> %d   (kestrel-air setting, %s)\n",
                    f[3], f[6], f.size(), w, sky_cfg_key.c_str());
         }
@@ -390,6 +611,7 @@ void Ar8030Link::send_air_handshake(bool link_up) {
         const std::vector<uint8_t> f = sky_proto.set_bb_freq(false, (uint8_t)slot, move_to);
         const int wl = bb_socket_write(ctrl_sockfd, l.data(), (uint32_t)l.size(), 500);
         const int wf = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 500);
+        hs_lost_ += (wl <= 0) + (wf <= 0);
         printf("ar8030: handshake[+] seq=0x%02X/0x%02X -> %d/%d   (AUTO: the link to %u kHz)\n",
                l[3], f[3], wl, wf, move_to);
         region_move_ms_ = now_ms();
@@ -407,12 +629,15 @@ void Ar8030Link::send_air_handshake(bool link_up) {
 // unit interleaves unsolicited telemetry here, so we skip anything else.
 int Ar8030Link::read_sky_ack(uint8_t want_cmd, int timeout_ms) {
     if (ctrl_sockfd < 0) return -1;
+    const unsigned asked = unit_epoch_;
     uint8_t buf[512];
     for (int waited = 0; waited < timeout_ms; waited += 50) {
         if (*should_stop) return -1;
         int n = bb_socket_read(ctrl_sockfd, buf, sizeof(buf), 50);
         if (n <= 0) continue;   // -1 is a plain timeout, not an error
+        if (drop_unseen() || unit_epoch_ != asked) return -1;   // no answer of the unit asked
         on_ctrl_bytes(buf, n);     // the air's reports, MSP, an awaited ack: not lost here
+        if (!unit_read()) continue;
         // Frames can be batched in one read; walk every FE A5 boundary.
         for (int i = 0; i + 12 <= n; i++) {
             if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
@@ -435,10 +660,12 @@ int Ar8030Link::read_sky_ack(uint8_t want_cmd, int timeout_ms) {
 // drain, or a wait for a mode change's ack): the air's reports, the flight
 // controller's MSP riding it, and the ack a camera setting is waiting for.
 void Ar8030Link::on_ctrl_bytes(const uint8_t *buf, int n) {
+    if (drop_unseen()) return;          // the last link's, or not to be told from it: flush_link() is next
     ctrl_bytes += (unsigned long long)n;
     last_ctrl_ms = now_ms();            // the air unit is talking to us
+    if (!unit_read()) return;           // nobody's: no report, no ack, no flight controller
     scan_air_status(buf, n);
-    if (sky_ack_.field >= 0) {
+    if (sky_ack_.field >= 0 && sky_ack_.epoch == unit_epoch_) {   // (asked of this unit, on this link)
         // Frames can be batched in one read; walk every FE A5 boundary.
         for (int i = 0; i + 12 <= n; i++) {
             if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
@@ -517,7 +744,7 @@ void Ar8030Link::sky_ack_done(int status) {
             // corrupt a field we do not understand.
             default: break;
         }
-        save_sky_config();
+        if (!save_sky_config()) { sky_ack_ = SkyAckWait(); return; }   // taken by another unit
         // What the camera runs now, in the model too: a reader of its state
         // (the Ascent menu) shows it, and the next report of the whole config
         // (camera_n, the EV/WB readback) carries it - not the handshake's
@@ -702,10 +929,12 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
                     // before) while the air unit ran its own (High by default).
                     // Kept, as the menu's settings are: a handshake restores
                     // the stored config, and the stock capture's byte would win.
+                    bool its_own = true;
                     if (sky_cfg.dnr_3d != air.dnr_3d) {
                         sky_cfg.dnr_3d = air.dnr_3d;
-                        save_sky_config();
+                        its_own = save_sky_config();
                     }
+                    if (its_own) {
                     model_.update_camera([&](air::CameraState& c) { c.dnr3d = air.dnr_3d; c.dnr_n++; });
                     // Its rotation likewise: the menu shows what it runs.
                     model_.update_camera([&](air::CameraState& c) { c.angle = air.angle; c.angle_n++; });
@@ -719,6 +948,7 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
                             model_.update_camera([&](air::CameraState& c) { c.video_mode = m; c.mode_n++; });
                             break;
                         }
+                    }
                     printf("ar8030: air unit reports ch0=%ux%u@%u ev=%d sat=%u "
                            "sharp=%u contrast=%u scene=%u awb=%u flicker=%u "
                            "angle=%u dnr3d=%u focus=%u\n",
@@ -764,13 +994,16 @@ void Ar8030Link::scan_air_status(const uint8_t *buf, int n) {
 // Wait for an ack of want_cmd, draining video meanwhile.
 // Returns the ack status (0 = accepted, >0 = refused), or -1 on timeout.
 int Ar8030Link::wait_sky_status(uint8_t want_cmd, int timeout_ms) {
+    const unsigned asked = unit_epoch_;
     uint8_t buf[512];
     for (int waited = 0; waited < timeout_ms; waited += 20) {
         if (*should_stop) return -1;
         drain_video_socket();
         int n = bb_socket_read(ctrl_sockfd, buf, sizeof(buf), 20);
         if (n <= 0) continue;
+        if (drop_unseen() || unit_epoch_ != asked) return -1;   // no answer of the unit asked
         on_ctrl_bytes(buf, n);     // the air's reports, MSP, an awaited ack: not lost here
+        if (!unit_read()) continue;
         for (int i = 0; i + 12 <= n; i++) {
             if (buf[i] != 0xFE || buf[i + 1] != 0xA5) continue;
             unsigned len = ((buf[i + 4] | (buf[i + 5] << 8)) >> 4) + 11;
@@ -807,7 +1040,11 @@ void Ar8030Link::apply_pending_settings() {
     // resends alike, until it is. They went into the dead link three times
     // each and were given up (flight 2026-11-01, after every battery change);
     // the handshake at link-up carries the stored settings anyway.
-    if (link_state_.load() != 2) return;
+    // Nor to a link the run loop has not taken up yet: which unit is on it is
+    // read there (identify_peer), and what is queued is the last one's - nor
+    // while the old link's words are still coming out: an ack among them would
+    // be taken for this one's.
+    if (!link_settled() || !unit_read()) return;
     if (sky_ack_.field >= 0) {
         if (now_ms() < sky_ack_.until_ms) return;
         if (sky_ack_.sends < kSkySends) {
@@ -1072,6 +1309,7 @@ void Ar8030Link::apply_pending_settings() {
             sky_ack_.cmd = cmd;
             sky_ack_.until_ms = now_ms() + kSkyAckMs;
             sky_ack_.sends = sent_before + 1;
+            sky_ack_.epoch = unit_epoch_;
             sky_ack_.list = std::move(list);
             return;                      // the next once this one's ack is in
         }
@@ -1567,7 +1805,10 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
     for (auto it = kv.begin(); it != kv.end();) {
         if (it->first == "strips") {
             int now = 0, max = 0;
-            if (sscanf(it->second.c_str(), "%d/%d", &now, &max) == 2) { air_strips_now_ = now; air_strips_max_ = max; }
+            if (sscanf(it->second.c_str(), "%d/%d", &now, &max) == 2) {
+                air_strips_now_ = now; air_strips_max_ = max;
+                save_unit_record();
+            }
         } else if (it->first == "run") {
             if (!air_run_.empty() && it->second != air_run_) {
                 printf("ar8030: the air unit's kestrel-air started again - its settings sent again\n");
@@ -1664,7 +1905,7 @@ void Ar8030Link::note_air_info(const uint8_t *pl, size_t n) {
 void Ar8030Link::note_air_prj(int prj, const char *from) {
     if (prj <= 0 || prj == air_prj.load()) return;
     air_prj.store(prj);
-    if (!sky_cfg_key.empty()) settings_.set(radio::setting::air_prj(sky_cfg_key), prj);
+    save_unit_record();
     ar_pwr_offer o = ar_pwr_offered(prj, air_pwr_fine());
     printf("ar8030: air unit is an %s (prj %d, from its %s): power up to %s\n", ar_air_name(prj), prj, from,
            kArPwrLevels[ar_pwr_index(o.mw[o.n - 1])].label);
@@ -1687,7 +1928,29 @@ void Ar8030Link::refit_air_power() {
     model_.update_air_radio([&](air::RadioState& r) { r.prj = prj; r.fine = fine; r.levels_n++; });
 }
 
+// What the unit on this link has said of itself, kept under its name for the next
+// handshake: only once the radio has said which unit it is, on this link. Heard
+// before that (the connect's handshake, the key still a guess) it is kept when
+// identify_peer() has read it.
+void Ar8030Link::save_unit_record() {
+    if (!unit_read() || sky_cfg_key.empty() || unit_key(linked_peer_.load()) != sky_cfg_key) return;
+    int still = -1;                      // asked once, where anything would change
+    auto keep = [&](const auto& s, int v) {
+        if (settings_.get(s) == v) return;
+        if (still < 0) still = key_still_on("WHAT IT RUNS", From::Unit);
+        if (still) settings_.set(s, v);
+    };
+    if (air_ver_seen_) keep(radio::setting::air_features(sky_cfg_key), air_kestrel_ ? 0x100 | air_feat_ : 0);
+    if (air_strips_max_ > 0) keep(radio::setting::air_strips(sky_cfg_key), air_strips_max_.load());
+    if (air_prj.load() > 0) keep(radio::setting::air_prj(sky_cfg_key), air_prj.load());
+}
+
+void Ar8030Link::say_not_kept() {
+    printf("ar8030: NOT KEPT - the radio does not name the unit on the link, so there is no unit to keep it for\n");
+}
+
 void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
+    if (!unit_read()) return;    // another's, for all that is known: it says so again
     {
         std::lock_guard<bus::PiMutex> g(air_info_mtx_);
         air_info_.kestrel = ka;
@@ -1703,7 +1966,7 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
     refit_air_power();   // its power levels: the ones kestrel-air has, once it says so
     region_due = true;   // a new link: AUTO's list again (its pick was the handshake's)
     // What this air unit runs, for the next handshake (send_air_handshake).
-    if (!sky_cfg_key.empty()) settings_.set(radio::setting::air_features(sky_cfg_key), ka ? 0x100 | feat : 0);
+    save_unit_record();
     const bool in_handshake = ka && ka_hs_feat_ == (int)feat;
     ka_hs_feat_ = -1;
     model_.update_unit([&](air::UnitState &a) {
@@ -1717,6 +1980,11 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
     lat_enc_.clear(); lat_queue_.clear(); lat_write_.clear();
     lat_depth_max_ = 0;
     if (ka) {
+        if (hs_busy_ && !sky_cfg_key.empty()) hs_ka_known_ = true;   // said on this link, by the unit that is on it
+        if (hs_busy_ && hs_strips_n_ > 1 && hs_unit_still_on()) {
+            hs_ask_strips(hs_strips_n_, "again, now that it listens");
+            hs_strips_n_ = 0;
+        }
         printf("ar8030: the air unit is kestrel-air, protocol %u, features:%s%s%s%s%s%s%s\n", proto,
                (feat & kAirFeatLatInfo) ? " air-side-times" : "",
                (feat & kAirFeatIntraRefresh) ? " intra-refresh" : "",
@@ -1767,11 +2035,17 @@ void Ar8030Link::send_caps() {
     // (request 0x0c5a0036). Our radio keeps both until changed; sent again at
     // every link-up all the same. Every 2 s until all are taken (SET 22 waits
     // for the link); -95 (a radio without the request) counts as taken.
-    // Bandwidth AUTO / steady off / Auto Bandwidth off: nothing sent at
-    // link-up, the radio runs on its own config (the P1 config ships bw_auto
-    // off, VRX Pro's on -- off here must not turn VRX Pro's off); chosen from
-    // the menu, sent once (40 MHz, steady off, bw_auto off) to lift what was
-    // set before. The MCS cap goes at every link-up, AUTO too.
+    // Steady off / Auto Bandwidth off: nothing sent at link-up, the radio
+    // runs on its own config (the P1 config ships bw_auto off, VRX Pro's on --
+    // off here must not turn VRX Pro's off); chosen from the menu, sent once
+    // to lift what was set before. The MCS cap and the width go at every
+    // link-up, AUTO too.
+    // Bandwidth AUTO is the widest, 40 MHz, as choosing it from the menu has
+    // always sent. A radio with automatic width on picks below that cap from
+    // the signal; one without (the P1 grounds, the Ascent VRX) starts every
+    // link at 5 MHz and widens only when told, so with nothing sent at link-up
+    // AUTO left it there - a few Mbit/s until the row was chosen again, and
+    // again after the next start.
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     const uint64_t t = now_ms();
     const unsigned req = caps_req_.load();   // before the caps are read: one changed after it goes again
@@ -1782,7 +2056,7 @@ void Ar8030Link::send_caps() {
             const bool live = (req & 1) != 0;
             const int mhz = link_fallback_eff_max_bw();
             int rc_bw = 1, rc_mcs = 1, rc_st = 1, rc_lp = 1, rc_bwa = 1, rc_rtx = 1;   // 1: not sent
-            if (mhz > 0 || live) {
+            {
                 const uint8_t gear = mhz == 0 || mhz >= 40 ? 5 : mhz >= 20 ? 4 : mhz >= 10 ? 3 : 2;
                 bb_set_bandwidth_t p;
                 memset(&p, 0, sizeof(p));
@@ -1869,8 +2143,24 @@ void Ar8030Link::send_caps() {
 
 // The stock "enable I-frames" message, which the handshake also carries.
 void Ar8030Link::request_air_idr() {
-    if (ctrl_sockfd < 0) return;
+    if (ctrl_sockfd < 0 || drop_unseen()) return;
+    // During a handshake, only to a unit known to run kestrel-air, which drops
+    // just a frame whose sequence number equals the one before. The stock air
+    // app drops what does not carry on its count, so a 0x40 between frames
+    // 0x04 and 0x05 would cost it the video config and the second power: its
+    // ask waits for the handshake's end (the asks come from the video read in
+    // its pauses, hs_pause).
+    if (hs_busy_ && (!hs_ka_known_ || !hs_unit_still_on())) {
+        if (!hs_idr_due_) printf("ar8030: keyframe ask held until the handshake ends (not known kestrel-air)\n");
+        hs_idr_due_ = true;
+        return;
+    }
+    // During a handshake: a sequence number none of its frames has (they run
+    // 0x01-0x0A), the handshake's own count left where it was.
+    const uint8_t keep = sky_proto.seq();
+    if (hs_busy_) sky_proto.set_seq((uint8_t)(0x40 + (hs_idr_n_++ & 0x1F)));
     std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_ENABLE_IDR, 1);
+    if (hs_busy_) sky_proto.set_seq(keep);
     int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
     printf("ar8030: asked the air unit for a keyframe (seq=0x%02X) -> %d\n", f[3], w);
 }
@@ -2601,4 +2891,116 @@ void Ar8030Link::predict_housekeeping() {
         predict_w_ticks_ = predict_w_valid_ = predict_w_fires_ = 0;
         predict_w_drops_ = predict_w_hit_ = predict_w_false_ = 0;
     }
+}
+// Strips asked during the handshake: a sequence number none of its frames
+// has, the handshake's own count left where it was.
+void Ar8030Link::hs_ask_strips(int n, const char *when) {
+    if (ctrl_sockfd < 0) return;
+    const uint8_t keep = sky_proto.seq();
+    sky_proto.set_seq((uint8_t)(0x40 + (hs_idr_n_++ & 0x1F)));
+    std::vector<uint8_t> f = sky_proto.build_u8(sky::CMD_KA_STRIPS, (uint8_t)n);
+    sky_proto.set_seq(keep);
+    const int w = bb_socket_write(ctrl_sockfd, f.data(), (uint32_t)f.size(), 200);
+    strips_asked_ms_ = now_ms();
+    if (w > 0) echo_record_frame(f, strips_asked_ms_);   // its echo has a send to go with
+    printf("ar8030: asked the air unit for %d strips a picture, %s (seq=0x%02X) -> %d\n", n, when, f[3], w);
+}
+
+// A handshake from the run loop, and what became of it. The radio's answer to a
+// write says only that it queued the frame, and a link that went down while the
+// ten went out has lost some of them, the video config or the power as likely
+// as any: then all of it goes again, on the link that is up by then. At most
+// kHsTries times for a link; after that the silent-video rule is what is left.
+void Ar8030Link::run_handshake(bool link_up, int only_first) {
+    const unsigned downs = link_downs_.load();
+    hs_owed_ms_ = 0;
+    hs_pump_ = true;                     // the video read in its pauses
+    send_air_handshake(link_up, only_first);
+    hs_pump_ = false;
+    const bool dropped = link_downs_.load() != downs;
+    if (!dropped && !hs_lost_) { hs_tries_ = 0; return; }
+    if (++hs_tries_ > kHsTries) {
+        printf("ar8030: HANDSHAKE STILL NOT WHOLE after %d more tries (%s, %d frames not taken) - "
+               "the air unit may run without its settings\n", kHsTries, dropped ? "the link went down in it" : "link up", hs_lost_);
+        return;
+    }
+    printf("ar8030: the handshake did not all get there (%s, %d frames not taken) - again (%d/%d)\n",
+           dropped ? "the link went down in it" : "link up", hs_lost_, hs_tries_, kHsTries);
+    hs_owed_ms_ = now_ms() + 300;
+}
+
+// The handshake's 250 ms pauses. Sent from the run loop it held the video
+// reads for its whole 2.5 s: the radio's buffer overflowed, the backlog came
+// at once at the end, and the gate (resync) only went live and asked for a
+// keyframe after it - 3.6-4.1 s from link-up to a picture. Read the video
+// here as the run loop does. Nothing is sent from it but a keyframe or
+// strips ask (request_air_idr, hs_ask_strips: their own sequence numbers).
+void Ar8030Link::hs_pause(int ms) {
+    if (!hs_pump_ || sockfd < 0) { usleep((useconds_t)ms * 1000); return; }
+    if (hs_buf_.size() < AR_READ_CHUNK) hs_buf_.resize(AR_READ_CHUNK);
+    const uint64_t until = now_ms() + (uint64_t)ms;
+    for (;;) {
+        const uint64_t t = now_ms();
+        // (The link down: what still comes is no picture of the next one's.)
+        if (t >= until || *should_stop || drop_unseen()) return;
+        const int left = (int)(until - t);
+        int rd;
+        const int pf = poll_fd(sockfd);
+        if (pf >= 0) {
+            rd = arlink_socket_read_now(sockfd, hs_buf_.data(), (uint32_t)hs_buf_.size());
+            if (rd == 0) {
+                struct pollfd q = { pf, POLLIN, 0 };
+                const int pr = poll(&q, 1, left);
+                if (pr > 0 && (q.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+                    usleep((useconds_t)left * 1000);   // the run loop sees to a dead socket
+                    return;
+                }
+                if (pr <= 0) continue;
+                rd = arlink_socket_read_now(sockfd, hs_buf_.data(), (uint32_t)hs_buf_.size());
+            }
+        } else {
+            rd = bb_socket_read(sockfd, hs_buf_.data(), (uint32_t)hs_buf_.size(), left < 1 ? 1 : left);
+        }
+        if (rd <= 0) {
+            if (rd < 0 && pf >= 0) { usleep((useconds_t)left * 1000); return; }
+            usleep(2000);   // a read that failed at once: not round as fast as it can
+            continue;
+        }
+        read_rx_us = arlink_socket_rx_ns ? arlink_socket_rx_ns(sockfd) / 1000 : 0;
+        read_timeouts = 0;
+        last_data_ms = now_ms();
+        total_bytes += (unsigned long long)rd;
+        consume(hs_buf_.data(), (size_t)rd);
+    }
+}
+
+// Every paired unit as a candidate, on every target: the radio admits the
+// AP it was told (BB_SET_AP_MAC) or any candidate - Open8030's DEV
+// (src/dev.c ar_dev_idle_evaluate, from stock's 0x228a30) as stock's - so
+// whichever unit is on links, and identify_peer() reads which. Stock pushes
+// its whole pairing list this way, and so did the VRX Pro here all along; a
+// native receiver named one unit at a time until #35, and a unit that was on
+// waited for its turn (with three paired, 4 s in every 24). The answer
+// (cand_rc_) decides whether try_next_peer() takes turns: only while the
+// radio refuses the list (Open8030: -11 until it is ready).
+void Ar8030Link::push_candidates(const char *why) {
+    bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
+    if (!dev || (peers_.empty() && ap_index == 0)) return;   // (one asked for that is none: the list emptied)
+    static_assert(sizeof(bb_conf_candidates_t) == 402, "BB_SET_CANDIDATES takes 402 bytes");
+    bb_conf_candidates_t cand;
+    memset(&cand, 0, sizeof(cand));
+    cand.slot = (uint8_t)slot;   // the link's own, as its sockets
+    int n = 0;
+    const radio::Peer *cur = peer();
+    if (cur) memcpy(cand.mac_tab[n++].addr, cur->data(), BB_MAC_LEN);
+    for (const auto &q : peers_) {
+        if (n >= BB_CONFIG_MAX_SLOT_CANDIDATE) break;
+        if (cur && q == *cur) continue;
+        memcpy(cand.mac_tab[n++].addr, q.data(), BB_MAC_LEN);
+    }
+    cand.mac_num = (uint8_t)n;
+    const int r = ar_ioctl(dev, BB_SET_CANDIDATES, &cand, NULL);
+    if (r != cand_rc_ || strcmp(why, "turn"))
+        printf("ar8030: BB_SET_CANDIDATES(%d paired units, %s) -> %d\n", n, why, r);
+    cand_rc_ = r;
 }

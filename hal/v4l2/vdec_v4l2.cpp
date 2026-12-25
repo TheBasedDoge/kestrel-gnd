@@ -262,7 +262,7 @@ void VdecV4l2::decode() {
     std::array<bool, max_buffers> busy{}, held{};
     std::unordered_map<uint64_t, timing_stats> stamps;
     unsigned ncap = 0, stride = 0, coded_height = 0, width = 0, height = 0, left = 0, top = 0;
-    uint64_t last_progress = now_us(), last_report = last_progress;
+    uint64_t last_progress = now_us(), last_report = last_progress, last_submit = 0;
     while (!*stop_ && !quit_) {
         // Only this thread dequeues and requeues buffers. frame_ref pins each
         // mmap until the presenter releases it; no ioctl runs from a deleter.
@@ -347,6 +347,11 @@ void VdecV4l2::decode() {
                 if (stamps.size() > 128)
                     stamps.clear();
                 const auto submit = now_us();
+                // Input again after a gap (the link's outage): the decoder had
+                // nothing to make progress with meanwhile, so its stall counts
+                // from now - not a restart at the first picture after it.
+                if (submit - last_submit > 1000000) last_progress = submit;
+                last_submit = submit;
                 queue(dev.fd, output_type, i, out[i]->size, used, stamp);
                 if (ltrace::on()) ltrace::rec(ltrace::kDecPut, submit, uint32_t(p.pts), now_us());
                 busy[i] = true;

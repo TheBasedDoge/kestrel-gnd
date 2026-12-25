@@ -557,19 +557,30 @@ void View::draw_status(lv_layer_t* layer) {
     case gnd::BIND_LINKED:  std::snprintf(s, sizeof s, "ALREADY LINKED"); break;
     default:                std::snprintf(s, sizeof s, "Ready"); break;
     }
+    const bool unit = model_.names_unit(now_);
+    if (unit) {
+        const unsigned u = model_.linked_peer;
+        if (!u) std::snprintf(s, sizeof s, "LINKED  UNIT NOT KNOWN");
+        else std::snprintf(s, sizeof s, "LINKED  %02X:%02X:%02X:%02X", (u >> 24) & 0xFF, (u >> 16) & 0xFF, (u >> 8) & 0xFF, u & 0xFF);
+    }
     const float x = (width_ - text_.canvas_advance(s, px)) / 2;
     const int ts = std::max(1, int(height_ * 0.00238f + 0.5f));
     static const float shadow[] = {0, 0, 0.05f};
     text_.canvas(layer, s, x, baseline, px, false, shadow, 0.35f, 2 * ts, 2 * ts);
     text_.canvas(layer, s, x, baseline, px, false, shadow, 0.60f, ts, ts);
     text_.canvas(layer, s, x, baseline, px, false, theme.accent, 1.0f);
-    // A cancel hint under the word while the bind window is open.
-    if (model_.bind_state == gnd::BIND_RUNNING) {
-        const char* c = "Press bind again to cancel";
+    // Under the word: a cancel hint while the bind window is open, or whether
+    // the unit that linked is the one flown last.
+    if (unit || model_.bind_state == gnd::BIND_RUNNING) {
+        char other[48];
+        if (!model_.linked_peer) std::snprintf(other, sizeof other, "One of %d paired, on default settings", model_.paired_count);
+        else std::snprintf(other, sizeof other, model_.linked_other ? "NOT the air unit linked last" : "The one linked last, of %d paired",
+                      model_.paired_count);
+        const char* c = unit ? other : "Press bind again to cancel";
         const float cpx = px * 0.52f, cby = baseline + px * 0.62f;
         const float cx = (width_ - text_.canvas_advance(c, cpx)) / 2;
         text_.canvas(layer, c, cx, cby, cpx, false, shadow, 0.55f, ts, ts);
-        text_.canvas(layer, c, cx, cby, cpx, false, theme.quiet, 1.0f);
+        text_.canvas(layer, c, cx, cby, cpx, false, unit && (model_.linked_other || !model_.linked_peer) ? theme.text : theme.quiet, 1.0f);
     }
 }
 void View::draw_notice(lv_layer_t* layer) {
@@ -986,11 +997,13 @@ void View::update(uint64_t now) {
     // The idle status word: "Ready" (or the live binding state) shows wherever
     // the idle artwork does. Repaint it when it appears, the bind state or its
     // countdown changes, or the theme changes.
-    const bool show_status = idle_.paints(model_, now_) && !model_.backend.vrx.link_valid(now_);
+    const bool names_unit = model_.names_unit(now_);
+    const bool show_status = names_unit || (idle_.paints(model_, now_) && !model_.backend.vrx.link_valid(now_));
     hidden(status_, !show_status);
-    if (show_status && (!old_status_ready_ || model_.bind_state != old_bind_state_ ||
+    if (show_status && (!old_status_ready_ || names_unit != old_names_unit_ || model_.linked_peer != old_linked_peer_ || model_.bind_state != old_bind_state_ ||
                         model_.bind_secs_left != old_bind_secs_ || old_theme_ != model_.theme))
         lv_obj_invalidate(status_);
+    old_names_unit_ = names_unit; old_linked_peer_ = model_.linked_peer;
     old_status_ready_ = show_status; old_bind_state_ = model_.bind_state; old_bind_secs_ = model_.bind_secs_left;
     const auto& t = model_.backend.vrx;
     const auto& flight = model_.backend.flight;
