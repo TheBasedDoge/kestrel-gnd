@@ -371,6 +371,7 @@ public:
     bool cap() const { return cap_known_ && cap_; }
     bool cap_known() const { return cap_known_; }
     bool enabled() const { return enabled_; }
+    bool has_send(uint8_t seq, uint8_t cmd) const { return find_settings(seq, cmd) != nullptr; }
 
     void set_enabled(bool en, uint64_t now) {
         if (en == enabled_) return;

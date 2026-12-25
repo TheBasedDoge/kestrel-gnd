@@ -491,18 +491,22 @@ void Ar8030Link::request_setting(int field, int value) {
 
 
 
+// The stream starts again: accum_base_ moves past what goes, so a packet's end or
+// slice checksum still pending is not looked for in the next bytes (false
+// "damaged" counts).
+void Ar8030Link::drop_stream() {
+    accum_base_ += accum.size();
+    accum.clear();
+    pkt_end_pos_ = 0;
+    if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
+}
+
 // The radio closed; the run loop opens it again.
 void Ar8030Link::reopen_radio() {
     if (link_lost_ms_) lost_reopened_ = true;
     link_lost_ms_ = 0;
     disconnect_bb();
-    // The stream starts again: accum_base_ moves past what goes, so
-    // a packet's end or slice checksum still pending is not looked
-    // for in the next socket's bytes (false "damaged" counts).
-    accum_base_ += accum.size();
-    accum.clear();
-    pkt_end_pos_ = 0;
-    if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
+    drop_stream();
     read_timeouts = 0;
     sleep(1);
 }
@@ -522,9 +526,6 @@ void Ar8030Link::run() {
 
     while (!*should_stop) {
         bb_watchdog_alive();   // the loop is still going round
-        // The link went down (on_link_event) - also where it is back before
-        // this loop looked: the unit on it now may be another.
-        if (air_info_clear_.exchange(false)) forget_air_unit();
         model_.take_commands(*this);   // the menu's, since the last pass
         bw_poll();
         if (sockfd < 0) {
@@ -632,6 +633,11 @@ void Ar8030Link::run() {
                 // the chip's link-state event the moment it changes. Reading it costs nothing, so every pass.
                 // The drops first: one after it is read is the next pass's.
                 const unsigned downs = link_downs_.load();
+                // The link went down (on_link_event, which says so before it
+                // counts it) - also where it is back before this loop looked: the
+                // unit on it now may be another. From the count on, nothing that
+                // comes in is taken for anyone's (drop_unseen) until here.
+                if (air_info_clear_.exchange(false)) { flush_link(); forget_air_unit(); }
                 int ls = link_state_.load();
                 if (ls == 2 && last_link_state == 2 && downs != link_downs_seen_) {
                     // Down and up again before this loop looked (a handshake
@@ -758,6 +764,9 @@ void Ar8030Link::run() {
                         // out where the aircraft is. Drop it and wait for a
                         // keyframe from the new link.
                         drop_pictures();
+                        // Not done at the drop: no event said there was one (the
+                        // stock library), or it was taken for a bandwidth change's.
+                        if (!link_flushed_) flush_link();
                         live_cap_valid_  = false;   // a new link may be a new clock
                         max_hseq_valid_  = false;   // ...and a new picture counter
                         hdr_stale_       = false;
@@ -777,6 +786,7 @@ void Ar8030Link::run() {
                         last_rehandshake_ms = tl;
                         rehandshakes = 0;
                     }
+                    if (ls == 2) link_flushed_ = false;
                     if (ls == 2 && !frame_mode_due_ms_.load()) frame_mode_due_ms_.store(tl + 1000);   // no event (stock library)
                     last_link_state = ls;
                 }
@@ -786,6 +796,19 @@ void Ar8030Link::run() {
                 if (hs_owed_ms_ && tl >= hs_owed_ms_ && ls == 2 && link_settled()) {
                     run_handshake(false);
                     last_rehandshake_ms = now_ms();
+                }
+                // A unit the radio did not name at the link-up, and does now: its
+                // own handshake. (The stats thread's look: none more is made here.)
+                if (unit_unnamed_ && ls == 2 && link_settled() && !hs_owed_ms_) {
+                    const unsigned m = polled_peer_.load();
+                    const uint8_t mac[4] = { (uint8_t)(m >> 24), (uint8_t)(m >> 16), (uint8_t)(m >> 8), (uint8_t)m };
+                    if (m && m != polled_peer_seen_ && paired_unit(mac)) {
+                        printf("ar8030: the radio names the unit now - its own handshake\n");
+                        hs_tries_ = 0;
+                        run_handshake(false);
+                        last_rehandshake_ms = now_ms();
+                    }
+                    polled_peer_seen_ = m;       // (looked up once for each)
                 }
                 if (frame_mode_changed.exchange(false)) frame_mode_due_ms_.store(tl);   // the menu
                 const uint64_t fm_due = frame_mode_due_ms_.load();

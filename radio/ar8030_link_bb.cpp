@@ -84,9 +84,16 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         // poll's 5 s on ar_libre.
         std::lock_guard<bus::PiMutex> g(link_state_mtx_);
         link_events_.fetch_add(1);
-        if (p[1] != 2) {
-            linked_peer_.store(0);
+        // A drop: a link that was up (0 -> 1, a link forming, is none). All
+        // that says so before the state itself, so that whoever sees the new
+        // state sees this too.
+        if (p[1] != 2 && (link_state_.load() == 2 || p[2] == 2)) {
             link_down_at_ms_.store(now_ms());
+            if (now_ms() - bw_change_ms_.load() > 2000) {      // (else the same link: see below)
+                linked_peer_.store(0);
+                polled_peer_.store(0);
+                air_info_clear_.store(true);
+            }
             link_downs_.fetch_add(1);
         }
         link_state_.store(p[1]);
@@ -102,9 +109,9 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         link_bw_mhz = 20;          // the next link starts narrow
         air_prj.store(0);          // the next air unit says what it is
         model_.update_air_radio([](air::RadioState& r) { r.prj = 0; });
-        // On the radio thread, which reads and writes what it clears (this is
-        // the radio library's event thread).
-        air_info_clear_.store(true);
+        // What the unit said of itself (air_info_clear_, above) goes on the
+        // radio thread, which reads and writes it: this is the radio library's
+        // event thread.
     }
     printf("ar8030: event: link state %u -> %u\n", p[2], p[1]);
     if (p[1] == 2) frame_clock_.reframe();   // a new link, its own frame
@@ -225,7 +232,15 @@ void Ar8030Link::configure_link() {
     // its own (the constructor's, kept up by identify_peer() and the bind).
     if (!native_sdio_ && !session_peer_)
         load_stock_peers((unsigned)settings_.get(radio::setting::ar8030_last_peer), ap_index);
-    if (peers_.empty()) {
+    if (peers_.empty() && ap_index != 0) {
+        // One unit was asked for and there is none of that number: the radio may
+        // still hold another's name and list from before, and would take it.
+        sky_cfg_key.clear();
+        bb_set_ap_mac_t ap;
+        memset(&ap, 0, sizeof(ap));
+        printf("ar8030: NO UNIT TO LINK WITH (--ar8030-ap-index %d) - the radio's own cleared: BB_SET_AP_MAC(0) -> %d\n",
+               ap_index, ar_ioctl(dev, BB_SET_AP_MAC, &ap, NULL));
+    } else if (peers_.empty()) {
         // Empty on a goggle never paired under stock (fpvOS merges stock's
         // list off the NAND at boot) and never bound here: not a fault, just
         // nothing to link with yet.
@@ -341,6 +356,22 @@ void Ar8030Link::configure_link() {
     fr.freq_khz = freq_khz;
     printf("ar8030: BB_SET_FREQ(%u kHz) -> %d\n", freq_khz,
            ar_ioctl(dev, BB_SET_FREQ, &fr, NULL));
+}
+
+void Ar8030Link::flush_link() {
+    // What is queued was sent on the link that went down: the event comes after
+    // it, in the order the radio had them. Read as the next unit's, a last
+    // announcement made a stock unit a kestrel-air, on its own record too. Some
+    // of what the new link has sent by now goes with it; each unit says what it
+    // is again and again, and a picture starts at the next keyframe anyway.
+    uint8_t buf[4096];
+    size_t n = 0;
+    const uint64_t until = now_ms() + 50;
+    for (int s : { sockfd, ctrl_sockfd, msp_sockfd })
+        for (int r; s >= 0 && now_ms() < until && (r = read_queued(s, buf, sizeof(buf))) > 0;) n += (size_t)r;
+    drop_stream();
+    link_flushed_ = true;
+    if (n) printf("ar8030: %zu bytes of the link that went down thrown away\n", n);
 }
 
 // The air unit pushes telemetry onto the port-2 socket continuously. Nothing
@@ -675,6 +706,7 @@ bool Ar8030Link::connect_bb() {
     frame_clock_.forget_air();
     linked_peer_.store(0);
     link_downs_seen_ = link_downs_.load();
+    link_flushed_ = true;                    // sockets of its own, below
     hs_owed_ms_ = 0;
     hs_tries_   = 0;
     subscribe_events();

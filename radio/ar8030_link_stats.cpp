@@ -292,6 +292,8 @@ int Ar8030Link::current_link_state() {
     bb_get_status_out_t st;
     memset(&st, 0, sizeof(st));
     if (ar_ioctl(dev, BB_GET_STATUS, &in, &st) != 0) return -1;
+    const uint8_t* p = st.link_status[0].peer_mac.addr;
+    polled_peer_.store(st.link_status[0].state == 2 ? (unsigned)p[0] << 24 | (unsigned)p[1] << 16 | (unsigned)p[2] << 8 | p[3] : 0);
     return (int)st.link_status[0].state;
 }
 
