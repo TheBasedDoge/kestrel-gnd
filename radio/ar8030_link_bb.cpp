@@ -8,7 +8,7 @@ using namespace radio;
 // One request at a time: the stats thread and this one both talk to the
 // baseband, and Artosyn's client library is not known to take concurrent
 // requests (ar_libre's does).
-static std::mutex g_bb_req_mu;
+static bus::StdPiMutex g_bb_req_mu;   // (held for the radio's answer: the wait is that, not a preempted holder's)
 // Requests waiting for it. A std::mutex hands over to no one: the frame
 // clock's search (1.5 s of reads back to back) took it again before a waiting
 // thread had woken, and the radio thread's requests and the stats' waited out

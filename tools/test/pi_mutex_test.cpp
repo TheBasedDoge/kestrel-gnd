@@ -2,8 +2,8 @@
 // (PiMutex, StdPiMutex): that they are such locks, and that the kernel does
 // lend it - read from /proc while a real-time thread waits, not timed: how
 // long a wait gets depends on what else runs. Needs real-time scheduling, as
-// root has; without it that part is skipped, not passed. Runs on a receiver as
-// on a PC.
+// root has; without it that part is skipped (77), not passed: on a receiver it
+// has to end 0.
 #include "base/bus.hpp"
 #include <chrono>
 #include <condition_variable>
@@ -74,6 +74,15 @@ int main() {
     }
     // What was asked for is what there is.
     { bus::PiMutex a; bus::StdPiMutex b; }
+#ifdef __GLIBC__
+    // The lock itself, not its count: glibc keeps the protocol in its kind.
+    {
+        bus::StdPiMutex pi;
+        std::mutex plain;
+        CHECK(pi.native_handle()->__data.__kind & 32);        // PTHREAD_MUTEX_PRIO_INHERIT_NP
+        CHECK(!(plain.native_handle()->__data.__kind & 32));
+    }
+#endif
     bus::say_lock_protocol();
     CHECK(bus::lock_protocol().plain == 0);
     CHECK(bus::lock_protocol().inherit >= 3);
