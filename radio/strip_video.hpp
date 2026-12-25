@@ -68,7 +68,7 @@ private:
         int ov = 0;
     };
     static constexpr int kSaid = 32;
-    std::mutex said_m_;
+    bus::StdPiMutex said_m_;
     Said said_[kMax][kSaid];
     bool said_of(int k, int64_t pic, Said& out);
     void picture_start(int k, uint64_t recv_us, VideoOut::PictureTiming& t);

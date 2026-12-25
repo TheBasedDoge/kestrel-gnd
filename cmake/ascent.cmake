@@ -25,6 +25,13 @@ endfunction()
 # Deleted features' test targets stay deleted (their sources
 # went with them; referencing them broke Ascent configure).
 function(kestrel_gate_tests)
+    if(NOT TARGET pi_mutex_test)
+        add_executable(pi_mutex_test tools/test/pi_mutex_test.cpp)
+        target_include_directories(pi_mutex_test PRIVATE ${PROJECT_SOURCE_DIR})
+        target_link_libraries(pi_mutex_test PRIVATE pthread)
+        add_test(NAME pi_mutex_test COMMAND pi_mutex_test)
+        set_tests_properties(pi_mutex_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endif()
     foreach(gate_test tear_fallback_test prune88_test
             late_fraction_test late_target_test run92_gate_test
             run98_gate_test run99_gate_test run100_gate_test run101_gate_test run102_gate_test run103_gate_test strip_phase_test

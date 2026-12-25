@@ -1037,7 +1037,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool ranging_ok = false;
         int  ranging_tries = 0;
         std::vector<std::pair<int,int>> pending_rf;
-        std::mutex pending_mtx;
+        bus::StdPiMutex pending_mtx;   // the menu parks, the radio thread takes
         std::vector<std::pair<int,int>> pending_settings;
         void report_link_status();  // one-shot link state log
         int  current_rx_mcs();      // link MCS right now, -1 if unavailable

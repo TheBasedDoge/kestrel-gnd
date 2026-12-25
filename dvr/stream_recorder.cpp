@@ -35,34 +35,45 @@ StreamRecorder::~StreamRecorder() {
     {std::lock_guard<std::mutex> lock(mutex_);shutdown_=true;}
     wake_.notify_one(); worker_.join();
 }
-StreamRecorder::State StreamRecorder::state() const {std::lock_guard<std::mutex> lock(mutex_);auto s=state_;s.telemetry_error=telemetry_.error();if(!s.recording && telemetry_.pending())s.finishing=true;return s;}
+StreamRecorder::State StreamRecorder::state() const {State s;{std::lock_guard<std::mutex> lock(mutex_);s=state_;}s.telemetry_error=telemetry_.error();if(!s.recording && telemetry_.pending())s.finishing=true;return s;}
 void StreamRecorder::set_telemetry(std::shared_ptr<const media::TelemetrySample> sample) {
-    std::lock_guard<std::mutex> lock(mutex_);latest_telemetry_=std::move(sample);
+    std::lock_guard<std::mutex> lock(mutex_);latest_telemetry_.swap(sample);   // the one before goes after the lock
 }
 void StreamRecorder::toggle() {
+    std::shared_ptr<const media::TelemetrySample> fresh=std::make_shared<media::TelemetrySample>();
+    {
     std::lock_guard<std::mutex> lock(mutex_);
     if(requested_) {requested_=false; Item item;item.kind=Item::Stop;queue_.push_back(std::move(item));}
     else {
-        ++session_; requested_=true;latest_telemetry_=std::make_shared<media::TelemetrySample>();
+        ++session_; requested_=true;latest_telemetry_.swap(fresh);
         Item item; item.kind=Item::Start;queue_.push_back(std::move(item));
+    }
     }
     wake_.notify_one();
 }
 void StreamRecorder::stop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if(requested_.exchange(false)) {Item item;item.kind=Item::Stop;queue_.push_back(std::move(item));wake_.notify_one();}
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!requested_.exchange(false)) return;
+        Item item;item.kind=Item::Stop;queue_.push_back(std::move(item));
+    }
+    wake_.notify_one();
 }
 void StreamRecorder::enqueue(Item item) {
+    {
     std::lock_guard<std::mutex> lock(mutex_);
     if(shutdown_ || (item.kind==Item::Frame && !requested_)) return;
     if(item.kind==Item::Frame && (queue_.size()>=60 || queued_+item.size()>(4u<<20))) {
         ++state_.dropped;
         // Do not silently produce a recording with an unbounded gap.
         state_.error="Recording storage cannot keep up";
-        requested_=false; Item stop;stop.kind=Item::Stop;queue_.push_back(std::move(stop));wake_.notify_one();return;
+        requested_=false; Item stop;stop.kind=Item::Stop;queue_.push_back(std::move(stop));
+    } else {
+        if(item.kind==Item::Frame)item.telemetry=latest_telemetry_;
+        queued_+=item.size();queue_.push_back(std::move(item));
     }
-    if(item.kind==Item::Frame)item.telemetry=latest_telemetry_;
-    queued_+=item.size();queue_.push_back(std::move(item));wake_.notify_one();
+    }
+    wake_.notify_one();
 }
 void StreamRecorder::set_parameter_sets(const std::vector<std::vector<uint8_t>>& ps) {Item i;i.kind=Item::Params;i.params=ps;enqueue(std::move(i));}
 void StreamRecorder::set_strip_mode(bool on) {
@@ -351,9 +362,11 @@ void StreamRecorder::run() {
                 // recording ends then, with the reason shown.
                 const std::string name=file.substr(file.find_last_of('/')+1);
                 writer=std::make_unique<DvrWriter>(fd,directory_,name,[this](const char* why) {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    state_.error=std::string("Recording stopped: ")+(std::strcmp(why,"CARD FULL")==0?"card full":"card error");
-                    if(requested_.exchange(false)) {Item stop;stop.kind=Item::Stop;queue_.push_back(std::move(stop));}
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        state_.error=std::string("Recording stopped: ")+(std::strcmp(why,"CARD FULL")==0?"card full":"card error");
+                        if(requested_.exchange(false)) {Item stop;stop.kind=Item::Stop;queue_.push_back(std::move(stop));}
+                    }
                     wake_.notify_one();
                 },8u<<20);
                 mux=MP4E_open(0,1,writer.get(),[](int64_t off,const void* p,size_t n,void* w){return static_cast<DvrWriter*>(w)->write(off,p,n);});

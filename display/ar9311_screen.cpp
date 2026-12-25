@@ -15,6 +15,7 @@
 #include "display/air_lsq.hpp"
 #include "display/capture_fit.hpp"
 #include "display/tear_fallback.hpp"
+#include "base/bus.hpp"
 #include "base/ltrace.hpp"
 #include "base/scheduling_helper.hpp"
 #include <array>
@@ -297,7 +298,12 @@ class Ar9311Screen final : public PlaneScreen {
     uint32_t mode_ = 0;
     bool active_ = false;
     std::atomic<bool> *stop_;
-    mutable std::mutex mutex_;
+    // Priority-inheriting, this and the three below: the screen (FIFO 30) and
+    // the strips thread (20) share them with the menu thread, an ordinary one
+    // that takes them several times a turn. Preempted inside one, it kept a
+    // picture waiting until the other ordinary threads (a recording, the HUD)
+    // had had their share.
+    mutable bus::StdPiMutex mutex_;
     VideoStats video_stats_;
     uint64_t stats_start_ = 0, stats_frames_ = 0;
     std::vector<float> latency_samples_;
@@ -415,7 +421,7 @@ class Ar9311Screen final : public PlaneScreen {
     // TEAR front mode only, beam target dial -6..+8 ms in 1 ms
     // steps (display/tear_fallback.hpp point 3).
     std::atomic<int> phase_target_ms_{0};
-    mutable std::mutex phase_status_mu_; std::string phase_status_;
+    mutable bus::StdPiMutex phase_status_mu_; std::string phase_status_;
     display::BandingDetector banding_; std::string banding_state_="off";
     // Pipeline config change pending (run 39): menu thread stores
     // the toggle code (1 video mode, 2 Codec Clock, 3 Strips,
@@ -438,7 +444,7 @@ class Ar9311Screen final : public PlaneScreen {
                          unsigned n=0; };
     StripTiming strip_timing_[4];
     display::SpanDistribution span_dist_;
-    std::mutex span_dist_mu_;
+    bus::StdPiMutex span_dist_mu_;
     // Run99 rejected-by-reason: span samples censored split by
     // sentinel / eta-not-after-decode / eta-beyond-refresh.
     std::atomic<unsigned> span_cens_sentinel_{0}, span_cens_order_{0},
@@ -521,7 +527,7 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<int>& late_mode_pending_ = late_pending_.pending;
     std::atomic<double> late_offset_us_{0};
     display::LateTarget late_target_;
-    std::mutex late_mu_;  // menu arm vs run-thread tick (run96)
+    bus::StdPiMutex late_mu_;  // menu arm vs run-thread tick (run96)
     uint64_t late_last_judged_us_ = 0;
     unsigned skew_steps_seen_ = 0;    // jump segmentation trigger
     unsigned aged_pics_win_ = 0;
@@ -922,12 +928,13 @@ class Ar9311Screen final : public PlaneScreen {
     std::atomic<unsigned> held_dropped_{0};
     void set_in_order(bool on) {
         if (on == in_order_) return;
+        bus::AfterUnlock say;
         std::lock_guard<std::mutex> lock(mutex_);
         in_order_ = on;
         for (const auto& h : held_)
             if (h) queue_late_overwritten_locked(h->pts);
         held_.clear();
-        printf("screen lock: %s\n", on ? "pictures near the deadline - shown in order, one a refresh"
+        say("screen lock: %s\n", on ? "pictures near the deadline - shown in order, one a refresh"
                                        : "pictures clear of the deadline - newest first again");
     }
     std::vector<uint64_t> ready_us_;  // under mutex_
@@ -1087,6 +1094,7 @@ class Ar9311Screen final : public PlaneScreen {
     // commanded!=running >2 judged-seconds fault counts those,
     // not menu-thread synchronous consumes or bad seconds.
     void apply_late_pending(uint64_t now, bool judged = false) {
+        bus::AfterUnlock say;
         std::lock_guard<std::mutex> lock(late_mu_);
         // Run113: link-loss gap segments the Late population
         // whether or not Late/Phase is armed (shadow
@@ -1107,21 +1115,21 @@ class Ar9311Screen final : public PlaneScreen {
             const int commanded = late_pending_.commanded.load();
             late_pending_.note_link_loss();
             if (commanded != 0) late_pending_.force_command(commanded);
-            printf("display: late target link-loss gap - offset step %+.0f us reverted, re-arming commanded %d%%, manual Phase %+d ms persisted retained (target step noted at composition)\n",
+            say("display: late target link-loss gap - offset step %+.0f us reverted, re-arming commanded %d%%, manual Phase %+d ms persisted retained (target step noted at composition)\n",
                    delta, commanded, phase_target_ms_.load());
         }
         double delta = 0;
         if (const int lp = late_pending_.consume(late_target_, &delta); lp >= 0) {
             late_offset_us_.store(late_target_.offset_us());
             queue_late_close(display::LateSegReason::LateSegment);
-            printf("display: late target %s RUNNING (controller mode %d%%, persisted, offset step %+.0f us noted at composition, window discard pending tick)\n",
+            say("display: late target %s RUNNING (controller mode %d%%, persisted, offset step %+.0f us noted at composition, window discard pending tick)\n",
                    lp ? (std::to_string(lp) + "% ARMED").c_str() : "OFF",
                    late_target_.mode_pct(), delta);
         }
         const bool judged_fault = judged &&
             late_pending_.note_judged_second(late_target_);
         if (judged_fault || late_pending_.wiring_fault(late_target_))
-            printf("display: late target COMMANDED %d%% != RUNNING %d%% controller %d%% mismatch %u judged s - WIRING FAULT delivery-blocking\n",
+            say("display: late target COMMANDED %d%% != RUNNING %d%% controller %d%% mismatch %u judged s - WIRING FAULT delivery-blocking\n",
                    late_mode_pct_.load(), late_pending_.running.load(),
                    late_target_.mode_pct(), late_pending_.mismatch_s());
     }
@@ -1994,10 +2002,11 @@ class Ar9311Screen final : public PlaneScreen {
                     // Target step noted at composition next judged second (run99 choke point).
                     late_offset_us_.store(late_target_.offset_us());
                     if (lout.disarm) {
+                        bus::AfterUnlock say;
                         std::lock_guard<std::mutex> lk(late_mu_);
                         if (late_pending_.pending.load() < 0)
                             late_pending_.note_watchdog_disarm();
-                        printf("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
+                        say("display: late target WATCHDOG DISARM %s - offset reverted manual point, arm grounded pending log review (run 90)\n",
                                lout.hold_reason);
                     } else if (lout.clamp_hit &&
                                late_prev_state != int(display::LateTarget::State::Clamped)) {

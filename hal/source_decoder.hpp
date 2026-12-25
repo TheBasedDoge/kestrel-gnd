@@ -39,7 +39,7 @@ private:
     Factory factory_;std::atomic<bool>* stop_;
     const bool live_;
     std::condition_variable wake_;
-    mutable std::mutex mutex_;
+    mutable bus::StdPiMutex mutex_;   // asked by the radio thread for every packet (playback_wanted)
     std::shared_ptr<Vdec> active_;
     std::array<std::vector<uint8_t>,3> live_parameters_;
     bool suspended_=false,live_held_=false;
