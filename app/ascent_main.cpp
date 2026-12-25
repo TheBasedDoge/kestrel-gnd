@@ -987,7 +987,8 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         // until the UI has finished drawing them.
         const auto hud_executable=std::filesystem::read_symlink("/proc/self/exe").parent_path() /
             (o.vector ? "kestrel-hud-vector" : "kestrel-hud");
-        kestrel_ui::HudClient hud(screen_w,screen_h,o.assets,hud_executable.string());
+        kestrel_ui::HudClient hud(screen_w,screen_h,o.assets,hud_executable.string(),
+            o.vector ? kestrel_ui::HudStyle::Vector : kestrel_ui::HudStyle::Canopy);
         kestrel_ui::View view(controller, screen_w, screen_h, o.assets, &hud);
         model.backend.bf_available=view.betaflight_available();
         uint32_t bf_version=~uint32_t(0);

@@ -19,6 +19,7 @@ public:
     size_t text_cache_bytes() const { return text_.cached_bytes() + hud_->cache_bytes(); }
     uint64_t text_rasterizations() const { return text_.rasterizations() + hud_->rasters(); }
     bool animating() const { return animating_; }
+    std::array<int, 2> hud_offset() const { return motion_offset_; }   // the camera's, in pixels
     uint64_t menu_snapshots() const { return menu_snapshot_count_; }
     bool betaflight_available() const { return bf_atlas_.available(); }
 private:

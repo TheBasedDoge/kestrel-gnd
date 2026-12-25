@@ -4,6 +4,7 @@
 
 namespace kestrel_ui {
 enum class HudStyle { Canopy, Vector };
+inline const char* hud_style_name(HudStyle s) { return s == HudStyle::Vector ? "vector" : "canopy"; }
 class HudRenderer {
 public:
     virtual ~HudRenderer() = default;

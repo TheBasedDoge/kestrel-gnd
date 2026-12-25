@@ -111,9 +111,12 @@ int main(int argc, char** argv) {
             }
             // In flight, the menu closed: a reading repaints its own pixels and
             // no others, and the screen is what a complete redraw makes it -
-            // the HUD still, and moved by the camera.
-            for (int dynamic : {0, 1}) {
-                model.menu_open = false; model.stage = kestrel_ui::MenuStage::Pick; model.dynamic = dynamic;
+            // the HUD still, moved by the camera, and held off its place: moving
+            // it repaints the whole of both its bounds, over any mistake in a
+            // reading's own.
+            enum { Still, Moving, HeldOff };
+            for (int hud : {Still, Moving, HeldOff}) {
+                model.menu_open = false; model.stage = kestrel_ui::MenuStage::Pick; model.dynamic = hud != Still;
                 for (int i = 0; i < 48; ++i) {
                     now += 20000;
                     auto& t = model.backend.vrx; auto& flight = model.backend.flight;
@@ -122,9 +125,12 @@ int main(int argc, char** argv) {
                     if (i % 5 == 0) flight.speed_kmh = float(i * 11 % 140);
                     if (i % 7 == 0) flight.timer_s = i;
                     if (i % 11 == 0) t.cpu_temperature_x100 = 5000 + i * 100;
-                    model.backend.hud_dx = dynamic * .002f * float(i % 9); model.backend.hud_dy = dynamic * .001f * float(i % 7);
+                    model.backend.hud_dx = hud == Moving ? .002f * float(i % 9) : hud == HeldOff ? .05f : 0;
+                    model.backend.hud_dy = hud == Moving ? .001f * float(i % 7) : hud == HeldOff ? .03f : 0;
                     controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
                     check_incremental();
+                    if (hud == HeldOff && (view.hud_offset()[0] < 10 || view.hud_offset()[1] > -10))
+                        throw std::runtime_error("The HUD is not held off its place");
                 }
             }
             model.dynamic = 0; model.backend.hud_dx = model.backend.hud_dy = 0;

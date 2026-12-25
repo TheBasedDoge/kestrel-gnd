@@ -67,8 +67,7 @@ uint64_t InlineHud::rasters() const { return impl_->view->rasters(); }
 
 struct HudClient::Impl {
     int width, height, socket = -1;
-    // kestrel-hud, or kestrel-hud-vector: what each draws from (update()).
-    const bool canopy;
+    const HudStyle style;                    // what it draws from (update())
     pid_t child = -1;
     std::string assets, executable;
     hud_ipc::Layout layout;
@@ -88,8 +87,7 @@ struct HudClient::Impl {
     // exit until it leaves it, and a wait here would hold the UI as long.
     struct Dying { pid_t pid; uint64_t since; bool killed; };
     std::vector<Dying> dying;
-    static bool ends_in_vector(const std::string& e) { return e.size() >= 7 && !e.compare(e.size() - 7, 7, "-vector"); }
-    Impl(int w, int h, std::string a, std::string e) : width(w), height(h), canopy(!ends_in_vector(e)), assets(std::move(a)), executable(std::move(e)) { start(); }
+    Impl(int w, int h, std::string a, std::string e, HudStyle s) : width(w), height(h), style(s), assets(std::move(a)), executable(std::move(e)) { start(); }
     ~Impl() {
         stop();
         // At exit, a short wait; whatever is left is init's to reap.
@@ -134,7 +132,7 @@ struct HudClient::Impl {
         }
         const std::string w = std::to_string(width), h = std::to_string(height);
         const char* argv[] = {executable.c_str(), "--ipc-fd", "3", "--width", w.c_str(), "--height", h.c_str(),
-                              "--assets", assets.c_str(), nullptr};
+                              "--assets", assets.c_str(), "--style", hud_style_name(style), nullptr};
         posix_spawn_file_actions_t fa;
         posix_spawnattr_t at;
         posix_spawn_file_actions_init(&fa);
@@ -189,8 +187,8 @@ struct HudClient::Impl {
         progress_at = now;
     }
 };
-HudClient::HudClient(int w, int h, const std::string& assets, const std::string& executable)
-    : impl_(std::make_unique<Impl>(w, h, assets, executable)) {}
+HudClient::HudClient(int w, int h, const std::string& assets, const std::string& executable, HudStyle style)
+    : impl_(std::make_unique<Impl>(w, h, assets, executable, style)) {}
 HudClient::~HudClient() = default;
 void HudClient::update(const HudData& data, uint64_t now) {
     auto& s = *impl_;
@@ -219,7 +217,7 @@ void HudClient::update(const HudData& data, uint64_t now) {
             // the same picture again for each altitude, current and voltage
             // sample: ~15 a second in flight, at ~30 ms each on an AR9311
             // (gehee, 12-19).
-            auto wire = hud_ipc::encode(s.canopy ? HudView::drawn(data) : data);
+            auto wire = hud_ipc::encode(s.style == HudStyle::Canopy ? HudView::drawn(data) : data);
             if (wire != s.last_sent) {
                 const uint64_t seq = s.sequence + 1;
                 if (hud_ipc::send(s.socket, hud_ipc::Type::Data, seq, wire)) {
