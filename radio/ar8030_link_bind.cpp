@@ -667,22 +667,28 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
 // The per-air settings key and the AP MAC follow the unit that answered, read
 // from the link status at the handshake (before the camera config goes out).
 // The key chosen at start is a guess from the pairing list.
+// Who is on the link has just been read, at this many drops, and was not known or
+// was another. What was learnt before that, and what is queued, may be anyone's: a
+// unit that spoke and went before it was ever read, with no event, is not told from
+// the one that is on now, even where that is the one that was expected.
+void Ar8030Link::unit_first_read(unsigned downs) {
+    flush_link();
+    forget_air_unit();
+    unit_known_ = true;
+    unit_downs_ = downs;
+}
+
 void Ar8030Link::identify_peer() {
     std::string key;
     uint8_t p[BB_MAC_LEN];
     const unsigned downs = link_downs_.load();
     const bool again = unit_read();          // on this link already
     if (!unit_on_link(&key, p)) return;      // no link (yet): the key stays the guess it was
-    if (again && key != sky_cfg_key) {
-        // Another one than was read on this link before, and no drop was seen: what
-        // was learnt since, and what is still queued, is not this one's.
+    if (again && key != sky_cfg_key)
+        // Another one than was read on this link before, and no drop was seen.
         printf("ar8030: ANOTHER UNIT THAN WAS READ ON THIS LINK (%s, was %s) - what is queued is thrown away\n",
                key.empty() ? "not named" : key.c_str(), sky_cfg_key.empty() ? "not named" : sky_cfg_key.c_str());
-        flush_link();
-        forget_air_unit();
-    }
-    unit_known_ = true;
-    unit_downs_ = downs;
+    if (!again || key != sky_cfg_key) unit_first_read(downs);
     if (key.empty()) {
         // Some paired unit, and not told which. No one's settings are its: not
         // the last one's camera and power, nor what was queued for that one,

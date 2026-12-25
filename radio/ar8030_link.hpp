@@ -247,7 +247,6 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool unit_read() const {
             return !replay_path.empty() || (unit_known_ && !flush_owed_ && unit_downs_ == link_downs_.load() && link_state_.load() == 2);
         }
-        uint64_t connected_ms_ = 0;      // the sockets opened
         bool     unit_known_ = false;    // identify_peer() has read it, at...
         unsigned unit_downs_ = 0;        // ...this many drops (link_downs_)
         uint64_t identify_again_ms_ = 0;
@@ -256,6 +255,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         size_t   flush_read_[3] = {};    // of the control, video and MSP sockets
         bool     flush_done_[3] = {};
         void     flush_some();
+        void     unit_first_read(unsigned downs);
+        bool     key_still_on(const char* what);   // before anything is stored under sky_cfg_key
         std::vector<uint8_t> flush_buf_;
         bool     same_unit_back();       // a link re-formed: the unit it was
         bool     hs_unit_still_on();     // the handshake's, asked of the radio now

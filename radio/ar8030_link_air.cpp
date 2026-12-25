@@ -212,8 +212,21 @@ void Ar8030Link::load_sky_config() {
     }
 }
 
+// Anything stored under the unit's key: the radio is asked once more who is on. A
+// unit switched since it was read, with no event, has said or taken this, and not
+// the one the key is of. (Not linked, it is the pilot's choice for the last one.)
+bool Ar8030Link::key_still_on(const char* what) {
+    if (!replay_path.empty() || link_state_.load() != 2) return true;
+    std::string on;
+    if (unit_on_link(&on) && on == sky_cfg_key) return true;
+    printf("ar8030: %s NOT STORED for %s: %s is on the link\n", what, sky_cfg_key.c_str(),
+           on.empty() ? "a unit without a name" : on.c_str());
+    return false;
+}
+
 void Ar8030Link::save_sky_config() {
     if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return; }
+    if (!key_still_on("CAMERA SETTINGS")) return;
     Settings &st = settings_;
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_w"),   (int)sky_cfg.ch0_w);
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_h"),   (int)sky_cfg.ch0_h);
@@ -273,7 +286,9 @@ void Ar8030Link::load_sky_link() {
 // pairing - and did, 2026-10-12).
 void Ar8030Link::save_sky_link() {
     if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return; }
-    settings_.set(radio::setting::air_tx_power_mw(sky_cfg_key, 0), tx_power_want_mw);
+    const auto s = radio::setting::air_tx_power_mw(sky_cfg_key, 0);
+    if (settings_.get(s) == tx_power_want_mw || !key_still_on("POWER")) return;
+    settings_.set(s, tx_power_want_mw);
 }
 
 // Rebuild one captured SET_CONFIG frame around our live settings. The stock
@@ -393,7 +408,8 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
             hs_lost_++;
             return false;
         }
-        if (sky_cfg_key == on && !unit_read()) { unit_known_ = true; unit_downs_ = downs; }
+        if (flush_owed_) flush_some();
+        if (!unit_known_ || unit_downs_ != downs) unit_first_read(downs);
         // By its record, or by its own word on this link (note_air_announce).
         hs_ka_known_ = !on.empty() && ((hs_rec & 0x100) || air_kestrel_);
         if (hs_early || !(hs_rec & 0x100) || on.empty() || !link_up || only_first >= 0 || !hs_pump_) return true;
@@ -1876,12 +1892,10 @@ void Ar8030Link::refit_air_power() {
 // identify_peer() has read it.
 void Ar8030Link::save_unit_record() {
     if (!unit_read() || sky_cfg_key.empty() || unit_key(linked_peer_.load()) != sky_cfg_key) return;
-    // Asked of the radio once more where it would change: a unit switched since
-    // it was read, with no event, has said this and not the one on record.
-    int still = -1;
+    int still = -1;                      // asked once, where anything would change
     auto keep = [&](const auto& s, int v) {
         if (settings_.get(s) == v) return;
-        if (still < 0) still = !replay_path.empty() || hs_unit_still_on();
+        if (still < 0) still = key_still_on("WHAT IT RUNS");
         if (still) settings_.set(s, v);
     };
     if (air_ver_seen_) keep(radio::setting::air_features(sky_cfg_key), air_kestrel_ ? 0x100 | air_feat_ : 0);

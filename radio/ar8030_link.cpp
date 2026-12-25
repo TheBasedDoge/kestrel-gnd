@@ -579,7 +579,7 @@ void Ar8030Link::run() {
         // for the next pass, when it is known whose they are.)
         if (flush_owed_) flush_some();
         const int st = link_state_.load();
-        if (st < 0 ? now_ms() - connected_ms_ > 3000 : st != 2 || link_settled()) {
+        if (st < 0 ? now_ms() - opened_ms_ > 3000 : st != 2 || link_settled()) {
             drain_control_socket();
             drain_msp_socket();
         }
