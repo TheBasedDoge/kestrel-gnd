@@ -20,6 +20,7 @@ public:
     virtual hud_ipc::Rect damage(size_t region) const = 0;
     virtual size_t cache_bytes() const = 0;
     virtual uint64_t rasters() const = 0;
+    virtual bool dark() const { return false; }   // there is no HUD, and that is to be said
 };
 // Synchronous adapter for pixel/regression tests and offscreen benchmarks.
 // It uses the exact same passive View as the separate executable.
@@ -54,7 +55,7 @@ public:
     uint64_t rasters() const override;
     int pid() const;
     uint64_t restarts() const;
-    bool dark() const;          // no renderer gives a picture: see Impl::ended()
+    bool dark() const override; // no renderer gives a picture: see Impl::ended()
     uint64_t frames() const;
     uint64_t render_us() const;
 private:

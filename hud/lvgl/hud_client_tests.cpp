@@ -137,6 +137,25 @@ static void never_a_picture(const std::string& self, const char* mode) {
     check(count(text(r.dir + "/log2"), "there after all") == 1, "and said to be");
 }
 
+// One that cannot even be started, at the first: not the end of the goggles.
+static void not_there(const std::string& self) {
+    Run r;
+    r.mode("draw");
+    r.log("log");
+    const std::string program = r.dir + "/stuck-hud";
+    HudClient hud(1920, 1080, r.dir, program, HudStyle::Canopy);
+    uint64_t t = now_us();
+    pass(hud, t, 20);
+    r.unlog();
+    const std::string said = text(r.dir + "/log");
+    std::printf("not there: %d lines\n", count(said, "\n"));
+    check(hud.dark() && r.starts() == 0, "a HUD that is not there is known to be missing");
+    check(count(said, "NO HUD:") == 1 && count(said, "Cannot start kestrel-hud") == 5, "said once, loudly");
+    check(symlink(self.c_str(), program.c_str()) == 0, "symlink");
+    pass(hud, t, 35);
+    check(!hud.dark() && hud.frames() > 0, "and used once it is");
+}
+
 static void draws_and_dies(const std::string& self) {
     Run r;
     r.mode("draw and die");
@@ -162,6 +181,7 @@ int main(int argc, char** argv) {
         stuck();
         never_a_picture(self, "refuse");
         never_a_picture(self, "old");
+        not_there(self);
         draws_and_dies(self);
         std::puts("OK");
         return 0;
