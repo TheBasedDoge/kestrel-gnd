@@ -183,9 +183,10 @@ inline constexpr Setting<int> ar8030_bw_auto{"ar8030_bw_auto", 0};
 inline constexpr Setting<int> ar8030_max_mcs{"ar8030_max_mcs", -1};
 inline constexpr Setting<int> ar8030_steady{"ar8030_steady", 0};
 // The VRX's radio firmware (1 Open8030 where it is on the unit, 0 stock) and
-// its TDD frame (2 short, 0 standard): bb_only.sh loads them with the radio.
+// its TDD frame (2 short, 0 standard, stock's: the short one's uplink is some
+// 3 dB weaker): bb_only.sh loads them with the radio.
 inline constexpr Setting<int> ar8030_firmware{"ar8030_firmware", 1};
-inline constexpr Setting<int> ar8030_frame_mode{"ar8030_frame_mode", 2};
+inline constexpr Setting<int> ar8030_frame_mode{"ar8030_frame_mode", 0};
 // RADIO > Link Profile, Open8030 on the VRX: the radio config bb_only.sh
 // uploads with it (0 open8030-lowlatency.json, 1 open8030.json, 2
 // open8030-quality.json).

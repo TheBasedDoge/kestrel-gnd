@@ -110,6 +110,14 @@ function(kestrel_gate_tests)
         target_link_libraries(reconnect_test PRIVATE pthread dl)
         add_test(NAME reconnect COMMAND reconnect_test)
     endif()
+    if(NOT TARGET radio_frame_test)
+        add_executable(radio_frame_test tools/test/radio_frame_test.cpp
+            ${_radio_link})
+        target_include_directories(radio_frame_test PRIVATE
+            ${PROJECT_SOURCE_DIR} ${PROJECT_BINARY_DIR})
+        target_link_libraries(radio_frame_test PRIVATE pthread dl)
+        add_test(NAME radio_frame COMMAND radio_frame_test)
+    endif()
     if(NOT TARGET native_pairing_test)
         add_executable(native_pairing_test tools/test/native_pairing_test.cpp
             base/settings.cpp)
