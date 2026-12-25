@@ -488,7 +488,8 @@ void one_of_the_list() {
     // ...a bind of another included, which is kept for later.
     fake_bb.found = true;
     g.link->request_bind();
-    check(within(20, [&] { return g.said("BOUND AND SAVED, BUT NOT LINKED WITH"); }), "a bind, and what it does not do");
+    check(within(20, [&] { return g.said("BOUND, BUT NOT LINKED WITH"); }), "a bind, and what it does not do");
+    check(within(5, [&] { return g.said("bound peer saved"); }), "it is saved");
     check(within(2, [&] { return only({0x11, 0x22, 0x33, 0x44}); }), "the radio is still told of no other");
     std::ifstream f(g.dir + "/peer");
     std::stringstream s;
