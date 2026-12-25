@@ -1727,9 +1727,10 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             const auto render_start = kestrel_ui::monotonic_us();
             view.update(ui_now);
             model.hud_pid=hud.pid();model.hud_restarts=hud.restarts();
+            // (Said over the picture for as long as it is so: View::draw_notice().)
             if (hud.dark() != hud_dark) {
                 hud_dark = hud.dark();
-                if (hud_dark) notice("NO HUD: its program does not run. Flash the whole package again.");
+                if (hud_dark) panel->beep(platform::PanelTone::Failure);
             }
             const auto presented = display.presentations;
             lv_timer_handler();

@@ -107,7 +107,12 @@ struct HudClient::Impl {
     // exit until it leaves it, and a wait here would hold the UI as long.
     struct Dying { pid_t pid; uint64_t since; bool killed; };
     std::vector<Dying> dying;
-    Impl(int w, int h, std::string a, std::string e, HudStyle s) : width(w), height(h), style(s), assets(std::move(a)), executable(std::move(e)) { start(monotonic_us()); }
+    Impl(int w, int h, std::string a, std::string e, HudStyle s) : width(w), height(h), style(s), assets(std::move(a)), executable(std::move(e)) {
+        // The first one too: one that cannot be started is tried again, and said,
+        // as one that ends (ended()) - without a HUD the goggles are still a picture.
+        const uint64_t now = monotonic_us();
+        try { start(now); } catch (const std::exception& x) { ended(x.what(), now); }
+    }
     ~Impl() {
         stop();
         // At exit, a short wait; whatever is left is init's to reap.

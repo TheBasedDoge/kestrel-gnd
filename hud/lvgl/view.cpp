@@ -150,6 +150,13 @@ View::View(const Controller& controller, int w, int h, const std::string& assets
     lv_obj_remove_flag(status_,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(status_,draw_event,LV_EVENT_DRAW_MAIN,this);
     lv_obj_add_flag(status_,LV_OBJ_FLAG_HIDDEN);
+    notice_=lv_obj_create(screen_);
+    lv_obj_remove_style_all(notice_);
+    lv_obj_set_pos(notice_,0,int(h*0.09f));
+    lv_obj_set_size(notice_,w,int(h*0.12f));
+    lv_obj_remove_flag(notice_,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(notice_,draw_event,LV_EVENT_DRAW_MAIN,this);
+    lv_obj_add_flag(notice_,LV_OBJ_FLAG_HIDDEN);
     clock_=lv_obj_create(screen_);
     lv_obj_remove_style_all(clock_);
     lv_obj_set_pos(clock_,w/3,0);
@@ -322,6 +329,7 @@ void View::draw_event(lv_event_t* e) {
     else if (target == self->picker_) self->draw_picker(layer);
     else if (target == self->channel_) self->draw_channel(layer);
     else if (target == self->status_) self->draw_status(layer);
+    else if (target == self->notice_) self->draw_notice(layer);
     else if (target == self->clock_) {
         const float size=24.0f*self->height_/1080;
         const float x=(self->width_-self->text_.canvas_advance(self->clock_text_,size))/2;
@@ -574,6 +582,19 @@ void View::draw_status(lv_layer_t* layer) {
         text_.canvas(layer, c, cx, cby, cpx, false, shadow, 0.55f, ts, ts);
         text_.canvas(layer, c, cx, cby, cpx, false, unit && (model_.linked_other || !model_.linked_peer) ? theme.text : theme.quiet, 1.0f);
     }
+}
+void View::draw_notice(lv_layer_t* layer) {
+    const auto& theme = hud_theme_at(model_.theme);
+    static const float shadow[] = {0, 0, 0.05f};
+    const int ts = std::max(1, int(height_ * 0.00238f + 0.5f));
+    auto line = [&](const char* s, float px, float baseline, const float* colour) {
+        const float x = (width_ - text_.canvas_advance(s, px)) / 2;
+        text_.canvas(layer, s, x, baseline, px, false, shadow, 0.35f, 2 * ts, 2 * ts);
+        text_.canvas(layer, s, x, baseline, px, false, shadow, 0.60f, ts, ts);
+        text_.canvas(layer, s, x, baseline, px, false, colour, 1.0f);
+    };
+    line("NO HUD", 45.8f * height_ / 1080.0f, height_ * 0.143f, theme.accent);
+    line("Its program does not run. Flash the whole package again.", 23.8f * height_ / 1080.0f, height_ * 0.175f, theme.text);
 }
 void View::draw_gallery(lv_layer_t* layer) {
     const auto& theme=hud_theme_at(model_.theme);const float u=height_/1080.0f;
@@ -961,6 +982,11 @@ void View::update(uint64_t now) {
     const int menu_w = lv_obj_get_width(menu_);
     const int mx = right_side ? width_ - menu_w : 0;
     if (moving || old_tab_ != model_.tab || model_.menu_version != menu_version_) lv_obj_set_pos(menu_, mx, 0);
+    // Not over the recordings: there it is not missed.
+    const bool dark = hud_->dark() && model_.scene != SceneMode::GalleryBrowse && model_.scene != SceneMode::GalleryPlayback;
+    hidden(notice_, !dark);
+    if (dark && (!old_dark_ || old_theme_ != model_.theme)) lv_obj_invalidate(notice_);
+    old_dark_ = dark;
     hidden(menu_, next <= 0 || model_.channel_open);
     // The picker fades back in as the blade folds into the canopy.
     hidden(picker_, model_.channel_open || menu_progress_ == 1 || (!model_.menu_open && menu_progress_ == 0));
