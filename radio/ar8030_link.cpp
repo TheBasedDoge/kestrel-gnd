@@ -821,7 +821,10 @@ void Ar8030Link::run() {
                 if (fm_due && ls == 2 && tl >= fm_due && tl - bw_change_ms_.load() >= 1000 && air_ver_seen_ &&
                     frame_mode_due_ms_.compare_exchange_strong(fm_was, 0)) {
                     if (air_kestrel_) set_frame_mode();
-                    else printf("ar8030: stock air app: the radio frame stays standard\n");
+                    else {
+                        printf("ar8030: stock air app: the radio frame stays standard\n");
+                        frame_asked(0);
+                    }
                 }
             }
         }

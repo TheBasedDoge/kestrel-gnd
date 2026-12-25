@@ -29,10 +29,12 @@ std::vector<std::pair<const char*, int>> OSD::ar_rf_items() const {
     // and the level (AUTO's top). The value on the wire is stock's, N or N + 1.
     if (rf_caps & 1)  v.push_back({"TX Power Mode", 16});  // RF_TX_POWER
     if (rf_caps & 1)  v.push_back({"TX Power",  1});       // RF_TX_POWER
-    // Radio Frame (12) and Steady Latency (15) are hidden: their settings
-    // (ar8030_frame_mode, ar8030_steady) still apply from the yaml, and their
-    // handlers stay, so listing them again is one line each here. Steady
-    // Latency needs an Open8030 with steady mode (request 0x0c5a0037), which
+    // SHORT costs the uplink some 3 dB: a pilot going far has to be able to
+    // take it back in the field.
+    v.push_back({"Radio Frame", 12});
+    // Steady Latency (15) is hidden: its setting (ar8030_steady) still applies
+    // from the yaml, and its handler stays, so listing it again is one line
+    // here. It needs an Open8030 with steady mode (request 0x0c5a0037), which
     // its main lacks.
     // Open8030 on the goggle: the MCS its receive policy may go up to.
     if (link_->radio_fw == 1) v.push_back({"Max MCS", 14});
@@ -677,9 +679,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     "link-up, so a radio whose config enables it (VRX Pro) keeps following "
                     "the signal until this row is toggled."}); break;
                 case 12: items.push_back({it.first, 1,
-                    "How long the radio's frame is. SHORT gets each slice out sooner; "
-                    "STANDARD is stock's, with a longer, sturdier uplink, and what a stock "
-                    "air unit always gets. "
+                    "How long the radio's frame is. SHORT gets each slice out sooner and "
+                    "carries more; STANDARD is stock's, with a sturdier uplink (~3 dB): "
+                    "for range. A stock air unit always gets STANDARD. "
                     "HUD > Debug Info shows the frame in use."}); break;
                 case 13: items.push_back({it.first, 1,
                     "This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when "
