@@ -38,11 +38,15 @@ class DvrWriter {
         const std::string dir_, name_;
         const std::function<void(const char*)> on_fail_;
         uint64_t written_ = 0, checked_at_ = 0;
+        int64_t end_ = 0, dropped_to_ = 0;   // the file's furthest byte written; the cache let go of it up to here
+        bool drop_said_ = false;
         uint64_t start_us_ = 0, checked_us_ = 0;
         std::mutex m_;
         std::condition_variable work_, room_;
         std::deque<Chunk> q_;
         size_t queued_ = 0;     // bytes in q_
+        size_t held_ = 0;       // the memory they take: what max_queued_ bounds
+        int64_t next_ = 0;      // the furthest byte queued so far
         bool done_ = false;
         std::atomic<bool> failed_{false};
         std::thread t_;
