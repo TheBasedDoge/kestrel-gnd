@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "base/bus.hpp"
 #include "base/e2e_stats.hpp"
 #include "hal/decode_defer.hpp"
 #include "base/video_codec.hpp"
@@ -191,7 +192,10 @@ private:
     std::shared_ptr<FrameSink> out_;
     MainDecoder main_;
 
-    mutable std::mutex mtx_;      // In, Said and the requests below
+    // In, Said and the requests below. Inherits priority: the radio thread
+    // (FIFO 40) hands strips over under it, and the strips thread (20) may be
+    // preempted inside it by the screen (30).
+    mutable bus::StdPiMutex mtx_;
     In in_[kMax];
     Said said_[kMax][32];
     int seen_n_ = 0, seen_ov_ = 0;

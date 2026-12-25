@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/stat.h>
+#include <system_error>
 #include <unistd.h>
 
 std::string Settings::trim(const std::string& str) {
@@ -23,20 +24,24 @@ std::string Settings::trim(const std::string& str) {
 }
 
 Settings::LoadReport Settings::load(const std::string& filename) {
-    std::lock_guard<std::mutex> lock(_mutex);
-    _filename = filename;
-    _settings.clear();
-    _saved_gen = _gen;   // what is in memory now is what the file holds
-
+    // Read whole, then put in place under the lock: no file is waited for with
+    // it held.
+    std::map<std::string, std::string> read;
     LoadReport report;
-    _load_blocked = false;
+    auto taken = [&](bool blocked) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _filename = filename;
+        _settings.swap(read);
+        _saved_gen = _gen;   // what is in memory now is what the file holds
+        _load_blocked = blocked;
+    };
     // Run 55: not-there-yet and there-but-unreadable were the same
     // report ("not there yet (defaults)"), and the first save then
     // overwrote the unread file with defaults plus one key. Tell
     // them apart, and refuse writes until a load actually reads it.
     struct stat st;
     if (stat(filename.c_str(), &st) != 0) {
-        if (errno == ENOENT) return report;   // defaults; created later
+        if (errno == ENOENT) { taken(false); return report; }   // defaults; created later
         report.error = strerror(errno);
     } else if (!S_ISREG(st.st_mode)) {
         report.error = "not a regular file";
@@ -47,7 +52,7 @@ Settings::LoadReport Settings::load(const std::string& filename) {
         if (!file.is_open()) report.error = strerror(errno);
     }
     if (!report.error.empty()) {
-        _load_blocked = true;
+        taken(true);
         std::cerr << "settings: " << filename << " exists but could not be read ("
                   << report.error << ") - defaults in use, and it will not be "
                      "overwritten" << std::endl;
@@ -67,10 +72,11 @@ Settings::LoadReport Settings::load(const std::string& filename) {
         }
         std::string key = trim(line.substr(0, colonPos));
         std::string value = trim(line.substr(colonPos + 1));
-        if (_settings.count(key)) report.duplicates++;
-        _settings[key] = value;
+        if (read.count(key)) report.duplicates++;
+        read[key] = value;
     }
-    report.keys = int(_settings.size());
+    report.keys = int(read.size());
+    taken(false);
     if (report.malformed || report.duplicates)
         std::cerr << "settings: " << filename << ": " << report.malformed
                   << " malformed line(s) dropped (gone at the next save), "
@@ -94,14 +100,24 @@ Settings::~Settings() {
     flush();
 }
 
-void Settings::mark_dirty() {
+bool Settings::mark_dirty() {
     // The first change of a burst sets the deadline; later ones ride on it,
     // so a steady stream of sets still reaches the disk every kSaveDelay.
     // After a failed write, the next change starts a burst of its own.
     if (_gen == _saved_gen || _gen == _failed_gen) _due = std::chrono::steady_clock::now() + kSaveDelay;
     _gen++;
-    if (!_saver.joinable() && !_saver_stop) _saver = std::thread(&Settings::saver_run, this);
-    _saver_cv.notify_one();
+    if (_saver_started || _saver_stop) return false;
+    return _saver_started = true;
+}
+
+void Settings::wake_saver(bool start) {
+    if (!start) { _saver_cv.notify_one(); return; }
+    try {
+        _saver = std::thread(&Settings::saver_run, this);
+    } catch (const std::system_error& e) {
+        { std::lock_guard<std::mutex> lock(_mutex); _saver_started = false; }   // the next change tries again
+        std::cerr << "settings: NO THREAD TO SAVE THEM (" << e.what() << ") - kept in memory until one starts, or a flush" << std::endl;
+    }
 }
 
 void Settings::saver_run() {
@@ -132,6 +148,7 @@ void Settings::write_snapshot() {
     std::map<std::string, std::string> snap;
     std::string filename;
     uint64_t gen;
+    bus::AfterUnlock say(stderr);
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (_gen == _saved_gen) return;
@@ -139,8 +156,7 @@ void Settings::write_snapshot() {
             // Run 55: see load() - the file holds settings this run
             // never read; a save would erase them.
             if (!_write_failed)
-                std::cerr << "settings: not writing " << _filename
-                          << ": it was never read this run" << std::endl;
+                say("settings: not writing %s: it was never read this run\n", _filename.c_str());
             _write_failed = true;
             _failed_gen = _gen;
             return;
@@ -169,10 +185,10 @@ void Settings::write_snapshot() {
     std::lock_guard<std::mutex> lock(_mutex);
     if (ok) {
         if (gen > _saved_gen) _saved_gen = gen;
-        if (_write_failed) std::cerr << "settings: " << filename << " written again" << std::endl;
+        if (_write_failed) say("settings: %s written again\n", filename.c_str());
         _write_failed = false;
     } else {
-        if (!_write_failed) std::cerr << "settings: cannot write " << filename << ": " << err << std::endl;
+        if (!_write_failed) say("settings: cannot write %s: %s\n", filename.c_str(), err.c_str());
         _write_failed = true;
         _failed_gen = gen;
     }
@@ -298,19 +314,23 @@ float Settings::getFloat(const std::string& key, float def) {
 }
 
 void Settings::set_text(const std::string& key, const std::string& value) {
+    bool start;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         auto it = _settings.find(key);
         if (it != _settings.end() && it->second == value) return;   // nothing to write
         _settings[key] = value;
-        mark_dirty();
+        start = mark_dirty();
     }
+    wake_saver(start);
 }
 
 void Settings::remove_key(const std::string& key) {
+    bool start;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (!_settings.erase(key)) return;
-        mark_dirty();
+        start = mark_dirty();
     }
+    wake_saver(start);
 }
