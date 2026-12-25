@@ -131,6 +131,7 @@ struct RadioState {
     unsigned linked_peer = 0;
     int paired_count = 0;
     bool linked_other = false;
+    bool linked_unnamed = false;   // linked to one of them, and the radio does not say which
     uint32_t taken = 0;        // the last change carried out (Ticket::seq)
 };
 

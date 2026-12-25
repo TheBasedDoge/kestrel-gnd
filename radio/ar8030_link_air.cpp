@@ -58,6 +58,8 @@ void Ar8030Link::forget_air_unit() {
     air_feat_       = 0;
     air_stock_hdrs_ = 0;
     model_.update_unit([](air::UnitState &a) { a.stock = false; });
+    air_prj.store(0);           // its type, which the power is fitted to
+    model_.update_air_radio([](air::RadioState& r) { r.prj = 0; });
 }
 
 void Ar8030Link::clear_air_info() {
@@ -358,7 +360,7 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
     hs_lost_ = 0;
     hs_ka_known_ = false;
     const int hs_rec = sky_cfg_key.empty() ? 0 : settings_.get(radio::setting::air_features(sky_cfg_key));
-    bool hs_read = false;
+    bool hs_early = false;               // its early asks are out
     // Before each frame: false when the rest of it is for nobody - the link went
     // down since the first (the next one sends its own), or the unit that is on
     // is not the one these frames were built for: the last one's camera and
@@ -371,19 +373,30 @@ void Ar8030Link::send_air_handshake(bool link_up, int only_first) {
             hs_lost_++;
             return false;
         }
-        if (hs_read || link_state_.load() != 2) return true;
+        if (link_state_.load() != 2) return true;
+        // Read before every frame, not once: a library without events says
+        // nothing of a drone switched in between.
         std::string on;
+        const unsigned downs = link_downs_.load();
         if (!unit_on_link(&on)) return true;        // not told just now: before the next frame
-        hs_read = true;
         if (on != sky_cfg_key) {
             printf("ar8030: the handshake is %s's, and %s is on the link - the rest of it not sent\n",
                    sky_cfg_key.empty() ? "nobody" : sky_cfg_key.c_str(), on.empty() ? "a unit without a name" : on.c_str());
+            // Read on this very link before: the link went to another in between,
+            // and nothing said so. What is queued is the other one's.
+            if (unit_known_ && unit_downs_ == downs) {
+                std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+                if (link_downs_.load() == downs) note_drop();
+            }
             hs_idr_due_ = false;
             hs_lost_++;
             return false;
         }
-        hs_ka_known_ = !on.empty() && (hs_rec & 0x100);
-        if (!hs_ka_known_ || !link_up || only_first >= 0 || !hs_pump_) return true;
+        if (sky_cfg_key == on && !unit_read()) { unit_known_ = true; unit_downs_ = downs; }
+        // By its record, or by its own word on this link (note_air_announce).
+        hs_ka_known_ = !on.empty() && ((hs_rec & 0x100) || air_kestrel_);
+        if (hs_early || !(hs_rec & 0x100) || on.empty() || !link_up || only_first >= 0 || !hs_pump_) return true;
+        hs_early = true;
         ka_hs_feat_ = (int)(uint8_t)hs_rec;
         // Strips, as it took them last time: asked before the keyframe,
         // so the pictures shown first are strips already. Its info says
@@ -592,7 +605,7 @@ void Ar8030Link::on_ctrl_bytes(const uint8_t *buf, int n) {
     if (drop_unseen()) return;          // the last link's, or not to be told from it: flush_link() is next
     ctrl_bytes += (unsigned long long)n;
     last_ctrl_ms = now_ms();            // the air unit is talking to us
-    scan_air_status(buf, n);
+    if (unit_read()) scan_air_status(buf, n);
     if (sky_ack_.field >= 0) {
         // Frames can be batched in one read; walk every FE A5 boundary.
         for (int i = 0; i + 12 <= n; i++) {
@@ -1853,7 +1866,7 @@ void Ar8030Link::refit_air_power() {
 // before that (the connect's handshake, the key still a guess) it is kept when
 // identify_peer() has read it.
 void Ar8030Link::save_unit_record() {
-    if (sky_cfg_key.empty() || unit_key(linked_peer_.load()) != sky_cfg_key) return;
+    if (!unit_read() || sky_cfg_key.empty() || unit_key(linked_peer_.load()) != sky_cfg_key) return;
     auto keep = [&](const auto& s, int v) { if (settings_.get(s) != v) settings_.set(s, v); };
     if (air_ver_seen_) keep(radio::setting::air_features(sky_cfg_key), air_kestrel_ ? 0x100 | air_feat_ : 0);
     if (air_strips_max_ > 0) keep(radio::setting::air_strips(sky_cfg_key), air_strips_max_.load());
@@ -1865,7 +1878,7 @@ void Ar8030Link::say_not_kept() {
 }
 
 void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
-    if (drop_unseen()) return;   // the unit's that went, if anyone's
+    if (!unit_read()) return;    // another's, for all that is known: it says so again
     {
         std::lock_guard<bus::PiMutex> g(air_info_mtx_);
         air_info_.kestrel = ka;
@@ -1895,7 +1908,8 @@ void Ar8030Link::note_air_announce(bool ka, uint8_t proto, uint8_t feat) {
     lat_enc_.clear(); lat_queue_.clear(); lat_write_.clear();
     lat_depth_max_ = 0;
     if (ka) {
-        if (hs_busy_ && hs_strips_n_ > 1) {
+        if (hs_busy_ && !sky_cfg_key.empty()) hs_ka_known_ = true;   // said on this link, by the unit that is on it
+        if (hs_busy_ && hs_strips_n_ > 1 && hs_unit_still_on()) {
             hs_ask_strips(hs_strips_n_, "again, now that it listens");
             hs_strips_n_ = 0;
         }
@@ -2064,7 +2078,7 @@ void Ar8030Link::request_air_idr() {
     // 0x04 and 0x05 would cost it the video config and the second power: its
     // ask waits for the handshake's end (the asks come from the video read in
     // its pauses, hs_pause).
-    if (hs_busy_ && !hs_ka_known_ && !air_kestrel_) {
+    if (hs_busy_ && (!hs_ka_known_ || !hs_unit_still_on())) {
         if (!hs_idr_due_) printf("ar8030: keyframe ask held until the handshake ends (not known kestrel-air)\n");
         hs_idr_due_ = true;
         return;

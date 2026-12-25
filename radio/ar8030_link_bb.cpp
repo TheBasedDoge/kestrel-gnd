@@ -75,6 +75,17 @@ static void ar_event_log_cb(void *arg, void *user) {
 // Link state (event 0): slot, new state, old state - 0 not linked, 1
 // connecting, 2 linked. Acted on at once; the stats thread's poll stays the
 // safety net, and drops an answer that an event overtook.
+// The link is down, or another's: with link_state_mtx_ held, and before the state
+// that shows it. The count last - who sees it sees the rest.
+void Ar8030Link::note_drop() {
+    link_down_at_ms_.store(now_ms());
+    linked_peer_.store(0);
+    linked_unnamed_.store(false);
+    polled_peer_.store(0);
+    air_info_clear_.store(true);
+    link_downs_.fetch_add(1);
+}
+
 void Ar8030Link::on_link_event(const uint8_t* p) {
     if (p[0] != (uint8_t)slot || p[1] > 2) return;
     {
@@ -89,13 +100,11 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         // that says so before the state itself, so that whoever sees the new
         // state sees this too.
         if (p[1] != 2 && (link_state_.load() == 2 || p[2] == 2)) {
-            link_down_at_ms_.store(now_ms());
-            if (now_ms() - bw_change_ms_.load() > 2000) {      // (else the same link: see below)
-                linked_peer_.store(0);
-                polled_peer_.store(0);
-                air_info_clear_.store(true);
+            if (now_ms() - bw_change_ms_.load() > 2000) note_drop();
+            else {                      // the same link by the look of it (below): the run loop asks who is on
+                link_down_at_ms_.store(now_ms());
+                link_downs_.fetch_add(1);
             }
-            link_downs_.fetch_add(1);
         }
         link_state_.store(p[1]);
         frame_clock_.set_linked(p[1] == 2);
@@ -108,9 +117,7 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
     else if (p[1] == 0 && now_ms() - bw_change_ms_.load() > 2000) {
         video_bw_idx_.store(-1);
         link_bw_mhz = 20;          // the next link starts narrow
-        air_prj.store(0);          // the next air unit says what it is
-        model_.update_air_radio([](air::RadioState& r) { r.prj = 0; });
-        // What the unit said of itself (air_info_clear_, above) goes on the
+        // What the unit said of itself, its type too (air_info_clear_, above), goes on the
         // radio thread, which reads and writes it: this is the radio library's
         // event thread.
     }
@@ -232,7 +239,7 @@ void Ar8030Link::configure_link() {
     // read at every connect - its bind writes it there; a native receiver's is
     // its own (the constructor's, kept up by identify_peer() and the bind).
     if (!native_sdio_ && !session_peer_)
-        load_stock_peers((unsigned)settings_.get(radio::setting::ar8030_last_peer), ap_index);
+        load_stock_peers((unsigned)settings_.get(radio::setting::ar8030_last_peer));
     if (peers_.empty() && ap_index != 0) {
         // One unit was asked for and there is none of that number: the radio may
         // still hold another's name and list from before, and would take it.
@@ -359,20 +366,54 @@ void Ar8030Link::configure_link() {
            ar_ioctl(dev, BB_SET_FREQ, &fr, NULL));
 }
 
+// More than a socket's queue holds, wherever it is kept (arlink.ko's, Artosyn's
+// daemon's): that much read, all that was there when the reading began is out,
+// however fast the new link's comes in behind it.
+static constexpr size_t kSocketQueueMax = 2u << 20;
+
 void Ar8030Link::flush_link() {
     // What is queued was sent on the link that went down: the event comes after
     // it, in the order the radio had them. Read as the next unit's, a last
     // announcement made a stock unit a kestrel-air, on its own record too. Some
     // of what the new link has sent by now goes with it; each unit says what it
     // is again and again, and a picture starts at the next keyframe anyway.
-    uint8_t buf[4096];
-    size_t n = 0;
-    const uint64_t until = now_ms() + 50;
-    for (int s : { sockfd, ctrl_sockfd, msp_sockfd })
-        for (int r; s >= 0 && now_ms() < until && (r = read_queued(s, buf, sizeof(buf))) > 0;) n += (size_t)r;
+    for (int k = 0; k < 3; k++) { flush_done_[k] = false; flush_read_[k] = 0; }
+    flush_owed_ = true;
+    air_log_scanner_.drop_carry();               // a frame half read
     drop_stream();
+    flush_some();
     link_flushed_ = true;
-    if (n) printf("ar8030: %zu bytes of the link that went down thrown away\n", n);
+}
+
+// Each socket until it is empty or its queue's worth is out, and for at most 50 ms
+// of its own: the video, live, is no reason to leave the control socket unread.
+// Not done by then, it goes on at the next pass, and nothing that comes in is
+// anybody's until it is (unit_read()).
+void Ar8030Link::flush_some() {
+    static const char* const kName[3] = { "control", "video", "MSP" };
+    const int fd[3] = { ctrl_sockfd, sockfd, msp_sockfd };
+    if (flush_buf_.empty()) flush_buf_.resize(64 * 1024);
+    size_t all = 0;
+    bool owed = false;
+    for (int k = 0; k < 3; k++) {
+        const uint64_t until = now_ms() + 50;
+        while (!flush_done_[k]) {
+            const int r = fd[k] < 0 ? 0 : read_queued(fd[k], flush_buf_.data(), (uint32_t)flush_buf_.size());
+            if (r > 0) flush_read_[k] += (size_t)r;
+            if (r <= 0 || flush_read_[k] >= kSocketQueueMax) flush_done_[k] = true;
+            else if (now_ms() >= until) {
+                printf("ar8030: THE OLD LINK'S %s IS NOT ALL OUT after 50 ms (%zu bytes) - what comes in is nobody's until it is\n",
+                       kName[k], flush_read_[k]);
+                owed = true;
+                break;
+            }
+        }
+        all += flush_read_[k];
+    }
+    drop_stream();
+    flush_owed_ = owed;
+    if (!owed && all) printf("ar8030: %zu bytes of the link that went down thrown away (control %zu, video %zu, MSP %zu)\n",
+                             all, flush_read_[0], flush_read_[1], flush_read_[2]);
 }
 
 // The air unit pushes telemetry onto the port-2 socket continuously. Nothing
@@ -706,8 +747,11 @@ bool Ar8030Link::connect_bb() {
     hdr_stale_      = false;
     frame_clock_.forget_air();
     linked_peer_.store(0);
+    linked_unnamed_.store(false);
     link_downs_seen_ = link_downs_.load();
     link_flushed_ = true;                    // sockets of its own, below
+    flush_owed_ = false;
+    unit_known_ = false;
     hs_owed_ms_ = 0;
     hs_tries_   = 0;
     frame_asked_.store(-1);

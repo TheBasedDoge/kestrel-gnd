@@ -113,10 +113,10 @@ static inline const char *ar_maxmcs_label(int i) {
 // Radio Frame: the TDD frame mode asked of the radio (Ar8030Link::frame_mode).
 // SHORT, mode 2, is 3.25 ms at 40 MHz and 4.65 at 20; STANDARD, stock's mode
 // 0, is 4.23 and 5.63, with an uplink twice as long. For field tests.
-static const int kArFrameVals[]     = { 2, 0 };
-static const char* kArFrameLabels[] = { "SHORT", "STANDARD" };
+static const int kArFrameVals[]     = { 0, 2 };   // the default first
+static const char* kArFrameLabels[] = { "STANDARD", "SHORT" };
 static const int kArFrameCount = 2;
-static inline int ar_frame_index(int mode) { return mode == 0 ? 1 : 0; }
+static inline int ar_frame_index(int mode) { return mode == 2 ? 1 : 0; }
 // VRX Radio Firmware: the baseband firmware the goggle's radio runs (bb_only.sh
 // uploads it from ar8030_firmware): Open8030 when it is installed (the
 // default), or stock's.

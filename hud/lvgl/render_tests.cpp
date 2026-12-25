@@ -194,7 +194,16 @@ int main(int argc, char** argv) {
                 check_incremental();
                 for (size_t i = size_t(1080 * 0.80) * 1920; i < size_t(1080 * 0.94) * 1920; ++i)
                     if (i % 1920 > 700 && i % 1920 < 1220 && display.pixels()[i] != plain[i]) throw std::runtime_error("The linked unit's name stayed");
-                model.linked_peer = 0;
+                // ...and one the radio does not name is said to be that.
+                const auto gone = display.pixels();
+                model.linked_peer = 0; model.linked_other = false; model.linked_unnamed = true;
+                model.linked_until_us = now + 1000000;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
+                if (display.pixels() == gone) throw std::runtime_error("A unit without a name was not said to be one");
+                model.linked_unnamed = false; model.linked_until_us = 0;
+                controller.tick(now); view.update(now); lv_refr_now(display.lv_display());
+                check_incremental();
             }
             // Static idle assets must survive theme changes and menu motion
             // without stale regions when the live video disappears.

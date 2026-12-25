@@ -20,6 +20,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 struct FakeBb {
@@ -48,6 +49,13 @@ struct FakeBb {
     std::atomic<int>  frame_rc{0};       // what a SET 16 answers
     std::atomic<int>  opens{0};          // bring-ups
     std::atomic<bool> held{false};       // nothing is read while it is: what comes in queues
+    std::atomic<bool> events_on{true};   // off: a library that tells of no link change
+    std::atomic<int>  slow_ms{0};        // what a read of the control socket takes
+    std::atomic<uint64_t> live_until{0}; // till then there is always more video to read
+    std::atomic<bool> found{false};      // a unit is in pairing mode: `bindable`
+    uint8_t bindable[4] = {0x55, 0x66, 0x77, 0x88};
+    std::vector<uint8_t> ap;             // the one named last (BB_SET_AP_MAC)
+    std::vector<uint8_t> candidates;     // ...and the list it admits
     uint64_t said_ms = 0;                // its version message, last
     uint8_t peer[4] = {0xA1, 0xB2, 0xC3, 0xD4};
 
@@ -70,8 +78,16 @@ struct FakeBb {
             if (to == 2) { unit++; frame = 0; said_ms = 0; }
             // (What is queued stays: the library keeps it for the reader.)
             memcpy(p + 4, peer, 4);
-            if (events.count(BB_EVENT_LINK_STATE)) cb = events[BB_EVENT_LINK_STATE];
+            if (events_on && events.count(BB_EVENT_LINK_STATE)) cb = events[BB_EVENT_LINK_STATE];
         }
+        if (cb.first) cb.first(p, cb.second);
+    }
+    // The step to another bandwidth, as the chip pushes it: the radios re-form the
+    // link right after.
+    void bandwidth(uint8_t to, uint8_t from) {
+        std::pair<bb_event_callback, void*> cb{};
+        uint8_t p[32] = {0, 0, to, from};
+        { std::lock_guard<std::mutex> g(m); if (events.count((bb_event_e)12)) cb = events[(bb_event_e)12]; }
         if (cb.first) cb.first(p, cb.second);
     }
     // Its version message (cmd 0x04), as each kind sends it.
@@ -97,7 +113,7 @@ struct FakeBb {
     }
     // The link goes to another unit while a kestrel-air's last words - its version,
     // its pictures' tags - are still queued for the goggles.
-    void last_words_then(bool ka, const uint8_t (&who)[4]) {
+    void last_words_then(bool ka, const uint8_t (&who)[4], int live_ms = 0) {
         held = true;
         kestrel = true;
         for (int i = 0; i < 40; i++) {
@@ -108,6 +124,7 @@ struct FakeBb {
         kestrel = ka;
         { std::lock_guard<std::mutex> g(m); memcpy(peer, who, 4); }
         link(2);
+        if (live_ms) live_until = ms() + (uint64_t)live_ms;
         held = false;
     }
     int asked(uint32_t code, int first, uint64_t since = 0) {
@@ -135,6 +152,23 @@ struct FakeBb {
             memcpy(&e, in, sizeof e);
             std::lock_guard<std::mutex> g(m);
             events[e.event] = {e.callback, e.user};
+            return 0;
+        }
+        if (code == (uint32_t)BB_SET_AP_MAC && in) {
+            std::lock_guard<std::mutex> g(m);
+            ap.assign((const uint8_t*)in, (const uint8_t*)in + 4);
+            return 0;
+        }
+        if (code == (uint32_t)BB_SET_CANDIDATES && in) {
+            const bb_conf_candidates_t* c = (const bb_conf_candidates_t*)in;
+            std::lock_guard<std::mutex> g(m);
+            candidates.assign(&c->mac_tab[0].addr[0], &c->mac_tab[0].addr[0] + 4 * c->mac_num);
+            return 0;
+        }
+        if (code == (uint32_t)BB_GET_PAIR_RESULT && out && found) {
+            bb_get_pair_out_t* r = (bb_get_pair_out_t*)out;
+            r->slot_bmp = 1;
+            memcpy(r->peer_mac[0].addr, bindable, 4);
             return 0;
         }
         if (code == (uint32_t)BB_GET_STATUS && out) {
@@ -197,6 +231,11 @@ struct FakeBb {
         auto& q = rx[port];
         if (held) { cv.wait_for(g, std::chrono::milliseconds(std::min(wait_ms, 5))); return -1; }
         if (port == 2 && state == 2 && says && ms() - said_ms >= 500) { said_ms = ms(); q.push_back(version()); }
+        if (port == 2 && slow_ms) { g.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(slow_ms)); g.lock(); }
+        if (port == 3 && ms() < live_until) {
+            g.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(1)); g.lock();
+            if (q.empty()) q.push_back(std::vector<uint8_t>(1400, 0x55));
+        }
         cv.wait_for(g, std::chrono::milliseconds(wait_ms), [&] { return !q.empty(); });
         if (q.empty()) return -1;
         if (port == 3 && on_video) { g.unlock(); on_video(); g.lock(); }

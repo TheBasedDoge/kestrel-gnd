@@ -531,7 +531,7 @@ class OSD : public display::VideoListener {
         int menu_ar_antiflicker = 0;   // index into kArAntiFlickerVals (0 = OFF)
         int menu_ar_strips = 1;    // index into kArStripsVals (1 = 2 strips)
         int menu_ar_maxbw = 4;     // index into kArMaxBwVals (0 = AUTO, 4 = 40 MHz)
-        int menu_ar_frame = 0;     // index into kArFrameVals (0 = SHORT, mode 2)
+        int menu_ar_frame = 0;     // index into kArFrameVals (0 = STANDARD, mode 0)
         int menu_ar_maxmcs = 0;    // RADIO > Max MCS: 0 AUTO, n = MCS n-1 (Open8030)
         int menu_ar_steady = 0;    // RADIO > Steady Latency: 0 OFF, 1 ON (Open8030)
         int menu_ar_fw = 0;        // RADIO > VRX Radio Firmware: 0 STOCK, 1 OPEN8030

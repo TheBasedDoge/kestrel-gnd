@@ -679,9 +679,9 @@ std::vector<OSD::MenuItem> OSD::menu_items(int tab) const {
                     "link-up, so a radio whose config enables it (VRX Pro) keeps following "
                     "the signal until this row is toggled."}); break;
                 case 12: items.push_back({it.first, 1,
-                    "How long the radio's frame is. SHORT gets each slice out sooner and "
-                    "carries more; STANDARD is stock's, with a sturdier uplink (~3 dB): "
-                    "for range. A stock air unit always gets STANDARD. "
+                    "How long the radio's frame is. STANDARD, the default, is stock's, with a "
+                    "sturdier uplink (~3 dB): for range. SHORT gets each slice out sooner "
+                    "and carries more. A stock air unit always gets STANDARD. "
                     "HUD > Debug Info shows the frame in use."}); break;
                 case 13: items.push_back({it.first, 1,
                     "This VRX's own radio firmware: STOCK, or OPEN8030 (open source) when "
