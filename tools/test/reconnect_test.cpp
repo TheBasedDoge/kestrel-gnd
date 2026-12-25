@@ -89,7 +89,8 @@ struct Goggles {
             fake_bb.on_status = nullptr;
         }
         fake_bb.state = 0; fake_bb.unit = 0; fake_bb.opens = 0; fake_bb.kestrel = true; fake_bb.says = true;
-        fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.big_until = 0; fake_bb.found = false; fake_bb.acks = true; fake_bb.no_ack = -1;
+        fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.big_left = 0; fake_bb.found = false; fake_bb.acks = true; fake_bb.no_ack = -1;
+        { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); }
         peer(0xA1, 0xB2, 0xC3, 0xD4);
         settings.load(dir + "/settings");
         settings.set(radio::setting::ar8030_last_peer, (int)0xA1B2C3D4u);
@@ -323,13 +324,16 @@ void last_words_read_slowly() {
     check(fc_words(g).find("OLDFC") == std::string::npos, "nor the old one's flight controller for its");
 }
 
-// ...and more of it than its queue can hold: the flush ends, and says so.
+// ...and more of it than its queue can hold: that is said, and the flush goes on to
+// the end of it.
 void last_words_without_end() {
     Goggles g(true);
     kestrel_first(g);
-    fake_bb.big_until = FakeBb::ms() + 4000;
+    const uint64_t at = FakeBb::ms();
+    fake_bb.big_left = 5 << 20;
     fake_bb.last_words_then(false, {0x11, 0x22, 0x33, 0x44});
-    check(within(4, [&] { return g.said("THE OLD LINK'S video: STOPPED AT 2097152 bytes"); }), "said loudly");
+    check(within(4, [&] { return g.said("THE OLD LINK'S video IS NOT EMPTY AFTER 2097152 bytes"); }), "said loudly");
+    stock_now(g, 2, at);                                   // (the old one's pictures are behind all that)
 }
 
 // The link goes from one unit to the other, and no event says so, between the end of
@@ -359,6 +363,56 @@ void other_unit_before_the_first_poll() {
     check(g.said("handshake went over a live link") && g.said("the air unit is kestrel-air"), "after the first one's handshake");
     stock_now(g, 2, at);
     check(fc_words(g).find("OLDFC") == std::string::npos, "nor given the other's flight controller");
+}
+
+// ...and before the first one was ever read: it speaks as the link comes up and is
+// gone by the next frame, and the one that is on then is the one that was expected.
+void other_unit_before_the_first_read() {
+    Goggles g(false);
+    peer(0x11, 0x22, 0x33, 0x44);
+    auto n = std::make_shared<std::atomic<int>>(0);
+    fake_bb.on_command = [n](const FakeBb::Command&) {
+        if (++*n != 2) return;
+        fake_bb.link(2);
+        fake_bb.says = false;
+        fake_bb.events_on = false;
+        fake_bb.last_words_then(false, {0xA1, 0xB2, 0xC3, 0xD4});
+    };
+    g.start();
+    check(within(12, [&] { return g.said("LINKED TO A1:B2:C3:D4"); }), "the one expected is on");
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));   // (all that is queued is read)
+    check(!g.link->air_is_kestrel(), "it is not taken for a kestrel-air");
+    check(g.runs("sky_A1B2C3D4") == 0, "nor put on record as one");
+    check(early_asks(2) == 0, "nor asked what stock trips over");
+    check(fc_words(g).find("OLDFC") == std::string::npos, "nor given the other's flight controller");
+}
+
+// A setting asked for, and the units switched as it goes, with no event: the other one
+// takes it, and it is not put down as the first one's. (Whoever else asks who is on -
+// the stats thread, now and then - hears of it later.)
+void setting_after_a_switch_and_no_event() {
+    Goggles g(true);
+    kestrel_first(g);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    fake_bb.on_command = [done](const FakeBb::Command& c) {
+        if (c.cmd != sky::CMD_SET_SAT || done->exchange(true)) return;
+        fake_bb.events_on = false;
+        fake_bb.link(0);
+        fake_bb.kestrel = false;
+        {
+            std::lock_guard<std::mutex> g(fake_bb.m);
+            memcpy(fake_bb.was, fake_bb.peer, 4);
+            fake_bb.told_now = std::this_thread::get_id();
+        }
+        peer(0x11, 0x22, 0x33, 0x44);
+        fake_bb.link(2);
+    };
+    g.model->camera().set(air::CameraField::SAT, 3);
+    check(within(4, [&] { return g.said("CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link"); }), "the log says it is not kept");
+    check(g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", "sat")) == 9, "the first one's stays");
+    { std::lock_guard<std::mutex> l(fake_bb.m); fake_bb.told_now.reset(); }
+    check(within(12, [&] { return g.said("LINKED TO 11:22:33:44"); }), "the switch is seen");
+    check(g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", "sat")) == 9, "and still");
 }
 
 // A stock unit goes and a kestrel-air comes, with no event, and speaks before its name
@@ -596,7 +650,7 @@ void said_during_the_connect() {
     auto n = std::make_shared<std::atomic<int>>(0);
     // The first look at the link's state after the handshake takes a while: the run
     // loop goes round before it, not knowing whether there is a link.
-    fake_bb.on_status = [n] { if (*n >= 10) std::this_thread::sleep_for(std::chrono::milliseconds(400)); };
+    fake_bb.on_status = [n] { if (*n >= 10) std::this_thread::sleep_for(std::chrono::milliseconds(150)); };
     fake_bb.on_command = [n](const FakeBb::Command&) {
         if (++*n == 2) fake_bb.link(2);
         if (*n != 8) return;                                // once, and never again
@@ -681,6 +735,8 @@ int main(int argc, char** argv) {
         {"last words under live video", last_words_under_live_video}, {"last words read slowly", last_words_read_slowly},
         {"last words without end", last_words_without_end},
         {"another unit before the first poll", other_unit_before_the_first_poll},
+        {"another unit before the first read", other_unit_before_the_first_read},
+        {"a setting after a switch and no event", setting_after_a_switch_and_no_event},
         {"kestrel-air after stock and no event", kestrel_after_stock_and_no_event},
         {"another unit in a bandwidth change", other_unit_in_a_bandwidth_change}, {"another unit in one unseen", other_unit_in_one_unseen},
         {"another unit and no event", other_unit_and_no_event},
