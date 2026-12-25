@@ -1,16 +1,11 @@
 // Unit test of base/bus.hpp: a Topic is never read half-written, a Ring
 // keeps order and counts what it drops and a writer that wakes its reader
 // only when it was empty loses no wake, pictures go back to their pool when
-// the last reference goes, a Waker's pokes are not lost, and a StdPiMutex
-// lends its holder the priority of who waits for it.
+// the last reference goes, and a Waker's pokes are not lost.
 //   cmake -DKESTREL_TESTS=ON ... && ctest
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdio>
-#include <mutex>
-#include <pthread.h>
-#include <sched.h>
 #include <thread>
 #include <vector>
 
@@ -168,76 +163,12 @@ static void waker_test() {
     t.join();
 }
 
-// A lock held by an ordinary thread, a busy real-time one on the same core and
-// a higher one that wants the lock: how long that one waits, us. -1: no
-// real-time scheduling here.
-template <class M> static int64_t lock_wait_us() {
-    using clock = std::chrono::steady_clock;
-    const auto spin = [](int ms) {
-        timespec t{};
-        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
-        const int64_t end = t.tv_sec * 1000000000LL + t.tv_nsec + ms * 1000000LL;
-        do clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); while (t.tv_sec * 1000000000LL + t.tv_nsec < end);
-    };
-    int cpu = 0;
-    cpu_set_t may;
-    CPU_ZERO(&may);
-    if (sched_getaffinity(0, sizeof(may), &may) != 0) return -1;
-    while (cpu < CPU_SETSIZE && !CPU_ISSET(cpu, &may)) cpu++;
-    std::atomic<bool> refused{false};
-    const auto on_core = [&](int priority) {
-        cpu_set_t one;
-        CPU_ZERO(&one);
-        CPU_SET(cpu, &one);
-        sched_param p{};
-        p.sched_priority = priority;
-        if (pthread_setaffinity_np(pthread_self(), sizeof(one), &one) != 0 ||
-            pthread_setschedparam(pthread_self(), priority ? SCHED_FIFO : SCHED_OTHER, &p) != 0) refused = true;
-    };
-    M m;
-    std::atomic<bool> held{false};
-    int64_t waited = 0;
-    std::thread holder([&] {
-        on_core(0);
-        std::lock_guard<std::mutex> l(m);
-        held = true;
-        spin(5);
-    });
-    while (!held) usleep(100);
-    std::thread high([&] {
-        on_core(20);
-        const auto from = clock::now();
-        { std::lock_guard<std::mutex> l(m); }
-        waited = std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - from).count();
-    });
-    std::thread busy([&] { on_core(10); if (!refused) spin(200); });
-    holder.join(); high.join(); busy.join();
-    return refused ? -1 : waited;
-}
-static void pi_mutex_test() {
-    // It still is a std::mutex: a condition variable waits with it.
-    bus::StdPiMutex m;
-    std::condition_variable cv;
-    bool said = false;
-    std::thread t([&] { std::lock_guard<std::mutex> l(m); said = true; cv.notify_one(); });
-    {
-        std::unique_lock<std::mutex> l(m);
-        CHECK(cv.wait_for(l, std::chrono::seconds(5), [&] { return said; }));
-    }
-    t.join();
-    const int64_t plain = lock_wait_us<std::mutex>(), pi = lock_wait_us<bus::StdPiMutex>();
-    if (plain < 0 || pi < 0) { printf("PI mutex: no real-time scheduling here, waits not tested\n"); return; }
-    printf("PI mutex: held for 5 ms by a preempted thread, waited for %lld us; std::mutex %lld us\n", (long long)pi, (long long)plain);
-    CHECK(pi < 100000);
-}
-
 int main() {
     topic_test();
     ring_test();
     pool_test();
     edge_race_test();
     waker_test();
-    pi_mutex_test();
     std::printf(fails ? "bus_test: %d FAILED\n" : "bus_test: all passed\n", fails);
     return fails ? 1 : 0;
 }

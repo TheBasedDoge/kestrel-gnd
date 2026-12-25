@@ -943,7 +943,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // failed their check.
         void feed_fc(const uint8_t *buf, int n);
         std::vector<uint8_t> fc_rx_;
-        bus::StdPiMutex fc_rx_mu_;
+        std::mutex fc_rx_mu_;
         unsigned long long fc_bad_frames_ = 0;
         void drain_msp_socket();      // FC MSP passthrough -> OSD DisplayPort
         void apply_bandwidth();       // must run after the link is up (see .cpp)

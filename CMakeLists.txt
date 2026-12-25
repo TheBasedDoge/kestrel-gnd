@@ -323,6 +323,8 @@ if(KESTREL_TESTS)
     kestrel_test(uplink_power_test)   # system/gnd/uplink_power.hpp: header only
     kestrel_test(ar8030_policy_test base)   # the saved RF policy both launchers load
     kestrel_test(bus_test base)
+    kestrel_test(pi_mutex_test)       # base/bus.hpp: header only
+    set_tests_properties(pi_mutex_test PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     kestrel_test(settings_test base)
     kestrel_test(thermal_soak_test)   # base/thermal_soak.hpp: header only
     kestrel_test(e2e_stats_test)      # base/e2e_stats.hpp + slice split: header only

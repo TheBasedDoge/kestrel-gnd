@@ -179,13 +179,14 @@ public:
 
     // KA_MSG_FRAME from kestrel-air.
     void set_air_frame(double Tt, double phi, unsigned gen, int frames_per_picture) {
+        bus::AfterUnlock say;
         std::lock_guard<std::mutex> lk(mu_);
         air_nf_ = frames_per_picture;
         // Logged when it is another frame or count (an air unit on its radio's
         // frame interrupts moves its phase a few us every message: the frame's
         // timing runs ~8 ppm off the radio's timer).
         if (!air_known_ || gen != air_gen_ || std::fabs(Tt - air_Tt_) > 0.01 || std::fabs(fe_wrap(phi - air_phi_, Tt)) > 150)
-            printf("frameclock: air unit's frame %.2f us, video ends at %.1f on the radio clock (generation %u)\n",
+            say("frameclock: air unit's frame %.2f us, video ends at %.1f on the radio clock (generation %u)\n",
                    Tt, phi, gen);
         // Another frame, or this one restarted elsewhere (the air's phase
         // moved more than its own count's noise): counted again - on from
@@ -500,6 +501,7 @@ private:
                 double aTt, aphi;
                 unsigned agen;
                 {
+                    bus::AfterUnlock say;
                     std::lock_guard<std::mutex> lk(mu_);
                     air = air_known_;
                     aTt = air_Tt_;
@@ -513,7 +515,7 @@ private:
                     const int64_t sh = shift_.exchange(0);
                     if (sh && counted) {
                         m += sh;
-                        printf("frameclock: our count of edges moved %+lld frames (by the slices' latency)\n", (long long)sh);
+                        say("frameclock: our count of edges moved %+lld frames (by the slices' latency)\n", (long long)sh);
                     }
                     if (sh) shifts_taken_++;
                 }
