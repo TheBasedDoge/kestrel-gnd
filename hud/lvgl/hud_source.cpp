@@ -77,6 +77,26 @@ struct HudClient::Impl {
     std::vector<std::pair<uint32_t, uint64_t>> releases;
     uint64_t revision = 0, sequence = 0, sent = 0, accepted = 0, progress_at = 0, retry_at = 0;
     uint64_t restarts = 0, frames = 0;
+    // Renderers in a row that ended without one picture. A renderer that is not
+    // the one this was built with (its style, its protocol) never gives any, and
+    // was started again every half second for ever: after kTries it is said once,
+    // loudly, and tried only every 30 s, in silence - for what may pass (memory
+    // short at a start) or a file put right. One that did draw and then failed is
+    // started again after half a second, as ever: in flight that is the least gap.
+    static constexpr int kTries = 5;
+    int without_picture = 0;
+    bool dark() const { return without_picture >= kTries; }
+    void ended(const char* why, uint64_t now) {
+        const bool was = dark();
+        ++without_picture;                   // (0 again at a picture: packet())
+        const uint64_t wait = without_picture < 2 ? 500000 : dark() ? 30000000 : 500000ull << (without_picture - 1);
+        retry_at = now + wait;
+        if (was && dark()) return;
+        if (dark()) std::fprintf(stderr, "NO HUD: %s ENDED %d TIMES WITHOUT ONE PICTURE (the last: %s; asked for the %s HUD, protocol %u) - "
+                                 "is it from another build? Tried again every 30 s, not logged\n",
+                                 executable.c_str(), without_picture, why, hud_style_name(style), unsigned(hud_ipc::version));
+        else std::fprintf(stderr, "HUD disconnected: %s; renderer will restart in %llu ms\n", why, (unsigned long long)(wait / 1000));
+    }
     int front = -1;
     bool setup = false;
     uint32_t changed = 0;
@@ -87,7 +107,7 @@ struct HudClient::Impl {
     // exit until it leaves it, and a wait here would hold the UI as long.
     struct Dying { pid_t pid; uint64_t since; bool killed; };
     std::vector<Dying> dying;
-    Impl(int w, int h, std::string a, std::string e, HudStyle s) : width(w), height(h), style(s), assets(std::move(a)), executable(std::move(e)) { start(); }
+    Impl(int w, int h, std::string a, std::string e, HudStyle s) : width(w), height(h), style(s), assets(std::move(a)), executable(std::move(e)) { start(monotonic_us()); }
     ~Impl() {
         stop();
         // At exit, a short wait; whatever is left is init's to reap.
@@ -119,7 +139,7 @@ struct HudClient::Impl {
     // - and the renderer is restarted at run time, in flight, when it stalls.
     // The renderer needs no parent-death signal: it ends at the IPC socket's
     // EOF, which the kernel delivers however this process goes.
-    void start() {
+    void start(uint64_t now) {
         int pair[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair)) throw std::runtime_error("Cannot create HUD IPC pair");
         // The child's end becomes its fd 3. A dup2 onto the same number would
@@ -152,8 +172,8 @@ struct HudClient::Impl {
         posix_spawnattr_destroy(&at);
         close(pair[1]);
         if (rc) { close(pair[0]); throw std::runtime_error(std::string("Cannot start kestrel-hud: ") + std::strerror(rc)); }
-        child = pid; socket = pair[0]; progress_at = monotonic_us();
-        std::printf("HUD_PROCESS pid=%d executable=%s restarts=%llu\n", int(child), executable.c_str(), (unsigned long long)restarts);
+        child = pid; socket = pair[0]; progress_at = now;
+        if (!dark()) std::printf("HUD_PROCESS pid=%d executable=%s restarts=%llu\n", int(child), executable.c_str(), (unsigned long long)restarts);
     }
     void packet(hud_ipc::Packet& p, uint64_t now) {
         using namespace hud_ipc;
@@ -181,6 +201,8 @@ struct HudClient::Impl {
             if (front >= 0) releases.emplace_back(uint32_t(front), accepted);
             front = int(f.slot); accepted = p.sequence; stats = f;
             images_for(images, *buffer, f.slot); ++revision; ++frames;
+            if (dark()) std::printf("HUD_PROCESS pid=%d: the HUD is there after all\n", int(child));
+            without_picture = 0;
             changed |= f.changed_regions;
             for (size_t i = 0; i < damage.size(); ++i) damage[i] = hud_ipc::unite(damage[i], f.damage[i]);
         } else throw std::runtime_error("Unexpected HUD renderer message");
@@ -199,7 +221,7 @@ void HudClient::update(const HudData& data, uint64_t now) {
         // One renderer at a time while memory is short: the next starts once
         // the last has gone, or after 3 s if it will not go.
         if (!s.dying.empty() && now - s.dying.front().since < 3000000) return;
-        try { s.start(); } catch (const std::exception& e) { std::fprintf(stderr, "HUD restart: %s\n", e.what()); s.retry_at = now + 500000; return; }
+        try { s.start(now); } catch (const std::exception& e) { s.ended(e.what(), now); return; }
     }
     try {
         for (int i = 0; i < 8; ++i) { hud_ipc::Packet p; if (!hud_ipc::receive(s.socket, p)) break; s.packet(p, now); }
@@ -229,8 +251,7 @@ void HudClient::update(const HudData& data, uint64_t now) {
         if ((!s.setup || s.sent > s.accepted) && now >= s.progress_at && now - s.progress_at > 2000000)
             throw std::runtime_error("HUD renderer stalled");
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "HUD disconnected: %s; renderer will restart\n", e.what());
-        s.stop(); ++s.restarts; s.retry_at = now + 500000;
+        s.stop(); ++s.restarts; s.ended(e.what(), now);
     }
 }
 const hud_ipc::Layout& HudClient::layout() const { return impl_->layout; }
@@ -241,6 +262,7 @@ hud_ipc::Rect HudClient::damage(size_t i) const { return i < impl_->damage.size(
 size_t HudClient::cache_bytes() const { return impl_->stats.cache_bytes; }
 uint64_t HudClient::rasters() const { return impl_->stats.rasters; }
 int HudClient::pid() const { return int(impl_->child); }
+bool HudClient::dark() const { return impl_->dark(); }
 uint64_t HudClient::restarts() const { return impl_->restarts; }
 uint64_t HudClient::frames() const { return impl_->frames; }
 uint64_t HudClient::render_us() const { return impl_->stats.render_us; }

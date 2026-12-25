@@ -83,5 +83,13 @@ if(KESTREL_TESTS)
         add_test(NAME lvgl_render COMMAND lvgl_render_test "${KESTREL_UI_TEST_ASSETS}")
         add_test(NAME lvgl_hud COMMAND lvgl_hud_test "${KESTREL_UI_TEST_ASSETS}" "$<TARGET_FILE:kestrel-hud>")
         add_test(NAME lvgl_vector COMMAND lvgl_hud_test "${KESTREL_UI_TEST_ASSETS}" "$<TARGET_FILE:kestrel-hud-vector>" vector)
+    else()
+        # Listed all the same, as disabled: a run without them says so.
+        message(WARNING "THE HUD'S PICTURE TESTS WILL NOT RUN (lvgl_render, lvgl_hud, lvgl_vector): "
+                        "KESTREL_UI_TEST_ASSETS is not set. It is a build's ui-assets/1920x1080.")
+        foreach(needs_assets lvgl_render lvgl_hud lvgl_vector)
+            add_test(NAME ${needs_assets} COMMAND ${CMAKE_COMMAND} -E false)
+            set_tests_properties(${needs_assets} PROPERTIES DISABLED TRUE)
+        endforeach()
     endif()
 endif()

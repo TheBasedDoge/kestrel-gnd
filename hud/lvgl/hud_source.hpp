@@ -54,6 +54,7 @@ public:
     uint64_t rasters() const override;
     int pid() const;
     uint64_t restarts() const;
+    bool dark() const;          // no renderer gives a picture: see Impl::ended()
     uint64_t frames() const;
     uint64_t render_us() const;
 private:
