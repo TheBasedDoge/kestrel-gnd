@@ -247,6 +247,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool unit_read() const {
             return !replay_path.empty() || (unit_known_ && !flush_owed_ && unit_downs_ == link_downs_.load() && link_state_.load() == 2);
         }
+        uint64_t connected_ms_ = 0;      // the sockets opened
         bool     unit_known_ = false;    // identify_peer() has read it, at...
         unsigned unit_downs_ = 0;        // ...this many drops (link_downs_)
         uint64_t identify_again_ms_ = 0;

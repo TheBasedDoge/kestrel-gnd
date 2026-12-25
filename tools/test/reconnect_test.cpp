@@ -510,6 +510,22 @@ void heard_before_it_is_named() {
     check(log.find("the air unit is kestrel-air") > log.find("is on the link - the rest"), "nor taken for anyone's before");
 }
 
+// What a unit says once, under the connect's handshake, is there when the link is
+// taken up: its settings, its strips do not wait for it to say so again.
+void said_during_the_connect() {
+    Goggles g(false);
+    auto n = std::make_shared<std::atomic<int>>(0);
+    fake_bb.on_command = [n](const FakeBb::Command&) {
+        if (++*n == 2) fake_bb.link(2);
+        if (*n != 8) return;
+        const std::string board = "board=472\n";
+        fake_bb.to_goggles(2, sky::Proto().build(0x50, (const uint8_t*)board.data(), board.size()));
+    };
+    g.start();
+    check(within(12, [&] { return g.said("handshake already went over it") || g.said("sending frames 0-"); }), "the connect's handshake does");
+    check(within(5, [&] { return g.model->air_radio().state().prj == AR_AIR_LITE_PLUS; }), "and what it said meanwhile is taken");
+}
+
 // One unit asked for by its number, and there is none of that number.
 void no_such_unit() {
     Goggles g(false, "", 3, false);
@@ -587,7 +603,7 @@ int main(int argc, char** argv) {
         {"the power of the type before", power_of_the_type_before}, {"one of the list", one_of_the_list},
         {"another unit in a handshake", other_unit_in_a_handshake}, {"another unit in a pause", other_unit_in_a_pause},
         {"another unit in a pause and no event", other_unit_in_a_pause_and_no_event},
-        {"heard before it is named", heard_before_it_is_named}, {"no such unit", no_such_unit},
+        {"heard before it is named", heard_before_it_is_named}, {"said during the connect", said_during_the_connect}, {"no such unit", no_such_unit},
         {"drop in a handshake", drop_in_a_handshake},
         {"settings of the unit before", settings_of_the_unit_before}};
     for (const auto& t : all) {

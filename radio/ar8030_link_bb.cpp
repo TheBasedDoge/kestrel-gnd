@@ -751,6 +751,7 @@ bool Ar8030Link::connect_bb() {
     link_flushed_ = true;                    // sockets of its own, below
     flush_owed_ = false;
     unit_known_ = false;
+    connected_ms_ = now_ms();
     hs_owed_ms_ = 0;
     hs_tries_   = 0;
     subscribe_events();

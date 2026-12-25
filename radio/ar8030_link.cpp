@@ -575,10 +575,11 @@ void Ar8030Link::run() {
         // Keep the OSD repainting even with no video: its render is driven by
         // frame updates, so an unlinked air unit would otherwise leave the
         // last (empty) frame on screen forever. Pipeline does the same at 1Hz.
-        // (Up, and not taken up yet: left for the next pass, when it is known
-        // whose they are.)
+        // (Up, and not taken up yet, or its state not read since the connect: left
+        // for the next pass, when it is known whose they are.)
         if (flush_owed_) flush_some();
-        if (link_state_.load() != 2 || link_settled()) {
+        const int st = link_state_.load();
+        if (st < 0 ? now_ms() - connected_ms_ > 3000 : st != 2 || link_settled()) {
             drain_control_socket();
             drain_msp_socket();
         }
