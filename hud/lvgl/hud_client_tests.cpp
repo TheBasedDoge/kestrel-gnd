@@ -24,7 +24,7 @@ int main() {
         const std::string script = std::string(dir) + "/stuck-hud";
         { std::ofstream f(script); f << "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n"; }
         chmod(script.c_str(), 0755);
-        kestrel_ui::HudClient hud(1920, 1080, dir, script);
+        kestrel_ui::HudClient hud(1920, 1080, dir, script, kestrel_ui::HudStyle::Canopy);
         const pid_t first = hud.pid();
         kestrel_ui::HudData data;
         uint64_t slowest = 0;

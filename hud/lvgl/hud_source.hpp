@@ -40,7 +40,9 @@ private:
 };
 class HudClient final : public HudSource {
 public:
-    HudClient(int width, int height, const std::string& assets, const std::string& executable);
+    // executable draws style, whatever it is called: it is told which, and ends
+    // where it is built for the other.
+    HudClient(int width, int height, const std::string& assets, const std::string& executable, HudStyle style);
     ~HudClient() override;
     void update(const HudData& data, uint64_t now) override;
     const hud_ipc::Layout& layout() const override;
