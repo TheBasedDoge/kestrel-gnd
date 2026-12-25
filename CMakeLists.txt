@@ -341,6 +341,7 @@ if(KESTREL_TESTS)
     target_compile_definitions(setting_descriptors_test PRIVATE KESTREL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     kestrel_test(mode_pick_test)
     kestrel_test(sky_modes_test radio)   # the modes an air unit lists (its info's modes=)
+    kestrel_test(start_code_test radio)  # the split of the radio's video into NALs
     # The strip joiner with RGA and the DRM device stubbed (see the source).
     kestrel_test(strip_joiner_test SOURCES hal/rockchip/rga_strips.cpp)
     target_compile_definitions(strip_joiner_test PRIVATE USE_RGA)

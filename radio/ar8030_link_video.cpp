@@ -5,6 +5,7 @@
 #include "hal/codec_clock_state.hpp"
 #include "system/air/encoder.hpp"  // grouped profile derivation (run 71)
 #include "hal/wifi_ap.hpp"
+#include "radio/start_code.hpp"
 
 using namespace radio;
 
@@ -628,81 +629,86 @@ void Ar8030Link::consume_bytes(const uint8_t* data, size_t len) {
     size_t i = 0, n = accum.size();
     size_t nal_start = SIZE_MAX;   // offset of current NAL payload
 
-    while (i + 3 < n) {
-        bool sc4 = (accum[i] == 0 && accum[i+1] == 0 && accum[i+2] == 0 && accum[i+3] == 1);
-        bool sc3 = (accum[i] == 0 && accum[i+1] == 0 && accum[i+2] == 1);
-        if (sc4 || sc3) {
-            size_t sc_len = sc4 ? 4 : 3;
-            if (nal_start != SIZE_MAX) {
-                // NAL runs from nal_start up to this start code.
-                emit_nal(accum.data() + nal_start, i - nal_start);
-            }
-            nal_start = i + sc_len;
-            i += sc_len;
-            if (nal_start >= n) break;         // the start code ends the buffer: its NAL comes next time
-            if (accum[nal_start] != 0x80) continue;
-            // A packet header is not Annex-B: its bytes can hold a start code.
-            // The capture time's high bytes (18..25) are 01 00 00 00 or zeros,
-            // so a radio clock (26..29) ending in 01 makes 00 00 00 01 - about
-            // one header in 256. Cut there, the header's tail read as a header
-            // of its own now and then (a mode of its own, a capture stamp from
-            // nowhere: 16 pictures dropped as stale). So a header is skipped
-            // whole, with its extras, once its checksum (byte 1, the sum of
-            // bytes 2..41) says it is one; until it is all here, nothing past
-            // its start is scanned.
-            if (nal_start + 42 > n) break;
-            const uint8_t *h = accum.data() + nal_start;
-            uint8_t sum = 0;
-            for (int k = 2; k < 42; k++) sum += h[k];
-            const uint32_t ext = h[31];
-            if (sum == h[1] && ext <= 64) {
-                if (nal_start + 42 + ext > n) break;
-                i = nal_start + 42 + ext;
-                // The packet before it is all here by now: its checksum, then
-                // this one's (06 02 <XOR32> in the extras), to check later.
-                check_slice_xor();
-                if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
-                const uint32_t pl = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
-                                    ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
-                if (pl > 0 && pl < AR_MAX_ACCUM) {
-                    // One walk collects the slice checksum (06 02
-                    // <XOR32>) AND the applied-state echo candidate
-                    // (08 03 ...): the walk must not break at XOR,
-                    // and a malformed echo TLV never disturbs XOR
-                    // or pkt_end_pos_ below (radio/echo_shadow.hpp).
-                    const echo_shadow::Extras ex =
-                        echo_shadow::parse_extras(h + 42, ext);
-                    if (ex.have_xor) {
-                        xor_want_ = ex.xor32;
-                        xor_start_ = accum_base_ + nal_start + 42 + ext;
-                        xor_len_ = pl;
-                        xor_pending_ = true;
-                    }
-                    echo_.note_parse(ex.malformed, ex.dup_echo);
-                    if (ex.have_echo) {
-                        const uint16_t pic =
-                            (uint16_t)(h[12] | (h[13] << 8));
-                        const uint32_t cap =
-                            (uint32_t)h[18] | ((uint32_t)h[19] << 8) |
-                            ((uint32_t)h[20] << 16) | ((uint32_t)h[21] << 24);
-                        if (echo_cand_have_)
-                            echo_.note_candidate_dropped();
-                        echo_cand_have_ = true;
-                        echo_cand_ = ex.echo;
-                        echo_cand_pic_ = pic;
-                        echo_cand_cap32_ = cap;
-                    }
-                }
-            }
-            // A packet header, whole: where its packet ends.
-            const uint32_t plen = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
-                                  ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
-            pkt_end_pos_ = (plen > 0 && plen < AR_MAX_ACCUM && ext <= 64)
-                ? accum_base_ + nal_start + 42 + ext + plen + 4 : 0;
+    while ((i = radio::next_start_code(accum.data(), i, n)) + 3 < n) {
+        const size_t sc_len = accum[i + 2] == 1 ? 3 : 4;
+        if (nal_start != SIZE_MAX) {
+            // NAL runs from nal_start up to this start code.
+            emit_nal(accum.data() + nal_start, i - nal_start);
+        }
+        nal_start = i + sc_len;
+        i += sc_len;
+        if (nal_start >= n) break;         // the start code ends the buffer: its NAL comes next time
+        if (accum[nal_start] != 0x80) {
+            // The NAL the last read left open: on from where it got to. A
+            // slice comes in many reads, and each looked through all of it
+            // again from its start (a third of a core on the P1's receiver
+            // at 25 Mbps, 2026-12-23).
+            if (accum_base_ + nal_start == open_nal_ && open_scanned_ > accum_base_ + i)
+                i = (size_t)(open_scanned_ - accum_base_);
             continue;
         }
-        i++;
+        // A packet header is not Annex-B: its bytes can hold a start code.
+        // The capture time's high bytes (18..25) are 01 00 00 00 or zeros,
+        // so a radio clock (26..29) ending in 01 makes 00 00 00 01 - about
+        // one header in 256. Cut there, the header's tail read as a header
+        // of its own now and then (a mode of its own, a capture stamp from
+        // nowhere: 16 pictures dropped as stale). So a header is skipped
+        // whole, with its extras, once its checksum (byte 1, the sum of
+        // bytes 2..41) says it is one; until it is all here, nothing past
+        // its start is scanned.
+        if (nal_start + 42 > n) break;
+        const uint8_t *h = accum.data() + nal_start;
+        uint8_t sum = 0;
+        for (int k = 2; k < 42; k++) sum += h[k];
+        const uint32_t ext = h[31];
+        if (sum == h[1] && ext <= 64) {
+            if (nal_start + 42 + ext > n) break;
+            i = nal_start + 42 + ext;
+            // The packet before it is all here by now: its checksum, then
+            // this one's (06 02 <XOR32> in the extras), to check later.
+            check_slice_xor();
+            if (xor_pending_) { xor_pending_ = false; xor_unchecked_++; }
+            const uint32_t pl = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
+                                ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+            if (pl > 0 && pl < AR_MAX_ACCUM) {
+                // One walk collects the slice checksum (06 02
+                // <XOR32>) AND the applied-state echo candidate
+                // (08 03 ...): the walk must not break at XOR,
+                // and a malformed echo TLV never disturbs XOR
+                // or pkt_end_pos_ below (radio/echo_shadow.hpp).
+                const echo_shadow::Extras ex =
+                    echo_shadow::parse_extras(h + 42, ext);
+                if (ex.have_xor) {
+                    xor_want_ = ex.xor32;
+                    xor_start_ = accum_base_ + nal_start + 42 + ext;
+                    xor_len_ = pl;
+                    xor_pending_ = true;
+                }
+                echo_.note_parse(ex.malformed, ex.dup_echo);
+                if (ex.have_echo) {
+                    const uint16_t pic =
+                        (uint16_t)(h[12] | (h[13] << 8));
+                    const uint32_t cap =
+                        (uint32_t)h[18] | ((uint32_t)h[19] << 8) |
+                        ((uint32_t)h[20] << 16) | ((uint32_t)h[21] << 24);
+                    if (echo_cand_have_)
+                        echo_.note_candidate_dropped();
+                    echo_cand_have_ = true;
+                    echo_cand_ = ex.echo;
+                    echo_cand_pic_ = pic;
+                    echo_cand_cap32_ = cap;
+                }
+            }
+        }
+        // A packet header, whole: where its packet ends.
+        const uint32_t plen = (uint32_t)h[4] | ((uint32_t)h[5] << 8) |
+                              ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+        pkt_end_pos_ = (plen > 0 && plen < AR_MAX_ACCUM && ext <= 64)
+            ? accum_base_ + nal_start + 42 + ext + plen + 4 : 0;
+        continue;
     }
+    open_nal_ = nal_start != SIZE_MAX ? accum_base_ + nal_start : 0;   // 0: none (a start code comes before)
+    open_scanned_ = accum_base_ + i;
 
     // The open NAL is its packet's last and the packet is all here: on with it.
     if (nal_start != SIZE_MAX && pkt_end_pos_ > accum_base_ + nal_start &&
