@@ -48,6 +48,18 @@ std::vector<std::string> Ar8030Link::cap_names(const AirInfo &a) {
     return out;
 }
 
+// Another unit may answer from here, of the other kind: until it has said what
+// it is it is neither, and gets nothing meant for one of them only.
+void Ar8030Link::forget_air_unit() {
+    air_ver_seen_   = false;
+    clear_air_info();
+    air_hdr_tag_    = false;
+    air_kestrel_    = false;
+    air_feat_       = 0;
+    air_stock_hdrs_ = 0;
+    model_.update_unit([](air::UnitState &a) { a.stock = false; });
+}
+
 void Ar8030Link::clear_air_info() {
     {
         std::lock_guard<bus::PiMutex> g(air_info_mtx_);

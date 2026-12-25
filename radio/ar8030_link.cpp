@@ -504,7 +504,10 @@ void Ar8030Link::run() {
 
     while (!*should_stop) {
         bb_watchdog_alive();   // the loop is still going round
-        if (air_info_clear_.exchange(false)) clear_air_info();   // the link went down (on_link_event)
+        // The link went down (on_link_event) - also where it is back before
+        // this loop looked: the unit on it now may be another, and one taken
+        // for kestrel-air on the last one's word got the short frame.
+        if (air_info_clear_.exchange(false)) forget_air_unit();
         model_.take_commands(*this);   // the menu's, since the last pass
         bw_poll();
         if (sockfd < 0) {
@@ -738,13 +741,7 @@ void Ar8030Link::run() {
                         resync_prev_us_  = 0;
                         resync_prev_cap_ = 0;
                         resync_start_ms_ = now_ms();
-                        air_ver_seen_    = false;   // the next air unit may be the other kind
-                        clear_air_info();
-                        air_hdr_tag_     = false;
-                        air_kestrel_     = false;
-                        air_feat_        = 0;
-                        air_stock_hdrs_  = 0;
-                        model_.update_unit([](air::UnitState &a) { a.stock = false; });
+                        forget_air_unit();          // the next air unit may be the other kind
                         frame_clock_.forget_air();
                         printf("ar8030: link up - dropping video until it arrives "
                                "at the rate it was captured\n");
@@ -770,7 +767,10 @@ void Ar8030Link::run() {
                 if (fm_due && ls == 2 && tl >= fm_due && tl - bw_change_ms_.load() >= 1000 && air_ver_seen_ &&
                     frame_mode_due_ms_.compare_exchange_strong(fm_was, 0)) {
                     if (air_kestrel_) set_frame_mode();
-                    else printf("ar8030: stock air app: the radio frame stays standard\n");
+                    else {
+                        printf("ar8030: stock air app: the radio frame stays standard\n");
+                        frame_asked(0);
+                    }
                 }
             }
         }

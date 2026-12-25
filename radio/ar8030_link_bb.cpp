@@ -84,6 +84,7 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         // poll's 5 s on ar_libre.
         std::lock_guard<bus::PiMutex> g(link_state_mtx_);
         link_events_.fetch_add(1);
+        frame_asked_.store(-1);              // every link starts on the standard frame: not asked yet
         link_state_.store(p[1]);
         frame_clock_.set_linked(p[1] == 2);
     }
@@ -646,6 +647,7 @@ bool Ar8030Link::connect_bb() {
     // no resend of the frames that went before it, no reading of which unit
     // answered, connect_hs_on_link_ left armed for a later one.
     last_link_state = -1;
+    frame_asked_.store(-1);
     // The search's clock starts with this connection: kept from before a
     // reopen it was already past its window, and the first pass turned
     // away from the unit configure_link() names (a radio refusing the list).
