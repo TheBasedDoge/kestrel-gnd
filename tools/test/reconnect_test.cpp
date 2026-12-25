@@ -266,7 +266,9 @@ void kestrel_first(Goggles& g) {
     fake_bb.link(2);
     check(within(8, [] { return whole_handshake(1); }), "the kestrel-air");
     check(within(3, [&] { return g.link->air_is_kestrel(); }), "said to be one");
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    // ...and its settings after that, until nothing more is sent (an ack waited for
+    // reads the control socket too).
+    check(within(15, [] { return fake_bb.sent(-1, FakeBb::ms() - 1200).empty(); }), "all of it said and done");
     fake_bb.says = false;
 }
 void stock_now(Goggles& g, int unit, uint64_t at) {
