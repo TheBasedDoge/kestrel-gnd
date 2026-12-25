@@ -116,7 +116,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         void remember_peer(const uint8_t mac[4]);   // to the front, saved
         void load_stock_peers(unsigned first);   // the VRX Pro's: stock's list
         void drop_unit_settings();   // everything still queued for the unit before
-        bool unit_on_link(std::string* key, uint8_t* mac = nullptr);   // which paired unit is on the link now
+        bool unit_on_link(std::string* key, uint8_t* mac = nullptr, bool* answered = nullptr);   // which paired unit is on the link now
         bool paired_unit(const uint8_t* mac);
         bool unit_unnamed_ = false;          // linked to one the radio does not name
         unsigned polled_peer_seen_ = 0;
@@ -257,7 +257,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool     flush_done_[3] = {};
         void     flush_some();
         void     unit_first_read(unsigned downs);
-        bool     key_still_on(const char* what);   // before anything is stored under sky_cfg_key
+        enum class From { Pilot, Unit };                      // whose word it is
+        bool     key_still_on(const char* what, From from);   // before anything is stored under sky_cfg_key
         std::vector<uint8_t> flush_buf_;
         bool     same_unit_back();       // a link re-formed: the unit it was
         bool     hs_unit_still_on();     // the handshake's, asked of the radio now
@@ -1036,6 +1037,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // two paired VTXs keep separate settings), and build the SET_CONFIG
         // frames from it.
         sky::SkyConfig sky_cfg;
+        sky::SkyConfig sky_kept_;        // as it is stored under sky_cfg_key
         std::string    sky_cfg_key;      // "sky_E5DA0008" - empty until known
         void  set_sky_key_from_mac(const uint8_t mac[4]);
         void  identify_peer();          // the air unit actually linked, from BB_GET_STATUS

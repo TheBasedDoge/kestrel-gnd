@@ -90,7 +90,7 @@ struct Goggles {
         }
         fake_bb.state = 0; fake_bb.unit = 0; fake_bb.opens = 0; fake_bb.kestrel = true; fake_bb.says = true;
         fake_bb.events_on = true; fake_bb.slow_ms = 0; fake_bb.live_until = 0; fake_bb.big_left = 0; fake_bb.found = false; fake_bb.acks = true; fake_bb.no_ack = -1;
-        { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); }
+        { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); fake_bb.was_state = 2; }
         peer(0xA1, 0xB2, 0xC3, 0xD4);
         settings.load(dir + "/settings");
         settings.set(radio::setting::ar8030_last_peer, (int)0xA1B2C3D4u);
@@ -274,6 +274,8 @@ void kestrel_first(Goggles& g) {
     // reads the control socket too).
     check(within(15, [] { return fake_bb.sent(-1, FakeBb::ms() - 1200).empty(); }), "all of it said and done");
     fake_bb.says = false;
+    // (Something on the video, or it is taken for silent and the handshake goes again.)
+    fake_bb.to_goggles(3, FakeBb::header(true, 40));
     for (air::FcChunk c; g.model->fc().take(c);) {}
 }
 // The flight controller's words, as its reader gets them.
@@ -410,9 +412,103 @@ void setting_after_a_switch_and_no_event() {
     g.model->camera().set(air::CameraField::SAT, 3);
     check(within(4, [&] { return g.said("CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link"); }), "the log says it is not kept");
     check(g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", "sat")) == 9, "the first one's stays");
+    check(within(4, [&] { return g.said("LINKED TO 11:22:33:44"); }), "the switch is seen by that, before the next look at the link");
+    check(!g.said("ANOTHER UNIT THAN WAS READ"), "and not by a handshake that happened to go again");
     { std::lock_guard<std::mutex> l(fake_bb.m); fake_bb.told_now.reset(); }
-    check(within(12, [&] { return g.said("LINKED TO 11:22:33:44"); }), "the switch is seen");
     check(g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", "sat")) == 9, "and still");
+}
+
+// From here on only the radio thread hears of what happens to the link: no events, and
+// the stats thread is told what was.
+void only_the_radio_thread_knows() {
+    fake_bb.events_on = false;
+    std::lock_guard<std::mutex> g(fake_bb.m);
+    memcpy(fake_bb.was, fake_bb.peer, 4);
+    fake_bb.was_state = fake_bb.state;
+    fake_bb.told_now = std::this_thread::get_id();
+}
+void everyone_knows() { std::lock_guard<std::mutex> g(fake_bb.m); fake_bb.told_now.reset(); }
+
+// ...and the first one is back before anyone saw the other: what the other took is not
+// written under it with the next setting of its own. (Every setting is, each time.)
+void setting_of_one_in_between(uint8_t first_byte, const char* refused) {
+    Goggles g(true);
+    kestrel_first(g);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    fake_bb.on_command = [done, first_byte](const FakeBb::Command& c) {
+        if (c.cmd != sky::CMD_SET_SAT || done->exchange(true)) return;
+        only_the_radio_thread_knows();
+        fake_bb.link(0);
+        peer(first_byte, first_byte == 0x11 ? 0x22 : 0, first_byte == 0x11 ? 0x33 : 0, first_byte == 0x11 ? 0x44 : 0);
+        fake_bb.link(2);
+    };
+    // The radio thread asks who is on once, as the other's ack is in; by the next time
+    // it asks, the first one is back.
+    auto asked = std::make_shared<std::atomic<int>>(0);
+    fake_bb.on_status = [done, asked] {
+        if (!*done || *asked >= 2) return;
+        { std::lock_guard<std::mutex> l(fake_bb.m); if (!fake_bb.told_now || *fake_bb.told_now != std::this_thread::get_id()) return; }
+        if (++*asked != 2) return;
+        fake_bb.link(0);
+        peer(0xA1, 0xB2, 0xC3, 0xD4);
+        fake_bb.link(2);
+    };
+    g.model->camera().set(air::CameraField::SAT, 3);
+    check(within(4, [&] { return g.said(refused); }), "what the other took is not stored");
+    g.model->camera().set(air::CameraField::CONTRAST, 4);
+    const auto stored = [&](const char* k) { return g.settings.get(radio::setting::air_camera("sky_A1B2C3D4", k)); };
+    check(within(15, [&] { return stored("contrast") == 4; }), "the first one's next setting is");
+    check(stored("sat") == 9, "and the other's not with it");
+}
+void setting_of_another_in_between() {
+    setting_of_one_in_between(0x11, "CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link");
+}
+void setting_of_one_unnamed_in_between() {
+    setting_of_one_in_between(0x66, "CAMERA SETTINGS NOT STORED for sky_A1B2C3D4: a unit without a name is on the link");
+}
+
+// A power picked as another unit has just linked and the state last polled is still "not
+// linked": the radio itself knows better. Not the first one's power, stored or flown.
+void power_in_the_poll_window() {
+    Goggles g(true);
+    auto radio = std::make_shared<std::thread::id>();
+    kestrel_first(g);                                      // (its power: 500)
+    fake_bb.on_command = [radio](const FakeBb::Command&) { *radio = std::this_thread::get_id(); };
+    g.model->camera().set(air::CameraField::EV, 1);
+    check(within(4, [&] { return !fake_bb.sent(sky::CMD_SET_EV).empty(); }), "(whose thread the radio's is)");
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    fake_bb.to_goggles(3, FakeBb::header(true, 41));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    fake_bb.link(0);
+    check(within(4, [&] { return g.said("link state 2 -> 0"); }), "the first one goes");
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    {
+        std::lock_guard<std::mutex> l(fake_bb.m);
+        fake_bb.events_on = false;
+        fake_bb.was_state = 0;
+        fake_bb.told_now = *radio;
+    }
+    peer(0x11, 0x22, 0x33, 0x44);
+    fake_bb.link(2);
+    g.model->air_radio().set_tx_power(100);
+    check(within(4, [&] { return g.said("POWER NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link"); }), "it is not stored as the first one's");
+    const auto stored = [&] { return g.settings.get(radio::setting::air_tx_power_mw("sky_A1B2C3D4", 0)); };
+    check(stored() == 500, "whose own stays");
+    // The first one back, and nobody saw the other: on its own power again.
+    fake_bb.link(0);
+    peer(0xA1, 0xB2, 0xC3, 0xD4);
+    const uint64_t back = FakeBb::ms();
+    fake_bb.link(2);
+    everyone_knows();
+    check(within(15, [&] { return whole_handshake(3, back); }), "the first one, back");
+    check(heard(3, back).power == std::set<int>{500}, "gets its own power");
+    check(stored() == 500, "and it is still what is stored");
+    // Picked with nobody on, by the radio's own word: the last one's, as ever.
+    { std::lock_guard<std::mutex> l(fake_bb.m); fake_bb.events_on = true; }
+    fake_bb.link(0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    g.model->air_radio().set_tx_power(200);
+    check(within(4, [&] { return stored() == 200; }), "a pick with no link is kept for it");
 }
 
 // A stock unit goes and a kestrel-air comes, with no event, and speaks before its name
@@ -431,7 +527,7 @@ void kestrel_after_stock_and_no_event() {
     peer(0x11, 0x22, 0x33, 0x44);
     fake_bb.link(2);
     for (int i = 0; i < 5; i++) fake_bb.to_goggles(3, FakeBb::header(true, (uint16_t)(100 + i)));
-    check(within(3, [&] { return g.link->air_is_kestrel(); }), "it is heard");
+    check(within(3, [&] { return g.said("WHAT IT RUNS NOT STORED for sky_A1B2C3D4: sky_11223344 is on the link"); }), "it is heard, and not kept");
     check(within(12, [&] { return g.runs("sky_11223344") == 0x100; }), "it gets its own record");
     check(g.runs("sky_A1B2C3D4") == 0, "and not the other's");
 }
@@ -650,7 +746,7 @@ void said_during_the_connect() {
     auto n = std::make_shared<std::atomic<int>>(0);
     // The first look at the link's state after the handshake takes a while: the run
     // loop goes round before it, not knowing whether there is a link.
-    fake_bb.on_status = [n] { if (*n >= 10) std::this_thread::sleep_for(std::chrono::milliseconds(150)); };
+    fake_bb.on_status = [n] { if (*n >= 10) std::this_thread::sleep_for(std::chrono::milliseconds(1000)); };
     fake_bb.on_command = [n](const FakeBb::Command&) {
         if (++*n == 2) fake_bb.link(2);
         if (*n != 8) return;                                // once, and never again
@@ -737,6 +833,9 @@ int main(int argc, char** argv) {
         {"another unit before the first poll", other_unit_before_the_first_poll},
         {"another unit before the first read", other_unit_before_the_first_read},
         {"a setting after a switch and no event", setting_after_a_switch_and_no_event},
+        {"a setting of another in between", setting_of_another_in_between},
+        {"a setting of one unnamed in between", setting_of_one_unnamed_in_between},
+        {"power in the poll window", power_in_the_poll_window},
         {"kestrel-air after stock and no event", kestrel_after_stock_and_no_event},
         {"another unit in a bandwidth change", other_unit_in_a_bandwidth_change}, {"another unit in one unseen", other_unit_in_one_unseen},
         {"another unit and no event", other_unit_and_no_event},
