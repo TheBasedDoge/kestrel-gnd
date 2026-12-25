@@ -30,6 +30,7 @@
 #include "base/e2e_stats.hpp"
 #include "base/slice_times.hpp"
 #include "radio/frame_clock.hpp"
+#include "radio/frame_proof.hpp"
 #include "radio/ar8030_sky.hpp"
 #include "radio/link_fallback.hpp"
 #include "base/air_log.hpp"
@@ -926,6 +927,15 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         void poll_resends();             // Open8030: the air radio's resend map, from the stats thread
         void rx_quality_diag(const FrameStampInfo &si, bool quality, uint64_t t);   // bench: our radio's frame errors every 5 s
         uint64_t resend_poll_ms_ = 0;
+        // The frame asked of the radio on this link (-1: none yet) and when, and
+        // the one it runs (Open8030's word, us; 0: not known): see FrameProof.
+        void frame_asked(int mode);
+        void check_frame(uint64_t t);    // the stats thread's
+        std::atomic<int>      frame_asked_{-1};
+        std::atomic<uint64_t> frame_asked_ms_{0};
+        std::atomic<float>    radio_frame_us_{0};
+        std::atomic<uint64_t> radio_frame_ms_{0};   // when it was read
+        radio::FrameProof frame_proof_;             // the stats thread's
         uint32_t resend_done_frame_ = 0;     // our radio's frame of the newest taken
         bool     resend_done_valid_ = false;
         uint32_t frames_done_ = 0;           // the per-frame log: the newest frame written

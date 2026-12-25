@@ -129,13 +129,46 @@ void Ar8030Link::replay_stock_rf_setup() {
 // Frame STANDARD asks for mode 0 instead, here and in the startup setup,
 // for testing it in the field.
 void Ar8030Link::set_frame_mode() {
-    if (!replay_stock_rf) return;
+    // Asked by every receiver, whether or not it replays stock's setup: tied
+    // to that replay, the AR9311's (which replays none) stayed on the
+    // standard frame on every link (4233.60 us at 40 MHz, not 3250.56).
     bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
     if (!dev) return;
-    uint8_t buf[16] = { (uint8_t)frame_mode };
-    printf("ar8030: radio frame mode %d (%s) -> %d\n", frame_mode.load(), frame_mode == 2 ? "short" : "standard",
-           ar_ioctl(dev, (2 << 24) | 16, buf, NULL));
-    frame_clock_.reframe();                   // another frame, if it was not on it
+    const int mode = frame_mode;
+    uint8_t buf[16] = { (uint8_t)mode };
+    const int rc = ar_ioctl(dev, (2 << 24) | 16, buf, NULL);
+    printf("ar8030: radio frame %s asked%s (SET 16 = %d -> %d)\n", radio::tdd_frame_name(mode),
+           rc ? ": REFUSED, THE RADIO STAYS ON THE FRAME IT HAS" : "", mode, rc);
+    frame_asked(mode);                        // what came of it: check_frame()
+    if (rc == 0) frame_clock_.reframe();      // another frame, if it was not on it
+}
+
+// The frame that runs, against the one asked for: the ask's answer says only
+// that the radio heard it. Its length comes from the radio (Open8030's frame
+// info has its frame registers', whatever set them) or, where the frame clock
+// runs, from its edges.
+void Ar8030Link::frame_asked(int mode) {
+    frame_asked_ms_.store(now_ms());
+    frame_asked_.store(mode);
+}
+void Ar8030Link::check_frame(uint64_t t) {
+    double us = radio_frame_ms_ && t - radio_frame_ms_ < 1000 ? radio_frame_us_.load() : 0;
+    if (us <= 0) us = frame_clock_.local_period();
+    const int asked = link_state_.load() == 2 ? frame_asked_.load() : -1;
+    const char* const name = radio::tdd_frame_name(asked);
+    switch (frame_proof_.see(asked, frame_asked_ms_.load(), us, t)) {
+    case radio::FrameProof::Say::Nothing: break;
+    case radio::FrameProof::Say::AsAsked:
+        printf("ar8030: radio frame measured: %.2f us, %s as asked\n", us, name);
+        break;
+    case radio::FrameProof::Say::Mismatch:
+        printf("ar8030: RADIO FRAME MISMATCH: %s asked, %.2f us measured, which is %s\n",
+               name, us, radio::tdd_frame_name(radio::tdd_frame_mode(us)));
+        break;
+    case radio::FrameProof::Say::Unknown:
+        printf("ar8030: RADIO FRAME NOT KNOWN: %s asked, and nothing here measures it\n", name);
+        break;
+    }
 }
 
 void Ar8030Link::send_prj_rf_config() {
@@ -838,6 +871,7 @@ void Ar8030Link::poll_resends() {
     const int rc = arlink_request(0x0c5a0035, nullptr, 0, &si, sizeof(si), &got, 300);
     const uint64_t r1 = now_us();
     if (rc != 0) return;
+    if (got >= offsetof(FrameStampInfo, retries) && si.frame_ticks) { radio_frame_us_ = (float)(si.frame_ticks * FE_TICK_US); radio_frame_ms_ = t; }
     // A radio without the map (Open8030 before 329de3c) answers shorter; one
     // without the per-frame quality (before 3b2ceaa) or the link policy's
     // state (before 708365e) shorter still.

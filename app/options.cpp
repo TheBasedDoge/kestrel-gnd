@@ -299,8 +299,6 @@ int read_start_options(int argc, char** argv, Settings& settings, StartOptions& 
 	ar_cfg.radio_fw      = *open8030_fw && access(open8030_fw, R_OK) == 0 &&
 	                              settings.get(radio::setting::ar8030_firmware) != 0 ? 1 : 0;
 
-	// The radio's TDD frame mode (RADIO > Radio Frame): 2 short, 0 standard.
-	ar_cfg.frame_mode    = settings.get(radio::setting::ar8030_frame_mode) == 0 ? 0 : 2;
 	ar_cfg.replay_stock_rf = settings.get(radio::setting::replay_stock_rf);
 	decoder_name = settings.get(app::setting::decoder_name);
 	// VRR (FreeSync over HDMI): opt-in on Rockchip, where it needs fpvOS's

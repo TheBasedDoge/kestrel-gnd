@@ -95,6 +95,7 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         // poll's 5 s on ar_libre.
         std::lock_guard<bus::PiMutex> g(link_state_mtx_);
         link_events_.fetch_add(1);
+        frame_asked_.store(-1);                  // every link starts on the standard frame: not asked yet
         // A drop: a link that was up (0 -> 1, a link forming, is none). All
         // that says so before the state itself, so that whoever sees the new
         // state sees this too.
@@ -759,6 +760,7 @@ bool Ar8030Link::connect_bb() {
     unit_known_ = false;
     hs_owed_ms_ = 0;
     hs_tries_   = 0;
+    frame_asked_.store(-1);
     subscribe_events();
 
     sockfd = bb_socket_open(hdev, (bb_slot_e)slot, (uint32_t)video_port,

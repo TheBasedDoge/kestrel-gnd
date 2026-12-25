@@ -242,6 +242,7 @@ void Ar8030Link::publish_link_stats() {
     // The video link's own width, where the events have said (ar_libre).
     if (video_bw_idx_.load() >= 0) st.bw_step = video_bw_idx_.load();
     st.frame_us = (float)frame_clock_.local_period();
+    if (st.frame_us <= 0 && st.state == 2 && radio_frame_ms_ && now_ms() - radio_frame_ms_ < 1000) st.frame_us = radio_frame_us_;   // no frame clock here
     st.frame_mode_asked = air_ver_seen_ && !air_kestrel_ ? 0 : frame_mode.load();   // stock air: standard
 
     last_link_kbps = st.rx_data_rate_kbps;   // for the periodic stat line
@@ -441,6 +442,7 @@ void Ar8030Link::stats_run() {
         // radio's answer - a lost one held the next picture for a second.
         if (!native_sdio_) poll_ap_time();
         poll_resends();
+        check_frame(now_ms());
         link_fallback_housekeeping();   // 100 ms score/ladder (OFF: returns at once)
         predict_housekeeping(); // 100 ms predictive shadow (OFF: returns at once)
         lk.lock();
