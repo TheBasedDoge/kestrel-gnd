@@ -63,6 +63,7 @@ struct FakeBb {
     // Set: only this thread is told the link's state and who is on now, the others what
     // was (`was`, was_state), as an answer they asked for a little earlier would.
     std::optional<std::thread::id> told_now;
+    std::atomic<int> no_status{0};       // so many of its asks who is on are not answered
     uint8_t was[4] = {};
     int was_state = 2;
     std::vector<uint8_t> ap;             // the one named last (BB_SET_AP_MAC)
@@ -188,6 +189,10 @@ struct FakeBb {
         }
         if (code == (uint32_t)BB_GET_STATUS && out) {
             if (on_status) on_status();
+            if (no_status > 0) {
+                std::lock_guard<std::mutex> g(m);
+                if (!told_now || *told_now == std::this_thread::get_id()) { no_status--; return -1; }
+            }
             bb_get_status_out_t s;
             memset(&s, 0, sizeof s);
             s.role = BB_ROLE_DEV;
