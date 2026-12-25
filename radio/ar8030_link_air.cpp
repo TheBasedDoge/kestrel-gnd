@@ -180,6 +180,7 @@ void Ar8030Link::load_sky_config() {
            sky_cfg.scenes, sky_cfg.awb_cct, sky_cfg.anti_flicker, sky_cfg.angle,
            sky_cfg.focus_en);
     }
+    sky_kept_ = sky_cfg;
     // The video mode is this air unit's too: the one the handshake asks for,
     // so nothing asks for another after it (a mode picked for the last unit
     // switched this one's encoder twice at every link-up).
@@ -212,21 +213,41 @@ void Ar8030Link::load_sky_config() {
     }
 }
 
-// Anything stored under the unit's key: the radio is asked once more who is on. A
-// unit switched since it was read, with no event, has said or taken this, and not
-// the one the key is of. (Not linked, it is the pilot's choice for the last one.)
-bool Ar8030Link::key_still_on(const char* what) {
-    if (!replay_path.empty() || link_state_.load() != 2) return true;
+// Anything stored under the unit's key: the radio itself is asked who is on, each
+// time - not the state last polled, which is as old as the poll. Only the one the
+// key is of will do; and for what the pilot picked, the radio's word that nobody is
+// on: that is meant for the last one. What a unit said or took, with nobody on now,
+// may have been another's that has gone again. Not stored is always said.
+//
+// Another one on by its name is a switch no event told of, found here: taken for the
+// drop it was, as the run loop's look at the name does.
+//
+// (A frame does not say whose it is. A unit that comes, speaks and is gone again
+// with the first one back before the radio is asked cannot be told by any of this.)
+bool Ar8030Link::key_still_on(const char* what, From from) {
+    if (!replay_path.empty()) return true;
+    if (!bb_dev) return from == From::Pilot;
     std::string on;
-    if (unit_on_link(&on) && on == sky_cfg_key) return true;
-    printf("ar8030: %s NOT STORED for %s: %s is on the link\n", what, sky_cfg_key.c_str(),
-           on.empty() ? "a unit without a name" : on.c_str());
+    bool answered = false;
+    const bool linked = unit_on_link(&on, nullptr, &answered);
+    if (answered && (linked ? on == sky_cfg_key : from == From::Pilot)) return true;
+    printf("ar8030: %s NOT STORED for %s: %s\n", what, sky_cfg_key.c_str(),
+           !answered ? "the radio does not say who is on the link" :
+           !linked ? "nobody is on the link now" :
+           on.empty() ? "a unit without a name is on the link" : (on + " is on the link").c_str());
+    if (answered && linked && !on.empty()) {
+        std::lock_guard<bus::PiMutex> g(link_state_mtx_);
+        note_drop();
+    }
     return false;
 }
 
 void Ar8030Link::save_sky_config() {
     if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return; }
-    if (!key_still_on("CAMERA SETTINGS")) return;
+    // Refused, the struct goes back to what is stored: all of it is written at the
+    // next save, which may be this unit's again.
+    if (!key_still_on("CAMERA SETTINGS", From::Unit)) { sky_cfg = sky_kept_; return; }
+    sky_kept_ = sky_cfg;
     Settings &st = settings_;
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_w"),   (int)sky_cfg.ch0_w);
     st.set(radio::setting::air_camera(sky_cfg_key, "ch0_h"),   (int)sky_cfg.ch0_h);
@@ -287,7 +308,11 @@ void Ar8030Link::load_sky_link() {
 void Ar8030Link::save_sky_link() {
     if (sky_cfg_key.empty()) { if (unit_unnamed_) say_not_kept(); return; }
     const auto s = radio::setting::air_tx_power_mw(sky_cfg_key, 0);
-    if (settings_.get(s) == tx_power_want_mw || !key_still_on("POWER")) return;
+    if (settings_.get(s) == tx_power_want_mw) return;
+    if (!key_still_on("POWER", From::Pilot)) {
+        tx_power_want_mw = settings_.get(radio::setting::air_tx_power_mw(sky_cfg_key, settings_.get(radio::setting::tx_power_mw)));
+        return;
+    }
     settings_.set(s, tx_power_want_mw);
 }
 
@@ -1895,7 +1920,7 @@ void Ar8030Link::save_unit_record() {
     int still = -1;                      // asked once, where anything would change
     auto keep = [&](const auto& s, int v) {
         if (settings_.get(s) == v) return;
-        if (still < 0) still = key_still_on("WHAT IT RUNS");
+        if (still < 0) still = key_still_on("WHAT IT RUNS", From::Unit);
         if (still) settings_.set(s, v);
     };
     if (air_ver_seen_) keep(radio::setting::air_features(sky_cfg_key), air_kestrel_ ? 0x100 | air_feat_ : 0);
