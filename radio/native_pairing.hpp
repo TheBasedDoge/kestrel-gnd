@@ -109,12 +109,13 @@ inline bool save_native_peers(const std::string& path, const Peers& peers) {
     if(dir<0)return false;
     ok=fsync(dir)==0; close(dir); return ok;
 }
-// Stock's list (the VRX Pro's), in the order named and pushed: the entry a
-// --ap-index asked for, else the one last linked (last, as ar8030_last_peer
-// holds it: 0xAABBCCDD), first; the others in stock's order. A --ap-index
-// (any but 0) leaves the last linked out of it. Invalid entries and repeats
-// go; stock keeps up to 100 (bb_mac_addr_0..99), and all of them stay
-// candidates, as they always were here - not cut to kMaxPeers.
+// Stock's list (the VRX Pro's), in the order named and pushed: the one last
+// linked (last, as ar8030_last_peer holds it: 0xAABBCCDD) first, the others in
+// stock's order. Invalid entries and repeats go; stock keeps up to 100
+// (bb_mac_addr_0..99), and all of them stay candidates, as they always were
+// here - not cut to kMaxPeers. An entry a --ap-index asked for (any but 0) is
+// the only one: every unit of the list is admitted, so put first it was a
+// preference, and another that was on linked all the same.
 inline Peers stock_peer_order(const Peers& stock, unsigned last, int ap_index) {
     Peers list;
     for (const auto& q : stock)
@@ -123,9 +124,10 @@ inline Peers stock_peer_order(const Peers& stock, unsigned last, int ap_index) {
     std::optional<Peer> first;
     if (ap_index != 0) {
         // Its index in stock's list as given, repeats and all (bb_mac_addr_N);
-        // one out of range (or negative) leaves stock's first, as before.
+        // one out of range (or negative) names none: the whole list, stock's
+        // first (load_stock_peers says so).
         if (ap_index > 0 && (size_t)ap_index < stock.size() && valid_peer(stock[(size_t)ap_index]))
-            first = stock[(size_t)ap_index];
+            return {stock[(size_t)ap_index]};
     } else if (last) {
         for (const auto& q : list)
             if ((((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) | ((unsigned)q[2] << 8) | q[3]) == last) first = q;

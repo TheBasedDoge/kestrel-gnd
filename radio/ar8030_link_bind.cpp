@@ -15,21 +15,24 @@ using namespace radio;
 int ar_load_candidate_macs(bb_mac_t *out, int max) {
     FILE *f = fopen("/factory/user_cfg.json", "r");
     if (!f) return 0;
-    char buf[8192];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    // As much as save_paired_mac() reads: an entry as it writes one is ~95
+    // bytes, and 8 KB held ~85 of the ring's 100 - the newest past that were
+    // neither candidates nor paired to identify_peer().
+    std::vector<char> buf(64 * 1024);
+    size_t n = fread(buf.data(), 1, buf.size() - 1, f);
     // Run 55: a ring file past the buffer read as a shorter pairing
     // list with no trace - units past the cut looked unpaired.
     static bool said_truncated;
-    if (n == sizeof(buf) - 1 && !feof(f) && !said_truncated) {
+    if (n == buf.size() - 1 && !feof(f) && !said_truncated) {
         said_truncated = true;
         printf("ar8030: WARNING /factory/user_cfg.json is larger than %zu bytes - "
-               "paired units past that are not seen\n", sizeof(buf) - 1);
+               "paired units past that are not seen\n", buf.size() - 1);
     }
     buf[n] = 0;
     fclose(f);
 
     int count = 0;
-    char *p = buf;
+    char *p = buf.data();
     while (count < max && (p = strstr(p, "bb_mac_addr_")) != NULL) {
         char *lb = strchr(p, '[');
         if (!lb) break;
@@ -59,8 +62,8 @@ int ar_load_candidate_macs(bb_mac_t *out, int max) {
 }
 
 
-// The VRX Pro's paired units: stock's list, first the one asked for
-// (radio::stock_peer_order: the --ap-index entry, else `first`), the named one.
+// The VRX Pro's paired units: stock's list, `first` in front and named, or only
+// the one a --ap-index asked for (radio::stock_peer_order).
 void Ar8030Link::load_stock_peers(unsigned first, int index) {
     bb_mac_t macs[BB_CONFIG_MAX_SLOT_CANDIDATE];
     const int n = ar_load_candidate_macs(macs, BB_CONFIG_MAX_SLOT_CANDIDATE);
@@ -68,6 +71,8 @@ void Ar8030Link::load_stock_peers(unsigned first, int index) {
     for (int i = 0; i < n; i++)
         stock.push_back({macs[i].addr[0], macs[i].addr[1], macs[i].addr[2], macs[i].addr[3]});
     peers_ = radio::stock_peer_order(stock, first, index);
+    if (index != 0 && peers_.size() > 1)
+        printf("ar8030: --ar8030-ap-index %d NAMES NO PAIRED UNIT (%d in the list) - any of them may link\n", index, n);
     peer_idx_ = 0;
 }
 
@@ -502,19 +507,45 @@ void Ar8030Link::remember_peer(const uint8_t mac[4]) {
     peer_idx_ = 0;
 }
 
-// A power still parked for the last unit is not the next one's: held while
-// there is no link (and queued, or sent and awaiting its ack, which would go
-// out again), it went to whichever unit linked next and overrode the power
-// fitted for that one.
-void Ar8030Link::drop_unit_power() {
-    auto not_power = [](const std::pair<int,int>& s) { return s.first != CAM_PWR; };
+// What is still queued was asked for the last unit, not the next one: held while
+// there is no link (or sent and awaiting its ack, which would go out again), it
+// went to whichever unit linked next, over what that one's own settings say. The
+// settings that are the goggle's and not a unit's (the bitrate, the strips, the
+// link profile...) are none lost: each goes to the new unit when it has said
+// what it takes (note_air_announce, its info).
+void Ar8030Link::drop_unit_settings() {
+    size_t n = settings_q_.size() + (sky_ack_.field >= 0);
     {
         std::lock_guard<std::mutex> lk(pending_mtx);
-        pending_settings.erase(std::stable_partition(pending_settings.begin(), pending_settings.end(), not_power),
-                               pending_settings.end());
+        n += pending_settings.size();
+        pending_settings.clear();
     }
-    settings_q_.erase(std::stable_partition(settings_q_.begin(), settings_q_.end(), not_power), settings_q_.end());
-    if (sky_ack_.field == CAM_PWR) sky_ack_ = SkyAckWait();
+    settings_q_.clear();
+    region_q_lists_.clear();             // the work channel lists queued with them
+    sky_ack_ = SkyAckWait();
+    sky_resend_sends_ = 0;
+    if (pending_mode_index.exchange(-1) >= 0) n++;
+    remode_after_angle_ = false;
+    region_due = true;                   // AUTO's list, for the unit that is on
+    if (n) printf("ar8030: %zu settings still queued for the unit before - dropped\n", n);
+    // The command line's own are for whichever unit is flown.
+    if (air_bw >= 0) request_setting(CAM_BW, air_bw);
+    if (standby_mode >= 0) request_setting(CAM_STANDBY, standby_mode);
+}
+
+bool Ar8030Link::linked_is(const std::string& key) {
+    bb_dev_handle_t *dev = (bb_dev_handle_t *)bb_dev;
+    if (!dev || key.empty()) return false;
+    bb_get_status_in_t in;
+    memset(&in, 0, sizeof(in));
+    in.user_bmp = 0x03FF;
+    bb_get_status_out_t st;
+    memset(&st, 0, sizeof(st));
+    if (ar_ioctl(dev, BB_GET_STATUS, &in, &st) != 0 || st.role != BB_ROLE_DEV || st.link_status[0].state != 2) return false;
+    const uint8_t *p = st.link_status[0].peer_mac.addr;
+    char k[32];
+    snprintf(k, sizeof(k), "sky_%02X%02X%02X%02X", p[0], p[1], p[2], p[3]);
+    return key == k;
 }
 
 // Turns, on a radio that refused the candidate list (push_candidates): it then
@@ -554,7 +585,7 @@ void Ar8030Link::try_next_peer(uint64_t now, int link_state) {
     const radio::Peer from = *peer();
     peer_idx_ = radio::search_peer(++peer_step_, peers_.size());
     const radio::Peer& to = *peer();
-    drop_unit_power();
+    drop_unit_settings();
     set_sky_key_from_mac(to.data());
     load_sky_link();
     apply_tx_power(tx_power_mw);
@@ -596,6 +627,18 @@ void Ar8030Link::identify_peer() {
         printf("ar8030: linked peer is not a paired unit - settings key kept\n");
         return;
     }
+    // Any paired unit that is on links, not the one last flown only: which one
+    // it is has to be plain, in the log and to the pilot (gnd::RadioState).
+    const unsigned mac = ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3];
+    if (linked_peer_.load() != mac) {
+        const unsigned last = (unsigned)settings_.get(radio::setting::ar8030_last_peer);
+        const int count = std::max(1, (int)peers_.size());
+        paired_count_.store(count);
+        linked_other_.store(last && last != mac);
+        linked_peer_.store(mac);
+        printf("ar8030: LINKED TO %02X:%02X:%02X:%02X, %s (%d paired)\n", p[0], p[1], p[2], p[3],
+               !last ? "the first one" : last == mac ? "the unit linked last" : "NOT THE UNIT LINKED LAST", count);
+    }
     if (native_sdio_ && !session_peer_ && (peers_.empty() || memcmp(peers_.front().data(), p, BB_MAC_LEN))) {
         remember_peer(p);
         if (!radio::save_native_peers(pairing_file_, peers_))
@@ -610,9 +653,9 @@ void Ar8030Link::identify_peer() {
     // link-up has started a session already).
     if (!sky_cfg_key.empty()) fc_out_.new_session();
     printf("ar8030: settings key %s -> %s\n", sky_cfg_key.c_str(), key);
-    // The unit before's power, as at a turn: with the candidate list taken
-    // there are no turns, and another unit is first seen here.
-    drop_unit_power();
+    // As at a turn: with the candidate list taken there are no turns, and
+    // another unit is first seen here.
+    drop_unit_settings();
     sky_cfg_key = key;
     load_sky_link();
     apply_tx_power(tx_power_mw);
