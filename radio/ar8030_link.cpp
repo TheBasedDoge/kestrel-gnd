@@ -478,6 +478,7 @@ void Ar8030Link::run() {
     // the connect/socket diagnostics below actually reach the log.
     setvbuf(stdout, nullptr, _IOLBF, 0);
     SchedulingHelper::set_thread_params_max_realtime("AR8030_RX", 40);
+    bus::say_lock_protocol();   // what the locks this thread shares with ordinary ones got
     run_start_ms_ = now_ms();
     printf("ar8030: source starting (host=%s:%d slot=%d port=%d) decode=%s\n",
            host.c_str(), host_port, slot, video_port,

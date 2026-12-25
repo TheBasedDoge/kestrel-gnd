@@ -1,6 +1,7 @@
 #pragma once
 #include "recording_target.hpp"
 #include "telemetry_track.hpp"
+#include "base/bus.hpp"
 #include "base/video_codec.hpp"
 #include <atomic>
 #include <condition_variable>
@@ -64,7 +65,9 @@ private:
     // Strip-tracks mode (DVR > Stream Mode STRIP TRACKS), latched by the
     // worker at the next Start, never mid-recording.
     std::atomic<bool> strip_mode_{false};
-    mutable std::mutex mutex_;
+    // The radio thread hands its pictures in under it: nothing waits, is woken,
+    // logged or freed with it held.
+    mutable bus::StdPiMutex mutex_;
     std::condition_variable wake_;
     std::deque<Item> queue_;
     size_t queued_=0;

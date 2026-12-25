@@ -18,9 +18,12 @@
 // the radio's model keeps each part's state in a Topic, its streams in a Ring);
 // a caller sees the part's interface, never these.
 
+#include <cerrno>
 #include <atomic>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <functional>
@@ -28,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <pthread.h>
+#include <string>
 
 #include "base/dvr_mode.hpp"
 #include <sys/syscall.h>
@@ -65,6 +69,68 @@ private:
     std::atomic<bool> sleeping_{false};
 };
 
+// ---- Priority inheritance ---------------------------------------------------
+// Which locks have it: on the AR9311 receivers, every one that the radio (FIFO
+// 40), the screen (30) or a decoder thread (20) shares with an ordinary thread.
+// The others in that build are plain on purpose: only ordinary threads take
+// them (the menu's, the players', the exports', the log's writers, the panel's),
+// or a real-time one only at a start or an end, or for a wait that is the card's
+// anyway (Settings::flush). A lock added there for one of the three wants one
+// of these. The VRX Pro's own code (display/drm, display/renderer,
+// hal/rockchip, hal/ffmpeg, hud/osd, dvr/dvr, web) is not converted.
+// Which protocol the locks below got: asked for is not given. A kernel or a
+// libc without it leaves a plain lock, and the wait it was meant to bound is
+// back; that is said at once, and the counts by say_lock_protocol().
+struct LockProtocol {
+    std::atomic<unsigned> inherit{0}, plain{0};
+};
+inline LockProtocol& lock_protocol() { static LockProtocol p; return p; }
+// m made a priority-inheriting mutex; false: a plain one is what there is.
+inline bool make_pi_mutex(pthread_mutex_t* m) {
+    pthread_mutexattr_t a;
+    int err = pthread_mutexattr_init(&a);
+    if (!err) {
+        int got = PTHREAD_PRIO_NONE;
+        err = pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
+        // Read back: a yes is counted for what the lock is made with.
+        if (!err) err = pthread_mutexattr_getprotocol(&a, &got);
+        if (!err && got != PTHREAD_PRIO_INHERIT) err = ENOTSUP;
+        if (!err) err = pthread_mutex_init(m, &a);
+        pthread_mutexattr_destroy(&a);
+    }
+    if (!err) { lock_protocol().inherit++; return true; }
+    pthread_mutex_init(m, nullptr);
+    if (!lock_protocol().plain++)
+        std::fprintf(stderr, "locks: no priority inheritance here (%s) - a real-time thread may wait for an ordinary one\n", std::strerror(err));
+    return false;
+}
+inline void say_lock_protocol() {
+    std::printf("locks: %u inherit the priority of who waits, %u plain\n",
+                lock_protocol().inherit.load(), lock_protocol().plain.load());
+}
+
+// Text for the log from inside a lock's section, written once the lock is let
+// go: a write waits for the stream's own lock, which lends nothing, and for
+// the log's pipe. Declared before the guard, so that it is destroyed after it.
+class AfterUnlock {
+public:
+    explicit AfterUnlock(FILE* to = stdout) : to_(to) {}
+    ~AfterUnlock() { if (!text_.empty()) std::fputs(text_.c_str(), to_); }
+    AfterUnlock(const AfterUnlock&) = delete;
+    AfterUnlock& operator=(const AfterUnlock&) = delete;
+    __attribute__((format(printf, 2, 3))) void operator()(const char* format, ...) {
+        char line[512];
+        va_list args;
+        va_start(args, format);
+        std::vsnprintf(line, sizeof line, format, args);
+        va_end(args);
+        text_ += line;
+    }
+private:
+    FILE* const to_;
+    std::string text_;
+};
+
 // ---- PiMutex ----------------------------------------------------------------
 // A mutex with priority inheritance. The radio thread runs SCHED_FIFO; a lock
 // it shares with an ordinary thread (the HUD, the web view) would let that
@@ -73,13 +139,7 @@ private:
 // priority, so the wait is the section's length. Lockable (std::lock_guard).
 class PiMutex {
 public:
-    PiMutex() {
-        pthread_mutexattr_t a;
-        pthread_mutexattr_init(&a);
-        pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT);
-        pthread_mutex_init(&m_, &a);
-        pthread_mutexattr_destroy(&a);
-    }
+    PiMutex() { make_pi_mutex(&m_); }
     ~PiMutex() { pthread_mutex_destroy(&m_); }
     PiMutex(const PiMutex&) = delete;
     PiMutex& operator=(const PiMutex&) = delete;
@@ -88,6 +148,19 @@ public:
     bool try_lock() { return pthread_mutex_trylock(&m_) == 0; }
 private:
     pthread_mutex_t m_;
+};
+// The same for a lock whose guards name std::mutex, or that a
+// std::condition_variable waits with: it is one, set up anew with the
+// attribute. Only the declaration changes.
+// What is bounded is the wait for the lock. A condition variable has state of
+// its own that lends nothing: waiting on one, or signalling it, is not bounded
+// by this.
+class StdPiMutex : public std::mutex {
+public:
+    StdPiMutex() {
+        pthread_mutex_destroy(native_handle());
+        make_pi_mutex(native_handle());
+    }
 };
 
 // ---- Topic ------------------------------------------------------------------

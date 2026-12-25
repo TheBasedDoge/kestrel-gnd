@@ -150,6 +150,7 @@ void VdecV4l2::enqueue(const uint8_t *data, int len, const bus::PictureRef *pic,
                        uint8_t nal, uint32_t enc, uint32_t proc, bool key) {
     if (len <= 0 || unsigned(len) > packet_bytes || quit_ || failed_)
         return;
+    bus::AfterUnlock say(stderr);
     std::lock_guard<std::mutex> lock(mutex_);
     const bool hevc = codec_ == VideoCodec::H265;
     int parameter = hevc ? (nal >= 32 && nal <= 34 ? nal - 32 : -1) : (nal == 7 ? 0 : nal == 8 ? 1 : -1);
@@ -193,7 +194,7 @@ void VdecV4l2::enqueue(const uint8_t *data, int len, const bus::PictureRef *pic,
     if (packets_.size() >= pending_frames || bytes > pending_bytes || age > pending_age_us) {
         const auto overflows = ++overflows_;
         if (overflows == 1 || overflows % 10 == 0)
-            fprintf(stderr, "v4l2: queue overflow=%llu pending=%zu bytes=%zu oldest=%.1fms; waiting for keyframe\n",
+            say("v4l2: queue overflow=%llu pending=%zu bytes=%zu oldest=%.1fms; waiting for keyframe\n",
                     (unsigned long long)overflows, packets_.size(), bytes, age / 1000.0);
         dropped_ += packets_.size();
         packets_.clear();
@@ -292,6 +293,7 @@ void VdecV4l2::decode() {
             if (!busy[i]) {
                 Packet p;
                 {
+                    bus::AfterUnlock say(stderr);
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (packets_.empty())
                         break;
@@ -303,7 +305,7 @@ void VdecV4l2::decode() {
                     if (!offline_ && !paused_ && age > pending_age_us) {
                         const auto overflows = ++overflows_;
                         if (overflows == 1 || overflows % 10 == 0)
-                            fprintf(stderr, "v4l2: queue stale=%llu pending=%zu oldest=%.1fms; waiting for keyframe\n",
+                            say("v4l2: queue stale=%llu pending=%zu oldest=%.1fms; waiting for keyframe\n",
                                     (unsigned long long)overflows, packets_.size(), age / 1000.0);
                         if (age > peak_wait_us_) peak_wait_us_ = age;
                         dropped_ += packets_.size();
@@ -320,10 +322,11 @@ void VdecV4l2::decode() {
                 if (used > out[i]->size) {
                     // A picture the driver's buffer cannot take is dropped,
                     // not the decoder: the next keyframe starts it again.
+                    bus::AfterUnlock say(stderr);
                     std::lock_guard<std::mutex> lock(mutex_);
                     const auto oversized = ++oversized_;
                     if (oversized == 1 || oversized % 10 == 0)
-                        fprintf(stderr, "v4l2: picture of %zu bytes over the %zu-byte buffer dropped (%llu); waiting for keyframe\n",
+                        say("v4l2: picture of %zu bytes over the %zu-byte buffer dropped (%llu); waiting for keyframe\n",
                                 used, size_t(out[i]->size), (unsigned long long)oversized);
                     ++dropped_;
                     dropped_ += packets_.size();

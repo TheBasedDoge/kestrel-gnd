@@ -41,6 +41,7 @@
 // from the first step and through any change of the frame (exact()). Before
 // the edge is found (each search, after a link forms or a frame changes) the
 // stamps alone set it, to the request's round trip (stamps_only()).
+#include "base/bus.hpp"
 #include "radio/frame_edge.h"
 
 #include <algorithm>
@@ -178,13 +179,14 @@ public:
 
     // KA_MSG_FRAME from kestrel-air.
     void set_air_frame(double Tt, double phi, unsigned gen, int frames_per_picture) {
+        bus::AfterUnlock say;
         std::lock_guard<std::mutex> lk(mu_);
         air_nf_ = frames_per_picture;
         // Logged when it is another frame or count (an air unit on its radio's
         // frame interrupts moves its phase a few us every message: the frame's
         // timing runs ~8 ppm off the radio's timer).
         if (!air_known_ || gen != air_gen_ || std::fabs(Tt - air_Tt_) > 0.01 || std::fabs(fe_wrap(phi - air_phi_, Tt)) > 150)
-            printf("frameclock: air unit's frame %.2f us, video ends at %.1f on the radio clock (generation %u)\n",
+            say("frameclock: air unit's frame %.2f us, video ends at %.1f on the radio clock (generation %u)\n",
                    Tt, phi, gen);
         // Another frame, or this one restarted elsewhere (the air's phase
         // moved more than its own count's noise): counted again - on from
@@ -499,6 +501,7 @@ private:
                 double aTt, aphi;
                 unsigned agen;
                 {
+                    bus::AfterUnlock say;
                     std::lock_guard<std::mutex> lk(mu_);
                     air = air_known_;
                     aTt = air_Tt_;
@@ -512,7 +515,7 @@ private:
                     const int64_t sh = shift_.exchange(0);
                     if (sh && counted) {
                         m += sh;
-                        printf("frameclock: our count of edges moved %+lld frames (by the slices' latency)\n", (long long)sh);
+                        say("frameclock: our count of edges moved %+lld frames (by the slices' latency)\n", (long long)sh);
                     }
                     if (sh) shifts_taken_++;
                 }
@@ -648,7 +651,7 @@ private:
     std::atomic<unsigned> linkups_{0};   // false -> true of linked_
     std::atomic<int64_t> shift_{0};
     std::atomic<unsigned> count_gen_{0}, shifts_taken_{0};
-    std::mutex mu_;
+    bus::StdPiMutex mu_;                  // ap_us(): the radio thread, every slice; the loop is an ordinary thread
     bool valid_ = false, air_known_ = false, air_said_ = false, recount_ = false, following_ = false;
     double Tm_ = 1, air_Tt_ = 0, air_phi_ = 0;
     double radio_Tt_ = 0;                 // our radio's frame by its last frame info (us), 0: none

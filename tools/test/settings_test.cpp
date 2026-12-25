@@ -5,6 +5,9 @@
 // (a .tmp renamed over it, a link followed to its target), and a write that
 // fails is tried again by the next save.
 #include <cstdio>
+#include <fcntl.h>
+#include <thread>
+#include <atomic>
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
@@ -209,6 +212,37 @@ int main() {
             CHECK(!s.has_key(rs::ar8030_race_mode_legacy.key));
             unlink(p.c_str());
         }
+    }
+    // The log stuck (its pipe full) while a failed save is being said: a
+    // setting is still read and set at once, by a real-time thread too.
+    {
+        Settings s;
+        s.load(d + "/no/such/directory/settings");
+        int full[2];
+        CHECK(pipe(full) == 0);
+        fcntl(full[1], F_SETFL, O_NONBLOCK);
+        char fill[4096] = {};
+        while (write(full[1], fill, sizeof fill) > 0) {}
+        while (write(full[1], fill, 1) > 0) {}
+        fcntl(full[1], F_SETFL, 0);
+        std::fflush(stderr);
+        const int real = dup(2);
+        dup2(full[1], 2);
+        s.set(kInt, 1);
+        usleep(600000);                                    // the writer: at 200 ms, and stuck
+        std::atomic<bool> done{false};
+        std::thread t([&] { s.set(kInt, 2); if (s.get(kInt) == 2) done = true; });
+        usleep(300000);
+        const bool at_once = done;
+        dup2(real, 2);
+        std::thread drain([&] { while (read(full[0], fill, sizeof fill) > 0) {} });
+        t.join();
+        s.flush();
+        close(full[1]);
+        drain.join();
+        close(full[0]);
+        close(real);
+        CHECK(at_once);
     }
     rmdir(dir);
     if (fails) return 1;
