@@ -40,7 +40,7 @@ struct FakeBb {
     std::atomic<bool> kestrel{true};     // the kind of the next one to link
     std::atomic<bool> says{true};        // it says what it is (stock does in some states only)
     std::atomic<bool> acks{true};
-    std::atomic<bool> writes{true};      // the control socket takes what is written
+    std::atomic<bool> refuse_next{false};   // the radio does not take the next command written
     std::atomic<int>  frame{0};          // the TDD frame it runs: every link starts on 0
     std::atomic<bool> frame_moves{true}; // a SET 16 changes it
     std::atomic<int>  frame_rc{0};       // what a SET 16 answers
@@ -136,12 +136,12 @@ struct FakeBb {
     }
     int write(int port, const uint8_t* b, uint32_t n) {
         if (port != 2) return (int)n;
-        if (!writes) return -1;
         for (uint32_t i = 0; i + 12 <= n;) {
             const uint32_t len = (uint32_t)(b[i + 4] | b[i + 5] << 8) >> 4, whole = len + 11;
             if (b[i] != 0xFE || b[i + 1] != 0xA5 || i + whole > n) { i++; continue; }
             Command c{ms(), b[i + 6], b[i + 3], {b + i + 7, b + i + 6 + len}, state.load(), unit.load()};
             if (on_command) on_command(c);
+            if (refuse_next.exchange(false)) return -1;
             c.state = state; c.unit = unit;
             { std::lock_guard<std::mutex> g(m); commands.push_back(c); }
             if (state == 2 && acks) to_goggles(2, ack(c.cmd, c.seq));
