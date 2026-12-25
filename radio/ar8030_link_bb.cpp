@@ -84,6 +84,11 @@ void Ar8030Link::on_link_event(const uint8_t* p) {
         // poll's 5 s on ar_libre.
         std::lock_guard<bus::PiMutex> g(link_state_mtx_);
         link_events_.fetch_add(1);
+        if (p[1] != 2) {
+            linked_peer_.store(0);
+            link_down_at_ms_.store(now_ms());
+            link_downs_.fetch_add(1);
+        }
         link_state_.store(p[1]);
         frame_clock_.set_linked(p[1] == 2);
     }
@@ -659,13 +664,19 @@ bool Ar8030Link::connect_bb() {
     // the same unit coming back skipped note_air_announce()'s refit. A
     // pending clear from the last link's loss is this one.
     air_info_clear_.store(false);
-    clear_air_info();
-    air_ver_seen_   = false;
-    air_hdr_tag_    = false;
-    air_kestrel_    = false;
-    air_feat_       = 0;
-    air_stock_hdrs_ = 0;
-    model_.update_unit([](air::UnitState &a) { a.stock = false; });
+    forget_air_unit();
+    // Its clock, its picture counter and its frame too: the video is read in
+    // the handshake's pauses below, and what is learnt of the unit there must
+    // not be reset after. After a battery swap the clock starts over, and
+    // pictures stamped before the last one seen all read as from the past.
+    live_cap_valid_ = false;
+    max_hseq_valid_ = false;
+    hdr_stale_      = false;
+    frame_clock_.forget_air();
+    linked_peer_.store(0);
+    link_downs_seen_ = link_downs_.load();
+    hs_owed_ms_ = 0;
+    hs_tries_   = 0;
     subscribe_events();
 
     sockfd = bb_socket_open(hdev, (bb_slot_e)slot, (uint32_t)video_port,
@@ -753,10 +764,13 @@ bool Ar8030Link::connect_bb() {
         // re-forms it) left frames on no link, and only the first linked one
         // was counted - the link-up after it was taken as served.
         const bool stayed = hs_linked_from_ >= 0 && connect_hs_events_ == hs_linked_events_;
-        connect_hs_on_link_ = connect_hs_events_ > 0 && stayed;
+        // And taken by the radio, every frame of it.
+        connect_hs_on_link_ = connect_hs_events_ > 0 && stayed && !hs_lost_;
         if (connect_hs_on_link_)
             printf("ar8030: handshake went over a live link (linked from frame %d)\n",
                    hs_linked_from_);
+        else if (hs_linked_from_ >= 0 && stayed)
+            printf("ar8030: THE RADIO DID NOT TAKE %d FRAMES of the handshake - sent again at link-up\n", hs_lost_);
         else if (hs_linked_from_ >= 0)
             printf("ar8030: handshake went over a link that went down during it "
                    "(linked from frame %d, %u link events after) - sent again at link-up\n",
@@ -785,6 +799,7 @@ bool Ar8030Link::connect_bb() {
     if (link_state_.load() == 2)
         request_setting(CAM_PWR, sky_pwr_mw(kArPwrLevels[ar_pwr_index(tx_power_mw)]));
     link_reported = false;
+    opened_ms_ = now_ms();
     start_stats();
     return true;
 }

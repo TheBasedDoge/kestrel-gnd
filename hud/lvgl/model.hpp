@@ -88,6 +88,13 @@ public:
     int bind_state = 0;
     int bind_secs_left = 0;
     unsigned bind_peer = 0;
+    // The air unit just linked, over the picture until linked_until_us: with
+    // more than one paired, any that is on links (gnd::RadioState).
+    unsigned linked_peer = 0;
+    int paired_count = 0;
+    bool linked_other = false;
+    uint64_t linked_until_us = 0;
+    bool names_unit(uint64_t now) const { return linked_peer && now < linked_until_us && !bind_state; }
     std::string build = "--", version = "--", decoder = "--", screen_mode = "--";
     int display_width = 1920, display_height = 1080;
     int hud_pid = -1;

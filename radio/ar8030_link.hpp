@@ -111,7 +111,8 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         const radio::Peer* peer() const { return peers_.empty() ? nullptr : &peers_[peer_idx_ % peers_.size()]; }
         void remember_peer(const uint8_t mac[4]);   // to the front, saved
         void load_stock_peers(unsigned first, int index);   // the VRX Pro's: stock's list
-        void drop_unit_power();   // a queued power, the unit before's
+        void drop_unit_settings();   // everything still queued for the unit before
+        bool linked_is(const std::string& key);   // the unit on the link now is this key's
         void try_next_peer(uint64_t now, int link_state);
         radio::Model& model_;            // what it learns goes to its model, which takes its commands
         Settings& settings_;             // the settings file: each air unit's own, the last peer
@@ -174,7 +175,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         unsigned freq_khz;
         int bandwidth;
         bool do_pair;
-        int ap_index;   // which bb_mac_addr_N to use as the AP
+        int ap_index;   // link with this bb_mac_addr_N only (0: any paired unit)
         std::atomic<bool> chan_auto; // channel adaptation (scan for the AP)
         bool chan_manual_cli;   // --ar8030-chan-manual: pinned to freq_khz from the start
         // The channel page's AUTO (0) or AUTO HOP (1), saved as ar8030_chan_hop.
@@ -220,6 +221,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // it reports; picks the power levels it is offered (ar_pwr_offered).
         std::atomic<int> air_prj{0};
         void clear_air_info();       // the radio thread's
+        void forget_air_unit();      // ...with what the unit is: nothing of it holds for the next one
         std::atomic<bool> air_info_clear_{false};   // the link went down: clear_air_info on the radio thread
         // A setting the radio loads with (its firmware, a stock radio's
         // bandwidth cap) changed: saved now, then the radio and kestrel-gnd
@@ -520,6 +522,11 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         // Distinct from BIND_FAILED, which means the window ran out in
         // silence - opposite situations that must not share a caption.
         std::atomic<int> bind_state{gnd::BIND_IDLE};      // gnd::BindState
+        // The unit on the link, once read (0: none, or not a paired one), of how
+        // many paired, and whether another was linked last.
+        std::atomic<unsigned> linked_peer_{0};
+        std::atomic<int>  paired_count_{0};
+        std::atomic<bool> linked_other_{false};
         std::atomic<int> bind_secs_left{0};  // countdown while RUNNING
         std::atomic<unsigned> bind_peer{0};  // peer MAC, packed big-endian
         void request_bind() { bind_request.store(1); }
@@ -612,6 +619,24 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         bool     connect_hs_on_link_ = false;
         int      connect_hs_from_ = -1;     // hs_linked_from_ of connect_bb()'s handshake
         unsigned connect_hs_events_ = 0;
+        // Handshakes the run loop sends: whether the air unit can have heard all
+        // of one, and when it goes again if not (0: nothing owed).
+        void run_handshake(bool link_up, int only_first = -1);
+        int      hs_lost_ = 0;                 // frames of the last one the radio did not take
+        int      hs_tries_ = 0;
+        uint64_t hs_owed_ms_ = 0;
+        static constexpr int kHsTries = 3;
+        // Drops, counted by the event: one that is over before the run loop
+        // looks is no change of link_state_, and a drop all the same.
+        std::atomic<unsigned> link_downs_{0};
+        std::atomic<uint64_t> link_down_at_ms_{0};
+        unsigned link_downs_seen_ = 0;
+        // Up, and taken up by the run loop: its unit is read. Up and not that,
+        // it may be another unit than the menu's requests were made for.
+        bool link_settled() const { return link_state_.load() == 2 && last_link_state == 2 && link_downs_.load() == link_downs_seen_; }
+        // For the timed reopens (radio::reopen_due).
+        uint64_t opened_ms_ = 0;               // connect_bb() done
+        uint64_t bind_seen_ms_ = 0;            // last a bind window open: its time does not count
         uint64_t retune_down_ms_ = 0;          // the link dropped right after a bandwidth change (0: no)
         uint64_t link_lost_ms_ = 0;            // a link went down and has not come back (0: none)
         bool     lost_reopened_ = false;       // reopened for that loss: not again until a link
@@ -907,6 +932,7 @@ class Ar8030Link : public radio::Link, private radio::VideoOut::Source {
         static constexpr int kStaleAdopt = 16;
 
         bool connect_bb();
+        void reopen_radio();        // disconnect_bb(), and the stream's place with it
         void subscribe_events();    // stock does this before any socket
         void configure_link();      // candidates + freq + bandwidth
         // Start-streaming frames -> air unit. link_up: a new link (not a

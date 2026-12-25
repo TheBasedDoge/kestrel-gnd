@@ -29,7 +29,7 @@ struct Ar8030Config {
     // measured 3.06 -> 2.10 Mbps at the USB layer, MCS 10 -> 8.
     int bandwidth = -1;
     bool do_pair = false;
-    int ap_index = 0;                // which bb_mac_addr_N to use as the AP
+    int ap_index = 0;                // link with this bb_mac_addr_N only (0: any paired unit)
     bool chan_auto = true;           // channel adaptation (scan for the AP)
     bool chan_manual_cli = false;    // --ar8030-chan-manual: pinned to freq_khz from the start
     int chan_hop = 0;                // ar8030_chan_hop: AUTO (0) or AUTO HOP (1)

@@ -1003,6 +1003,7 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
         uint64_t drawn = 0, frame_deadline=start;
         bool was_browsing=false; int recording_listed=0;
         int previous_bind = gnd::BIND_IDLE;
+        unsigned named_unit = 0;     // the air unit last named over the picture
         std::string recording_error,telemetry_error,thumbnail_session,unsupported_video,held_notice;
         // How a format (which restarted us) went, said once the screen is up.
         // Not held for a disarmed flight controller as held_notice is: after
@@ -1644,6 +1645,18 @@ display::SessionResult run_session(Options o, Settings& settings, display::ModeT
             model.bind_state = state.bind_state;
             model.bind_secs_left = state.bind_secs_left;
             model.bind_peer = state.bind_peer;
+            // Which unit linked, with more than one paired: once for each other
+            // unit, not at every dropout.
+            if (state.linked_peer && state.linked_peer != named_unit) {
+                named_unit = state.linked_peer;
+                if (state.paired_count > 1) {
+                    model.linked_peer = state.linked_peer;
+                    model.paired_count = state.paired_count;
+                    model.linked_other = state.linked_other;
+                    model.linked_until_us = kestrel_ui::monotonic_us() + 6000000;
+                    if (state.linked_other) panel->beep(platform::PanelTone::Notice);
+                }
+            }
             if (state.bind_state != previous_bind) {
                 previous_bind = state.bind_state;
                 ++model.menu_version;

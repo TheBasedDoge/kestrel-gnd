@@ -75,7 +75,7 @@ static void printHelp() {
     "    --record [File]         - Record raw to File (same as the REC button)\n"
     "    --disable-vrr           - Force disable VRR (Variable Refresh Rate)\n"
     "    --ar8030-chan-manual    - Pin the AR8030 to --ar8030-freq instead of scanning\n"
-    "    --ar8030-ap-index N     - Use bb_mac_addr_N from user_cfg.json as the AP (default 0)\n"
+    "    --ar8030-ap-index N     - Link with bb_mac_addr_N from user_cfg.json only (default 0: any paired unit)\n"
     "    --ar8030-pair           - Enter AR8030 pairing mode for ~30s at startup\n"
     "    --ar8030-power DBM      - AR8030 TX power in dBm (default 11, i.e. 25mW)\n"
     "    --ar8030-mode [C:]WxH@F - Retune the camera, e.g. 1920x1080@60 (default: leave as-is)\n"

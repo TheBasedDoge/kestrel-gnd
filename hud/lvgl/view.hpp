@@ -101,7 +101,7 @@ private:
     lv_obj_t* clock_ = nullptr;
     // The idle status word ("Ready" / live binding state) over the idle artwork.
     lv_obj_t* status_ = nullptr;
-    bool old_status_ready_ = false;
+    bool old_status_ready_ = false, old_names_unit_ = false;
     int old_bind_state_ = 0, old_bind_secs_ = 0;
     std::string clock_text_, recording_text_;
     std::array<lv_obj_t*,2> edge_objects_{};
